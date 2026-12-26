@@ -12,11 +12,13 @@ pub struct Wrap {
     /// The display column that each further row starts at, and how far in those rows are.
     pub starts: Vec<u64>
     pub inset: u64
+    /// The rows that comments under it take.
+    pub extra: u64 = 0
 }
 
 /// What the rows were worked out for.
 @derive(Eq, Show)
-pub struct WrapKey { pub rev: u64 = 0, pub width: u64 = 0, pub folds: Vec<(u64, u64)> = [] }
+pub struct WrapKey { pub rev: u64 = 0, pub width: u64 = 0, pub folds: Vec<(u64, u64)> = [], pub cards: Vec<(u64, u64)> = [] }
 
 /// Where the rows of `line` start, for rows of `width` columns: after a gap or a piece of
 /// punctuation if there is one in the row's second half, and else wherever it is full.
@@ -49,25 +51,35 @@ pub fn breaks_of(line: str, width: u64) -> (Vec<u64>, u64) {
 }
 
 /// Works the rows out again if the text, the folds or the width have changed since. The width is
-/// 0 for no wrapping.
-pub fn Doc.wrap_to(mut d: Doc, width: u64) {
-    let key = WrapKey { rev: d.buffer.rev, width, folds: d.folds.clone() }
+/// 0 for no wrapping. `cards` are lines with comments under them, in order, and the rows those take.
+pub fn Doc.wrap_to(mut d: Doc, width: u64, cards: Vec<(u64, u64)>) {
+    let key = WrapKey { rev: d.buffer.rev, width, folds: d.folds.clone(), cards: cards.clone() }
     if d.wrapped == key { return }
     d.wrapped = key
     d.wraps.clear()
-    if width == 0 { return }
-    d.across = 0
     let added: u64 = 0
+    if width == 0 {
+        for (line, extra) in cards {
+            if d.hidden_by(line) is .Some(_) { continue }
+            d.wraps.push(Wrap { line, row: d.unwrapped_row(line) + added, before: added, starts: [], inset: 0, extra })
+            added += extra
+        }
+        return
+    }
+    d.across = 0
+    let next: u64 = 0
     for i in 0..d.buffer.lines.len() {
         // Most lines are too short, tabs at their start and all. Seeing so takes no walk along them.
         let len = d.buffer.lines[i].len()
-        if len * TAB <= width { continue }
+        let extra: u64 = 0
+        if next < cards.len() && cards[next].0 == i { extra = cards[next].1; next += 1 }
+        if extra == 0 && len * TAB <= width { continue }
         let lead = d.buffer.lines[i].skip_bytes(0, { b => b == '\t' })
-        if (len + lead * (TAB - 1) <= width && !d.buffer.lines[i][lead..].contains("\t")) || d.hidden_by(i) is .Some(_) { continue }
+        if (extra == 0 && len + lead * (TAB - 1) <= width && !d.buffer.lines[i][lead..].contains("\t")) || d.hidden_by(i) is .Some(_) { continue }
         let (starts, inset) = breaks_of(d.buffer.lines[i], width)
-        if starts.is_empty() { continue }
-        let n = starts.len()
-        d.wraps.push(Wrap { line: i, row: d.unwrapped_row(i) + added, before: added, starts, inset })
+        if starts.is_empty() && extra == 0 { continue }
+        let n = starts.len() + extra
+        d.wraps.push(Wrap { line: i, row: d.unwrapped_row(i) + added, before: added, starts, inset, extra })
         added += n
     }
 }
@@ -87,7 +99,7 @@ priv fn Doc.wraps_before(d: Doc, line: u64) -> u64 {
 pub fn Doc.row_of(d: Doc, line: u64) -> u64 {
     let row = d.unwrapped_row(line)
     let n = d.wraps_before(line)
-    if n == 0 { row } else { row + d.wraps[n - 1].before + d.wraps[n - 1].starts.len() }
+    if n == 0 { row } else { row + d.wraps[n - 1].before + d.wraps[n - 1].starts.len() + d.wraps[n - 1].extra }
 }
 
 /// The line that shows on `row` and which of its rows that is, or the line count past the last.
@@ -99,7 +111,7 @@ pub fn Doc.seat(d: Doc, row: u64) -> (u64, u64) {
         if d.wraps[mid].row <= row { lo = mid + 1 } else { hi = mid }
     }
     if lo == 0 { return (d.unwrapped_line(row), 0) }
-    let n = d.wraps[lo - 1].starts.len()
+    let n = d.wraps[lo - 1].starts.len() + d.wraps[lo - 1].extra
     let part = row - d.wraps[lo - 1].row
     if part <= n { (d.wraps[lo - 1].line, part) } else { (d.unwrapped_line(row - d.wraps[lo - 1].before - n), 0) }
 }
@@ -114,7 +126,7 @@ pub fn Doc.wrap_of(d: Doc, line: u64) -> Option<u64> {
     if i < d.wraps.len() && d.wraps[i].line == line { .Some(i) } else { .None }
 }
 
-/// How many rows `line` takes.
+/// How many rows the text of `line` takes. Comments come under those.
 pub fn Doc.height_of(d: Doc, line: u64) -> u64 { match d.wrap_of(line) { .Some(i) => d.wraps[i].starts.len() + 1, .None => 1 } }
 
 /// The display columns on row `part` of a line, and the column of the screen they start at.
@@ -143,7 +155,7 @@ pub fn Doc.place_at(d: Doc, row: u64, x: u64) -> Pos {
         let last = d.buffer.lines.len() - 1
         return Pos { line: last, col: byte_col(d.buffer.lines[last], x) }
     }
-    let (from, to, inset) = d.part(d.wrap_of(line), part)
+    let (from, to, inset) = d.part(d.wrap_of(line), lesser(part, d.height_of(line) - 1))
     Pos { line, col: byte_col(d.buffer.lines[line], lesser(from + x.saturating_sub(inset), to - 1)) }
 }
 
@@ -169,5 +181,9 @@ pub fn Doc.step(d: Doc, from: Pos, goal: u64, down: bool, rows: u64) -> Pos {
     let last = d.rows() - 1
     if !down && row == 0 { return Pos { line: from.line, col: 0 } }
     if down && row >= last { return Pos { line: from.line, col: d.buffer.lines[from.line].len() } }
-    d.place_at(if down { lesser(row + rows, last) } else { row.saturating_sub(rows) }, goal)
+    let to = if down { lesser(row + rows, last) } else { row.saturating_sub(rows) }
+    // Going down, the comments under a line are stepped over.
+    let (line, part) = d.seat(to)
+    if down && line < d.buffer.lines.len() && part >= d.height_of(line) && d.row_of(line + 1) <= last { to = d.row_of(line + 1) }
+    d.place_at(to, goal)
 }

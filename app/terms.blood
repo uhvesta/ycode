@@ -8,7 +8,7 @@ pub struct Dock { pub side: bool = false, pub group: str = "", pub named: str = 
 
 /// What the panel at the bottom can show.
 @derive(Copy, Eq, Show)
-pub enum Tab { Problems, Output, Terminal }
+pub enum Tab { Problems, Output, Terminal, Comments }
 
 /// One terminal.
 pub struct Term {
@@ -118,7 +118,7 @@ priv fn State.groups(s: State, side: bool) -> Vec<u64> {
 
 /// What the panel at the bottom shows, if it is open.
 pub fn State.low_tab(s: State) -> Option<Tab> {
-    if s.shows_terms(false) { .Some(.Terminal) } else if !s.show_debug { .None } else if s.tab is .Problems { .Some(.Problems) } else { .Some(.Output) }
+    if s.shows_terms(false) { .Some(.Terminal) } else if !s.show_debug { .None } else if s.tab is .Problems | .Comments { .Some(s.tab) } else { .Some(.Output) }
 }
 
 /// The terminal that gets the keys.
@@ -458,19 +458,19 @@ pub fn low_panel(s: State, c: Chrome, mut v: ui.View<Action>) {
         v.row("bar", ui.Box { w: .Fill, h: fixed(TERM_BAR), align: .Center, style: v.style(ui.Style { bg: .Some(s.colors().bg), clip_children: true }), pad: ui.Insets { left: 8.0, right: 8.0 }, gap: 2.0 }) { mut v =>
             rule(mut v, s, 0.0, 0.0, w, 0.5, c.line)
             let (errors, warnings) = s.issue_counts()
-            let kinds: Vec<(Tab, str, str)> = [(.Problems, "Problems", "⇧⌘M"), (.Output, if s.debug is .Some(_) { "Debug Console" } else { "Output" }, "⇧⌘U"), (.Terminal, "Terminal", "⌃`")]
+            let kinds: Vec<(Tab, str, str)> = [(.Problems, "Problems", "⇧⌘M"), (.Output, if s.debug is .Some(_) { "Debug Console" } else { "Output" }, "⇧⌘U"), (.Terminal, "Terminal", "⌃`"), (.Comments, "Comments", "")]
             for (kind, title, _) in kinds {
                 let on = kind == tab
                 let font = ink(12.0, if on { 1 } else { 0 })
-                let count = if kind is .Problems && errors + warnings > 0 { "${errors + warnings}" } else { "" }
+                let count = if kind is .Problems && errors + warnings > 0 { "${errors + warnings}" } else if kind is .Comments && !s.remarks.is_empty() { "${s.remarks.len()}" } else { "" }
                 let tw = v.measure_text(title, font)
                 let cw = if count.is_empty() { 0.0 } else { v.measure_text(count, ink(10.0, 1)) + 10.0 }
                 let all = tw + 18.0 + (if cw > 0.0 { cw + 6.0 } else { 0.0 })
                 v.row(title, ui.Box { w: fixed(all), h: .Fill, style: v.style(ui.Style { hover_bg: if on { .None } else { .Some(c.hover) }, radius: 5.0 }) }) { mut v =>
                     write(mut v, 9.0, 0.0, tw + 4.0, TERM_BAR, title, if on { c.text } else { c.dim }, font)
                     if cw > 0.0 {
-                        fill(mut v, 14.0 + tw, 8.5, cw, 15.0, if errors > 0 { c.error } else { c.pill }, 7.5)
-                        write_center(mut v, 14.0 + tw, 8.5, cw, 15.0, count, if errors > 0 { WHITE } else { c.text }, 10.0, 1)
+                        fill(mut v, 14.0 + tw, 8.5, cw, 15.0, if errors > 0 && kind is .Problems { c.error } else { c.pill }, 7.5)
+                        write_center(mut v, 14.0 + tw, 8.5, cw, 15.0, count, if errors > 0 && kind is .Problems { WHITE } else { c.text }, 10.0, 1)
                     }
                     if on { fill(mut v, 9.0, TERM_BAR - 2.0, all - 18.0, 2.0, c.accent, 0.0) }
                     v.spacer("pad", fixed(1.0), .Fill)
@@ -479,7 +479,7 @@ pub fn low_panel(s: State, c: Chrome, mut v: ui.View<Action>) {
                 v.describe(0, title)
             }
             v.space()
-            if tab is .Terminal { term_tools(s, c, false, mut v) } else if tab is .Output { icon_button(mut v, "clear", .Trash, 13.0, 26.0, 22.0, c.dim, c.hover, "Clear Output", .ClearOutput) }
+            if tab is .Terminal { term_tools(s, c, false, mut v) } else if tab is .Output { icon_button(mut v, "clear", .Trash, 13.0, 26.0, 22.0, c.dim, c.hover, "Clear Output", .ClearOutput) } else if tab is .Comments && !s.remarks.is_empty() { icon_button(mut v, "copy", .Copy, 13.0, 26.0, 22.0, c.dim, c.hover, "Copy All Comments", .Command(.CopyRemarks)) }
             icon_button(mut v, "full", if s.low_full { .ChevronDown } else { .ChevronUp }, 12.0, 26.0, 22.0, c.dim, c.hover, if s.low_full { "Restore Panel Size" } else { "Maximize Panel" }, .FullPanel)
             icon_button(mut v, "hide", .Close, 11.0, 26.0, 22.0, c.dim, c.hover, "Hide Panel; Terminals Keep Running", .HideTerms(false))
         }
@@ -487,6 +487,7 @@ pub fn low_panel(s: State, c: Chrome, mut v: ui.View<Action>) {
         match tab {
             .Problems => problems(s, c, mut v)
             .Output => debug_area(s, c, mut v)
+            .Comments => remark_list(s, c, mut v)
             .Terminal => v.row("terms", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 panes(s, c, false, mut v)
                 if s.list_room() > 0.0 { term_list(s, c, mut v) }
@@ -616,22 +617,24 @@ pub fn terminals_beside(s: State, c: Chrome, mut v: ui.View<Action>) {
 priv fn problems(s: State, c: Chrome, mut v: ui.View<Action>) {
     let w = s.editor_width()
     let h = s.low_inside()
-    v.col("problems", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+    v.col("problems", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: 4.0 }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
         if s.diagnostics.len() == 0 { write(mut v, 16.0, 8.0, w - 30.0, 20.0, "No problems have been found in the project.", c.dim, ink(12.0, 0)) }
         let paths = s.diagnostics.keys_view()
         let lists = s.diagnostics.values_view()
-        let y = 4.0 - s.problem_scroll
-        let seen: fn(f32, f32) -> bool = { y, h => y + PROBLEM_ROW > 0.0 && y < h }
+        // Whole rows, from the one that is scrolled to.
+        let skip = (s.problem_scroll / PROBLEM_ROW).to_u64()
+        let room = (h / PROBLEM_ROW).to_u64() + 1
+        let k: u64 = 0
         for f in 0..paths.len() {
             for i in 0..lists[f].len() + 1 {
-                let at = y
-                y += PROBLEM_ROW
-                if !seen(at, h) { continue }
-                v.col("p$f-$i", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: if at > 0.0 { at } else { 0.0 } } }) { mut v =>
-                    v.row("row", ui.Box { w: .Fill, h: fixed(PROBLEM_ROW), style: v.style(ui.Style { hover_bg: .Some(c.hover) }) }) { mut v => problem_row(s, c, paths[f], lists[f], i, w, mut v) }
-                    v.on_click(.OpenAt { path: paths[f].clone(), at: if i == 0 { lists[f][0].from } else { lists[f][i - 1].from } })
-                    v.describe(0, if i == 0 { base_name(paths[f]) } else { lists[f][i - 1].message.clone() })
+                k += 1
+                if k <= skip || k > skip + room { continue }
+                v.row("p$f-$i", ui.Box { w: .Fill, h: fixed(PROBLEM_ROW), style: v.style(ui.Style { hover_bg: .Some(c.hover) }) }) { mut v =>
+                    problem_row(s, c, paths[f], lists[f], i, w, mut v)
+                    v.spacer("pad", fixed(1.0), .Fill)
                 }
+                v.on_click(.OpenAt { path: paths[f].clone(), at: if i == 0 { lists[f][0].from } else { lists[f][i - 1].from } })
+                v.describe(0, if i == 0 { base_name(paths[f]) } else { lists[f][i - 1].message.clone() })
             }
         }
         v.spacer("fill", .Fill, .Fill)
@@ -644,7 +647,6 @@ pub const PROBLEM_ROW: f32 = 22.0
 /// Row 0 is the file, and the others are what is wrong in it.
 priv fn problem_row(s: State, c: Chrome, path: str, list: Vec<Diagnostic>, i: u64, w: f32, mut v: ui.View<Action>) {
     let font = ink(12.0, 0)
-    v.spacer("pad", fixed(1.0), .Fill)
     if i == 0 {
         file_icon(mut v, 12.0, 4.0, 14.0, s.langs, lang_for(s.langs, path))
         let name = base_name(path)

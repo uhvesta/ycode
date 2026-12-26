@@ -73,6 +73,20 @@ priv fn carry_out(mut st: tca.Store<State, Action, Request>, mut c: Caller, meth
         "add" | "remove" => for t in targets(st.state, v)? { st.send(.Mark { path: t.0.clone(), line: t.1, by: c.name.clone(), on: method == "add" }) }
         "clear" => st.send(.Unmark(c.name.clone()))
         "watch" => c.watches = true
+        "comments" => return "{\"comments\":${remarks_json(st.state)}}"
+        "comment" => {
+            let (path, line) = target(st.state, v)?
+            let text = field_str(v, "text").trim().clone()
+            if text.is_empty() { fail Lost.Because("a comment needs a text") }
+            let count = if v.get_view("count") is .Some(n) { n.as_u64() ?? 1 } else { 1 }
+            st.send(.Remarked(Remark { path, line, count: lesser(greater(count, 1), line + 1), text, by: c.name.clone() }))
+            return "{\"comments\":${remarks_json(st.state)}}"
+        }
+        "resolve" => {
+            let (path, line) = target(st.state, v)?
+            st.send(.Resolved { path, line })
+            return "{\"comments\":${remarks_json(st.state)}}"
+        }
         "open" => { let (path, line) = target(st.state, v)?; st.send(.OpenAt { path, at: Pos { line, col: 0 } }); return "{}" }
         "stopped" => {
             let (path, line) = target(st.state, v)?
@@ -81,7 +95,7 @@ priv fn carry_out(mut st: tca.Store<State, Action, Request>, mut c: Caller, meth
             return "{}"
         }
         "running" => { st.send(.VisitOver(c.name.clone())); return "{}" }
-        _ => fail Lost.Because("there is no method $method; there is: hello, breakpoints, add, remove, clear, watch, stopped, running, open")
+        _ => fail Lost.Because("there is no method $method; there is: hello, breakpoints, add, remove, clear, watch, stopped, running, open, comments, comment, resolve")
     }
     breakpoints_json(st.state)
 }
@@ -230,12 +244,42 @@ pub fn break_command(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.
         }
         params = "{\"breakpoints\":[${std.text.join(list, ",")}]}"
     }
+    call_window(folder, name, if verb == "list" { "breakpoints" } else { verb }, params)
+}
+
+/// Says one thing to the window that has `folder` open, and prints the answer.
+priv fn call_window(folder: str, name: str, method: str, params: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio } {
     let .Some(fd) = reach(folder, name) else { std.sys.Stdio.eprintln("ycode: no window has $folder open"); return 1 }
-    let said = ask(fd, "{\"id\":1,\"method\":\"${if verb == "list" { "breakpoints" } else { verb }}\",\"params\":$params}")
+    let said = ask(fd, "{\"id\":1,\"method\":\"$method\",\"params\":$params}")
     std.sys.Net.close_quiet(move fd)
     let .Some(text) = said else { std.sys.Stdio.eprintln("ycode: the window didn't answer"); return 1 }
     let v = (try std.json.Value.parse(text)).ok() ?? .Null
     if v.get_view("result") is .Some(r) { let _ = try std.sys.Stdio.write_out("${r.encode()}\n"); return 0 }
     std.sys.Stdio.eprintln("ycode: ${field_str(v, "error")}")
     1
+}
+
+pub const COMMENTS_HELP: str = "ycode comments                         list the comments in the project's window, as JSON
+ycode comments add FILE:LINE TEXT      comment on a line
+ycode comments resolve FILE:LINE       take the comments on a line away
+  --by NAME                            who does this (default: agent)
+"
+
+/// `ycode comments …`: the comments in the window that has the folder this runs in, or the file.
+pub fn comments_command(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio } {
+    let bare: Vec<str> = []
+    let name = "agent"
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] == "--by" && i + 1 < args.len() { name = args[i + 1].clone(); i += 1 } else { bare.push(args[i].clone()) }
+        i += 1
+    }
+    let folder = (try std.sys.Fs.resolve(".")).ok() ?? "."
+    if bare.is_empty() || bare[0] == "list" { return call_window(folder, name, "comments", "{}") }
+    if !(bare[0] == "add" && bare.len() > 2) && !(bare[0] == "resolve" && bare.len() == 2) { let _ = try std.sys.Stdio.write_out(COMMENTS_HELP); return 2 }
+    let spot = spot_of(bare[1])
+    let .Some(path) = (try std.sys.Fs.resolve(spot.path)).ok() else { std.sys.Stdio.eprintln("ycode: no file at ${spot.path}"); return 1 }
+    if spot.line == 0 { std.sys.Stdio.eprintln("ycode: ${bare[1]} has no line; write FILE:LINE"); return 1 }
+    let text = std.text.join(bare.slice(2, bare.len()), " ")
+    call_window(folder_of(path), name, if bare[0] == "add" { "comment" } else { "resolve" }, "{\"file\":${quote(path)},\"line\":${spot.line},\"text\":${quote(text)}}")
 }

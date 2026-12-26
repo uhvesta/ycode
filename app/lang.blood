@@ -24,6 +24,8 @@ pub struct Lang {
     /// The language between this one's own marks, as YAML is in a Helm template.
     pub under: str = ""
     pub within: Option<Within> = .None
+    /// Text for reading, which [[read_prose]] colours and which can show as a page.
+    pub prose: bool = false
 }
 
 /// A folder beside a file of a certain name, whose files are of another language than their
@@ -111,7 +113,7 @@ pub fn parse_languages(text: str) -> Vec<Lang> fails { std.json.Bad } {
             name: text_at(v, "name", id), badge: text_at(v, "badge", ""), tint: hex_color(text_at(v, "tint", "8E8E93")),
             extensions: texts_at(v, "extensions"), filenames: texts_at(v, "filenames"), query: text_at(v, "query", grammar),
             comment: text_at(v, "comment", ""), indent, tabs, lsp: texts_at(v, "lsp"), lsp_id: text_at(v, "lsp_id", id),
-            build: text_at(v, "build", ""), run: text_at(v, "run", ""), check: text_at(v, "test", ""), debug: debugging_at(v), under: text_at(v, "under", ""), within: within_at(v), grammar, id,
+            build: text_at(v, "build", ""), run: text_at(v, "run", ""), check: text_at(v, "test", ""), debug: debugging_at(v), under: text_at(v, "under", ""), within: within_at(v), prose: if v.get_view("prose") is .Some(b) { b.as_bool() ?? false } else { false }, grammar, id,
         })
     }
     out

@@ -1,7 +1,7 @@
 # The window's API
 
-Other programs can set breakpoints in an open ycode window, hear when they change, and show where a
-program they debug has stopped. It is made for agents: an MCP server that debugs can let the person
+Other programs can set breakpoints in an open ycode window, hear when they change, show where a
+program they debug has stopped, and read and write comments on the code. It is made for agents: an MCP server that debugs can let the person
 see what it does, and use the breakpoints that the person sets.
 
 What another tool set is purple and has its name beside it. The person can take it away like any
@@ -16,6 +16,14 @@ ycode break add src/cache.rs:24 src/lib.rs:3 --by claude
 `ycode break` lists every breakpoint as JSON, `ycode break remove FILE:LINE` takes some away, and
 `ycode break clear --by claude` takes away what that name set. `ycode FILE:LINE` opens a place.
 It exits with 1 when no window has the project open.
+
+```bash
+ycode comments
+ycode comments add src/cache.rs:24 "This takes the lock twice" --by claude
+ycode comments resolve src/cache.rs:24
+```
+
+`ycode comments` is how an agent reads what the person wrote on the code, and answers there.
 
 ## Over the socket
 
@@ -49,9 +57,14 @@ the `root` that `hello` answers with, so say file names relative to it.
 | `stopped` | `file`, `line`, `reason`, `show` | Marks where your program stopped. With `show` true the window goes there |
 | `running` | | Your program went on, or ended |
 | `open` | `file`, `line` | Opens a file |
+| `comments` | | Answers with every comment: `file`, `line` (its last), `count` of lines, `text`, and `by`, null for the person |
+| `comment` | `file`, `line`, `count`, `text` | Comments on lines, as your name |
+| `resolve` | `file`, `line` | Takes away the comments on that line, whoever wrote them |
 
 `add`, `remove`, `clear` and `watch` answer with every breakpoint, as `breakpoints` does. `active` is
 false while the person has breakpoints switched off.
+
+`comment` and `resolve` answer with every comment, as `comments` does. `watch` doesn't tell of them.
 
 After `watch`, the window sends this whenever the breakpoints differ from what it last told you. It
 has no `id`, and it moves with the text: a line added above a breakpoint changes its number.

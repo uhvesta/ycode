@@ -13,7 +13,7 @@ pub fn reduce(mut s: State, move action: Action, mut fx: tca.Effect<Action, Requ
 
 priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Action, Request>) {
     match move action {
-        .Command(cmd) => if !(s.in_review() && s.focus is .Editor && s.palette is .None && review_command(mut s, cmd, mut fx)) && !term_command(mut s, cmd, mut fx) { command(mut s, cmd, mut fx) }
+        .Command(cmd) => if !(s.in_review() && s.focus is .Editor && s.palette is .None && review_command(mut s, cmd, mut fx)) && !remark_command(mut s, cmd, mut fx) && !term_command(mut s, cmd, mut fx) { command(mut s, cmd, mut fx) }
         .Text(text) => { s.composing = .None; typed(mut s, text, mut fx) }
         .Compose { text, caret } => {
             // It replaces a selection, as typing would.
@@ -61,9 +61,28 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         .ClearOutput => s.console.clear()
         .ScrollProblems(dy) => {
             let rows: f32 = 0.0
-            for list in s.diagnostics.values_view() { rows += (list.len() + 1).to_f32() }
+            if s.tab is .Comments { rows = s.remarks.len().to_f32() } else { for list in s.diagnostics.values_view() { rows += (list.len() + 1).to_f32() } }
             s.problem_scroll = clamp_scroll(s.problem_scroll + dy, rows * PROBLEM_ROW + 8.0, s.low_inside())
         }
+        .EditRemark(i) => reopen_remark(mut s, i)
+        .DropRemark(i) => { drop_remark(mut s, i); fx.run(.KeepRemarks) }
+        .EndRemark(keep) => { finish_remark(mut s, keep); fx.run(.KeepRemarks) }
+        .ToRemark => if s.draft is .Some(_) { s.focus = .Remark }
+        .Remarked(r) => { s.remarks.push(r); fx.run(.KeepRemarks) }
+        .Resolved { path, line } => { s.remarks.retain { r => !(r.path == path && r.line == line) }; fx.run(.KeepRemarks) }
+        .ScrollPage { from, dy, most } => if s.on_page() { change(mut s.docs[s.active].page) { mut p =>
+            // Several turns of the wheel can come between two frames.
+            if p.seek is .Some(_) || p.scroll > most { p.scroll = from }
+            p.seek = .None
+            p.scroll = clamp_scroll(p.scroll + dy, most, 0.0)
+        } }
+        .PressPage { from, to, twice, scroll } => if s.on_page() {
+            if s.draft is .Some(d) && d.on.text.trim().is_empty() { finish_remark(mut s, false) }
+            s.focus = .Editor
+            if twice { leave_page(mut s, from); return }
+            change(mut s.docs[s.active].page) { mut p => p.scroll = scroll; p.seek = .None; p.from = from; p.to = to }
+        }
+        .FollowLink(link) => if s.on_page() { follow_link(mut s, link, mut fx) }
         .MoveTerm(side) => { s.focus = .Terminal(side); move_term(mut s, mut fx) }
         .HideTerms(side) => {
             if !side { hide_panel(mut s); return }
@@ -195,7 +214,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             fx.run_as("status", .Status)
         }
         .Highlighted { path, rev, paint } => {
-            if s.find_doc(path) is .Some(i) && s.docs[i].buffer.rev == rev { paint.lay(mut s.docs[i].spans, mut s.docs[i].symbols) }
+            if s.find_doc(path) is .Some(i) && s.docs[i].buffer.rev == rev { s.docs[i].painted += 1; paint.lay(mut s.docs[i].spans, mut s.docs[i].symbols) }
         }
         .ScrollList(dy) => s.list_scroll = clamp_scroll(s.list_scroll + dy, s.list_height(), s.height - s.toolbar() - 70.0 - (if s.navigator == 3 { 58.0 } else { 0.0 }))
         .Indexing(left) => s.unread = left
@@ -451,7 +470,7 @@ pub fn printable(line: str) -> str {
 }
 
 /// Scrolls just enough to show the caret, or centres it when it is off screen.
-priv fn show_caret(mut s: State) {
+pub fn show_caret(mut s: State) {
     if s.active >= s.docs.len() { return }
     let lh = s.line_height()
     let h = s.editor_height()
@@ -491,7 +510,7 @@ priv fn edited(mut s: State, mut fx: tca.Effect<Action, Request>) {
 }
 
 /// Where line `m` is after an edit below the first `kept` lines took the file from `old` lines to `new`.
-priv fn moved_line(m: u64, kept: u64, old: u64, new: u64) -> u64 {
+pub fn moved_line(m: u64, kept: u64, old: u64, new: u64) -> u64 {
     if m < kept { m } else if new >= old { m + (new - old) } else { greater(m.saturating_sub(old - new), kept.saturating_sub(1)) }
 }
 
@@ -516,7 +535,7 @@ pub fn toggled(marks: Vec<u64>, line: u64) -> Vec<u64> {
 priv fn edit(mut s: State, mut fx: tca.Effect<Action, Request>, change: (mut Buffer) -> ()) {
     if s.active >= s.docs.len() { return }
     // The text behind the graph isn't in sight, so nothing edits it.
-    if s.graph is .Some(_) { return }
+    if s.graph is .Some(_) || s.on_page() { return }
     s.help = .None
     s.rested = .None
     s.peek = .None
@@ -534,6 +553,8 @@ priv fn edit(mut s: State, mut fx: tca.Effect<Action, Request>, change: (mut Buf
         for p in s.docs[s.active].placed { let to = moved_line(p.0, kept, lines, now); if placed.find_index({ q => q.0 == to }) is .None { placed.push((to, p.1.clone())) } }
         s.docs[s.active].placed = placed
         s.docs[s.active].bookmarks = moved(s.docs[s.active].bookmarks, kept, lines, now)
+        let path = s.docs[s.active].path.clone()
+        move_remarks(mut s, path, kept, lines, now)
     }
     if now != lines && !s.docs[s.active].folds.is_empty() {
         let folds: Vec<(u64, u64)> = []
@@ -573,7 +594,7 @@ priv fn unit(s: State) -> str {
 
 // ---- Tabs and history
 
-priv fn remember(mut s: State) {
+pub fn remember(mut s: State) {
     if s.active >= s.docs.len() { return }
     s.back.push((s.docs[s.active].path.clone(), s.docs[s.active].buffer.cursor))
     s.forward.clear()
@@ -733,6 +754,7 @@ priv fn code_menu(mut s: State) {
     if here is .None { offers.push(("Find References", .References)) }
     offers.push(("Rename…", .Rename))
     offers.push(("Fold", .Fold))
+    offers.push(("Comment on Line…", .Remark))
     for (title, cmd) in offers { rows.push(MenuRow { title: title.clone(), detail: label_for(s.keymap, cmd), does: .Run(cmd) }) }
     s.menu = .Some(CodeMenu { at: s.docs[i].buffer.cursor, rows })
 }
@@ -792,10 +814,11 @@ priv fn travel(mut s: State, forward: bool, mut fx: tca.Effect<Action, Request>)
 priv fn typed(mut s: State, text: str, mut fx: tca.Effect<Action, Request>) {
     match s.focus {
         .Message => s.message = "${s.message}$text"
+        .Remark => say_more(mut s, text)
         .Terminal(_) => if s.keyed_term() is .Some(i) { act(mut s, i, .Commit { text: text.clone(), composed: false }, mut fx) }
         .Editor => {
             if s.in_review() { review_typed(mut s, text, mut fx); return }
-            if s.graph is .Some(_) { return }
+            if s.graph is .Some(_) || s.on_page() { return }
             edit(mut s, mut fx) { mut b => b.each { mut b => b.type_text(text) } }
             follow_completion(mut s, text, mut fx)
         }
@@ -822,7 +845,7 @@ priv fn typed(mut s: State, text: str, mut fx: tca.Effect<Action, Request>) {
     }
 }
 
-priv fn drop_last(text: str) -> str { if text.is_empty() { "" } else { text[0..text.prev_grapheme(text.len())].clone() } }
+pub fn drop_last(text: str) -> str { if text.is_empty() { "" } else { text[0..text.prev_grapheme(text.len())].clone() } }
 
 /// Backspace in a text field; the editor's own is [[Buffer.delete]].
 priv fn erase(mut s: State, mut fx: tca.Effect<Action, Request>) {
@@ -841,7 +864,7 @@ priv fn erase(mut s: State, mut fx: tca.Effect<Action, Request>) {
             fx.debounce("search", SYNC_AFTER, .Search(s.search.clone()))
         }
         .Message => s.message = drop_last(s.message)
-        .Editor | .Terminal(_) => ()
+        .Editor | .Terminal(_) | .Remark => ()
     }
 }
 
@@ -850,6 +873,8 @@ priv fn erase(mut s: State, mut fx: tca.Effect<Action, Request>) {
 priv fn pointer(mut s: State, press: Press, x: f32, y: f32, mut fx: tca.Effect<Action, Request>) {
     if s.active >= s.docs.len() { return }
     if press is .Drag && !s.dragging { return }
+    // A press in the code ends a comment that has nothing in it yet.
+    if press is .Down { .. } && s.draft is .Some(d) && d.on.text.trim().is_empty() { finish_remark(mut s, false); s.fit_rows() }
     s.focus = .Editor
     s.completion = .None
     if press is .Down { .. } { s.help = .None; s.rested = .None; s.peek = .None; s.menu = .None; s.aim = .None }
@@ -1394,6 +1419,7 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
         .Go { how, extend } => {
             if how is .Up | .Down && !extend && list_step(mut s, how is .Down) { return }
             if in_editor && s.graph is .Some(_) { walk_graph(mut s, how); return }
+            if in_editor && s.on_page() { walk_page(mut s, how); return }
             s.peek = .None
             s.completion = .None
             if in_editor && has_doc {
@@ -1621,13 +1647,19 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
         .NextTab => if has_doc { activate(mut s, (s.active + 1) % s.docs.len()) }
         .PrevTab => if has_doc { activate(mut s, (s.active + s.docs.len() - 1) % s.docs.len()) }
         .Reveal => reveal(mut s)
-        .Save => save(mut s, mut fx)
+        // The comments moved with the text, and now it is on disk.
+        .Save => { save(mut s, mut fx); if !s.remarks.is_empty() { fx.run(.KeepRemarks) } }
         .Quit => ()
         .Breakpoint => if has_doc {
             let line = s.docs[s.active].buffer.cursor.line
             s.docs[s.active].breakpoints = toggled(s.docs[s.active].breakpoints, line)
             s.docs[s.active].placed.retain { p => p.0 != line }
         }
+        .Remark => if has_doc && s.graph is .None { start_remark(mut s) }
+        .CopyRemarks => if !s.remarks.is_empty() { fx.run(.HandRemarks) }
+        .DropRemarks => { s.remarks.clear(); fx.run(.KeepRemarks) }
+        .Comments => if s.low_tab() is .Some(.Comments) { hide_panel(mut s) } else { show_tab(mut s, .Comments, mut fx) }
+        .Page => toggle_page(mut s)
         .Bookmark => if has_doc { s.docs[s.active].bookmarks = toggled(s.docs[s.active].bookmarks, s.docs[s.active].buffer.cursor.line) }
         .Find => {
             let seed = if has_doc && s.docs[s.active].buffer.cursor.line == s.docs[s.active].buffer.anchor.line { s.docs[s.active].buffer.selected() } else { "" }

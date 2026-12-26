@@ -95,7 +95,7 @@ pub fn folder_icon(mut v: ui.View<Action>, x: f32, y: f32, size: f32, color: ui.
 @derive(Copy, Eq, Show)
 pub enum Icon {
     Folder, Branch, Bookmark, Search, Warning, Diamond, Spray, Tag, List, SidebarLeft, SidebarRight, SidebarBottom, Play, StopSquare, Plus, Back, Forward,
-    ChevronRight, ChevronDown, Close, Filter, Trash, Lines, Up, Down, Branches, Pause, StepOver, StepInto, StepOut, ChevronUp, Split, SplitDown
+    ChevronRight, ChevronDown, Close, Filter, Trash, Lines, Up, Down, Branches, Pause, StepOver, StepInto, StepOut, ChevronUp, Split, SplitDown, Pencil, Eye, Copy
 }
 
 /// A small filled triangle, as beside a row that opens.
@@ -234,6 +234,9 @@ priv fn draw_icon(mut c: ui.canvas.Ctx, which: Icon, k: f32, color: ui.Color, st
         }
         .Up => { poly(mut c, k, st, [(8.0, 13.0), (8.0, 3.2)], false); poly(mut c, k, st, [(4.2, 7.0), (8.0, 3.2), (11.8, 7.0)], false) }
         .Down => { poly(mut c, k, st, [(8.0, 3.0), (8.0, 12.8)], false); poly(mut c, k, st, [(4.2, 9.0), (8.0, 12.8), (11.8, 9.0)], false) }
+        .Pencil => { poly(mut c, k, st, [(3.0, 13.0), (3.6, 10.0), (10.6, 3.0), (13.0, 5.4), (6.0, 12.4)], true); poly(mut c, k, st, [(9.2, 4.4), (11.6, 6.8)], false) }
+        .Eye => { poly(mut c, k, st, [(1.4, 8.0), (3.6, 5.3), (6.4, 3.9), (9.6, 3.9), (12.4, 5.3), (14.6, 8.0), (12.4, 10.7), (9.6, 12.1), (6.4, 12.1), (3.6, 10.7)], true); c.arc(ui.canvas.Pt.new(8.0 * k, 8.0 * k), 2.0 * k, 0.0, 6.2831, st) }
+        .Copy => { frame(mut c, k, st, 5.4, 5.4, 8.0, 8.4, 1.4); poly(mut c, k, st, [(3.6, 10.4), (2.6, 10.4), (2.6, 2.4), (10.4, 2.4), (10.4, 3.4)], false) }
         .ChevronUp => poly(mut c, k, st, [(3.4, 10.0), (8.0, 5.4), (12.6, 10.0)], false)
         .Split => { frame(mut c, k, st, 1.6, 2.8, 12.8, 10.4, 2.0); poly(mut c, k, st, [(8.0, 2.8), (8.0, 13.2)], false) }
         .SplitDown => { frame(mut c, k, st, 1.6, 2.8, 12.8, 10.4, 2.0); poly(mut c, k, st, [(1.6, 8.0), (14.4, 8.0)], false) }

@@ -1,0 +1,299 @@
+/// Comments on lines of any file. They show under their line, in the code and in a Markdown page,
+/// move with the text, last until they are taken away, and can be handed to an LLM or read by one.
+namespace ycode
+
+/// A comment on `count` lines, the last of which is `line`. `by` is the tool that made it, if one did.
+@derive(Eq, Show)
+pub struct Remark { pub path: str, pub line: u64, pub count: u64 = 1, pub text: str, pub by: str = "" }
+
+/// A comment being written, and what it said before if it isn't new.
+@derive(Eq, Show)
+pub struct Draft { pub on: Remark, pub was: Option<str> = .None }
+
+/// Where a comment shows under its line: how many rows below the text's last, and how many it takes.
+/// None of the comments is the one being written.
+@derive(Copy, Eq, Show)
+pub struct Card { pub line: u64, pub below: u64, pub rows: u64, pub which: Option<u64> }
+
+priv const CARD_LINE: f32 = 17.0
+
+/// Cuts text into lines of at most `most` characters, between words where it can.
+pub fn folded(text: str, most: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in text.split("\n") {
+        let rest = line.clone()
+        while display_col(rest, rest.len()) > most {
+            let end = byte_col(rest, most)
+            let cut = match (try rest[0..end].rfind(" ")).ok() { .Some(at) if at > 0 => at, _ => greater(end, 1) }
+            out.push(rest[0..cut].clone())
+            rest = rest[cut..].trim_start().clone()
+        }
+        out.push(rest)
+    }
+    out
+}
+
+priv fn card_letters(w: f32) -> u64 { greater(((w - 28.0) / 6.9).to_u64(), 12) }
+
+pub fn card_height(text: str, w: f32, draft: bool) -> f32 {
+    folded(text, card_letters(if draft { w - 20.0 } else { w })).len().to_f32() * CARD_LINE + (if draft { 78.0 } else { 46.0 })
+}
+
+/// How wide a comment is among the code.
+pub fn State.card_width(s: State) -> f32 {
+    let room = s.editor_width() - s.gutter() - (if s.show_minimap { MINIMAP } else { 0.0 }) - 24.0
+    if room > 680.0 { 680.0 } else if room > 220.0 { room } else { 220.0 }
+}
+
+/// The comments on the file on show, in order of their lines.
+pub fn State.cards(s: State) -> Vec<Card> {
+    let out: Vec<Card> = []
+    if s.active >= s.docs.len() || (s.remarks.is_empty() && s.draft is .None) { return out }
+    let path = s.docs[s.active].path.clone()
+    let last = s.docs[s.active].buffer.lines.len() - 1
+    let w = s.card_width()
+    let lh = s.line_height()
+    for i in 0..s.remarks.len() {
+        if s.remarks[i].path == path { out.push(Card { line: lesser(s.remarks[i].line, last), below: 0, rows: (card_height(s.remarks[i].text, w, false) / lh).ceil().to_u64(), which: .Some(i) }) }
+    }
+    if s.draft is .Some(d) && d.on.path == path { out.push(Card { line: lesser(d.on.line, last), below: 0, rows: (card_height(d.on.text, w, true) / lh).ceil().to_u64(), which: .None }) }
+    out.sort_by { a, b => a.line.cmp(b.line) }
+    for i in 1..greater(out.len(), 1) { if out[i].line == out[i - 1].line { out[i].below = out[i - 1].below + out[i - 1].rows } }
+    out
+}
+
+// ---- What changes them
+
+/// Starts a comment on the selected lines, or on the caret's.
+pub fn start_remark(mut s: State) {
+    if s.active >= s.docs.len() { return }
+    finish_remark(mut s, true)
+    let d = s.active
+    let (from, to) = s.docs[d].buffer.range()
+    let line = if to.col == 0 && to.line > from.line { to.line - 1 } else { to.line }
+    let count = line - from.line + 1
+    if s.docs[d].page is .Some(p) && p.from < s.docs[d].buffer.lines.len() { line = greater(p.to, p.from + 1) - 1; count = greater(p.to - p.from, 1) }
+    s.draft = .Some(Draft { on: Remark { path: s.docs[d].path.clone(), line, count, text: "" } })
+    s.focus = .Remark
+}
+
+/// Keeps what was written, or leaves it as it was.
+pub fn finish_remark(mut s: State, keep: bool) {
+    let .Some(d) = std.mem.replace(mut s.draft, .None) else { return }
+    if s.focus is .Remark { s.focus = .Editor }
+    let on = d.on.clone()
+    on.text = if keep { d.on.text.trim().clone() } else { d.was ?? "" }
+    if !on.text.is_empty() { s.remarks.push(on) }
+}
+
+/// Takes a comment back to change it.
+pub fn reopen_remark(mut s: State, i: u64) {
+    if i >= s.remarks.len() { return }
+    let on = s.remarks[i].clone()
+    finish_remark(mut s, true)
+    let at = s.remarks.find_index({ r => r == on }) ?? i
+    drop_remark(mut s, at)
+    s.draft = .Some(Draft { was: .Some(on.text.clone()), on })
+    s.focus = .Remark
+}
+
+pub fn drop_remark(mut s: State, i: u64) {
+    let k: u64 = 0
+    s.remarks.retain { _ => k += 1; k - 1 != i }
+}
+
+/// Follows an edit of the file at `path` that took it from `old` lines to `new`.
+pub fn move_remarks(mut s: State, path: str, kept: u64, old: u64, new: u64) {
+    for r in mut s.remarks { if r.path == path { r.line = moved_line(r.line, kept, old, new); r.count = lesser(r.count, r.line + 1) } }
+    change(mut s.draft) { mut d => if d.on.path == path { d.on.line = moved_line(d.on.line, kept, old, new) } }
+}
+
+/// Runs a command while a comment is written. False if it is one that works the same everywhere.
+pub fn remark_command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) -> bool {
+    if !(s.focus is .Remark) || s.palette is .Some(_) { return false }
+    match cmd {
+        .Newline => say_more(mut s, "\n")
+        .Submit => { finish_remark(mut s, true); fx.run(.KeepRemarks) }
+        .Escape => finish_remark(mut s, false)
+        .Delete(how) => change(mut s.draft) { mut d =>
+            let text = d.on.text.clone()
+            d.on.text = match how {
+                .LineStart => text[0..match (try text.rfind("\n")).ok() { .Some(at) => at, .None => 0 }].clone()
+                .WordLeft => { let bare = text.trim_end(); match (try bare.rfind(" ")).ok() { .Some(at) => text[0..at + 1].clone(), .None => "" } }
+                _ => drop_last(text)
+            }
+        }
+        .Paste => fx.run(.Paste)
+        .Copy => if s.draft is .Some(d) { fx.run(.Copy(d.on.text.clone())) }
+        .Go { .. } | .SelectAll | .Cut | .Undo | .Redo | .Tab | .Backtab | .Comment | .Duplicate | .DeleteLine | .MoveUp | .MoveDown | .ShiftLeft | .ShiftRight | .Complete | .Remark => ()
+        _ => return false
+    }
+    true
+}
+
+pub fn say_more(mut s: State, text: str) { change(mut s.draft) { mut d => d.on.text = "${d.on.text}$text" } }
+
+/// The comments for an LLM or a colleague. `about` has the lines that each is about.
+pub fn State.remarks_text(s: State, about: Vec<str>) -> str {
+    let out = std.text.Builder.new()
+    for i in s.remark_order() {
+        let r = s.remarks[i].clone()
+        let from = r.line + 2 - r.count
+        out.push_str("${if out.len() > 0 { "\n" } else { "" }}**${s.relative(r.path)}:${if r.count > 1 { "$from-${r.line + 1}" } else { "${r.line + 1}" }}**\n\n")
+        let quoted = about[i].clone()
+        if !quoted.is_empty() { out.push_str("```\n$quoted\n```\n\n") }
+        out.push_str("${r.text}\n")
+    }
+    out.finish()
+}
+
+/// Hands every comment over, with its lines as they are now: in an open file, or else on disk.
+pub fn Driver.hand_remarks(mut d: Driver) needs { ts.Sys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Unix, std.sys.Net } {
+    let about: Vec<str> = []
+    for r in d.store.state.remarks {
+        let lines = d.lines_of(r.path)
+        let n = lines.len()
+        let some: Vec<str> = []
+        for i in lesser(r.line + 1 - r.count, n)..lesser(r.line + 1, n) { some.push(lines[i].clone()) }
+        about.push(std.text.join(some, "\n"))
+    }
+    d.perform(.HandOver(d.store.state.remarks_text(about)))
+}
+
+/// By file, and by line in it.
+pub fn State.remark_order(s: State) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..s.remarks.len() { out.push(i) }
+    out.sort_by { a, b => if s.remarks[a].path == s.remarks[b].path { s.remarks[a].line.cmp(s.remarks[b].line) } else { s.remarks[a].path.cmp(s.remarks[b].path) } }
+    out
+}
+
+// ---- Between launches
+
+pub fn remarks_json(s: State) -> str {
+    let list: Vec<str> = []
+    for i in s.remark_order() {
+        let r = s.remarks[i].clone()
+        list.push("{\"file\":${quote(r.path)},\"line\":${r.line + 1},\"count\":${r.count},\"text\":${quote(r.text)},\"by\":${if r.by.is_empty() { "null" } else { quote(r.by) }}}")
+    }
+    "[${std.text.join(list, ",")}]"
+}
+
+pub fn remarks_from(text: str) -> Vec<Remark> {
+    let out: Vec<Remark> = []
+    let v = (try std.json.Value.parse(text)).ok() ?? .Null
+    for i in 0..v.len() {
+        let .Some(x) = v.at_view(i) else { continue }
+        let line = if x.get_view("line") is .Some(n) { n.as_u64() ?? 0 } else { 0 }
+        let count = if x.get_view("count") is .Some(n) { n.as_u64() ?? 1 } else { 1 }
+        if line == 0 || field_str(x, "text").is_empty() { continue }
+        out.push(Remark { path: field_str(x, "file"), line: line - 1, count: lesser(greater(count, 1), line), text: field_str(x, "text"), by: field_str(x, "by") })
+    }
+    out
+}
+
+/// The file that a project's comments are kept in.
+priv fn remarks_file(root: str) -> str needs { std.sys.Env } {
+    let h: u64 = 1469598103934665603
+    for i in 0..root.len() { h = (h ^ root.byte(i).to_u64()) % 1152921504606846976 * 11 }
+    "${door_folder()}/comments/${base_name(root)}-$h.json"
+}
+
+pub fn Driver.recall_remarks(mut d: Driver) needs { std.sys.Env, std.sys.Fs } {
+    d.store.state.remarks = remarks_from((try std.sys.Fs.read_text(remarks_file(d.store.state.root))).ok() ?? "")
+}
+
+pub fn Driver.keep_remarks(d: Driver) needs { std.sys.Env, std.sys.Fs } {
+    let path = remarks_file(d.store.state.root)
+    if d.store.state.remarks.is_empty() { let _ = try std.sys.Fs.remove(path); return }
+    let _ = try std.sys.Fs.make_dir_all("${door_folder()}/comments")
+    let _ = try std.sys.write_text(path, remarks_json(d.store.state))
+}
+
+// ---- Drawing
+
+/// Paints a comment. What can be clicked on it comes from [[card_buttons]].
+pub fn paint_card(s: State, c: Chrome, which: Option<u64>, x: f32, y: f32, w: f32, mut v: ui.View<Action>) {
+    let r = match which { .Some(i) => s.remarks[i].clone(), .None => match s.draft { .Some(d) => d.on.clone(), .None => return } }
+    let draft = which is .None
+    let h = card_height(r.text, w, draft)
+    outline(mut v, x, y + 3.0, w, h - 6.0, c.popup, if draft { c.accent } else { c.popup_line }, 7.0)
+    let font = ink(12.5, 0)
+    if !draft {
+        let who = if r.by.is_empty() { "You" } else { r.by.clone() }
+        fill(mut v, x, y + 10.0, 3.0, h - 20.0, if r.by.is_empty() { c.accent } else { c.agent }, 1.5)
+        let ww = v.measure_text(who, ink(11.5, 2))
+        write(mut v, x + 14.0, y + 8.0, ww + 4.0, 18.0, who, c.text, ink(11.5, 2))
+        let place = if r.count > 1 { "Lines ${r.line + 2 - r.count} to ${r.line + 1}" } else { "Line ${r.line + 1}" }
+        write(mut v, x + 22.0 + ww, y + 8.0, 200.0, 18.0, place, c.dim, ink(11.0, 0))
+        let at = y + 28.0
+        for line in folded(r.text, card_letters(w)) { write(mut v, x + 14.0, at, w - 20.0, CARD_LINE, line, c.text, font); at += CARD_LINE }
+        return
+    }
+    let lines = folded(r.text, card_letters(w - 20.0))
+    let at = y + 14.0
+    if r.text.is_empty() { write(mut v, x + 16.0, at, w - 30.0, CARD_LINE, "Leave a comment", c.faint, font) }
+    for i in 0..lines.len() {
+        write(mut v, x + 16.0, at, w - 24.0, CARD_LINE, lines[i], c.text, font)
+        if i + 1 == lines.len() && s.focus is .Remark { fill(mut v, x + 16.5 + v.measure_text(lines[i], font), at + 1.0, 1.25, CARD_LINE - 2.0, c.accent, 0.0) }
+        at += CARD_LINE
+    }
+}
+
+/// The buttons of a comment that lies at `y`, if its top is in sight.
+pub fn card_buttons(s: State, c: Chrome, which: Option<u64>, x: f32, y: f32, w: f32, room: f32, mut v: ui.View<Action>) {
+    let text = match which { .Some(i) => s.remarks[i].text.clone(), .None => match s.draft { .Some(d) => d.on.text.clone(), .None => return } }
+    let h = card_height(text, w, which is .None)
+    if y < 0.0 || y > room { return }
+    match which {
+        .Some(i) => {
+            v.row("card$i", ui.Box { w: .Fill, h: .Fill, gap: 2.0, pad: ui.Insets { left: x + w - 56.0, top: y + 7.0 } }) { mut v =>
+                icon_button(mut v, "edit", .Pencil, 12.0, 24.0, 20.0, c.dim, c.hover, "Edit Comment", .EditRemark(i))
+                icon_button(mut v, "x", .Close, 9.0, 24.0, 20.0, c.dim, c.hover, "Delete Comment", .DropRemark(i))
+            }
+        }
+        .None => {
+            // The card itself takes the keys back.
+            v.col("back", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y } }) { mut v =>
+                v.row("words", ui.Box { w: fixed(w), h: fixed(h - 44.0) }) { mut v => v.spacer("pad", fixed(1.0), .Fill) }
+                v.on_click(.ToRemark)
+            }
+            let end = y + h - 38.0
+            if end > 0.0 {
+                v.row("draft", ui.Box { w: .Fill, h: .Fill, gap: 8.0, pad: ui.Insets { left: x + w - 190.0, top: end } }) { mut v =>
+                    push_button(mut v, c, "cancel", "Cancel", 66.0, false, .EndRemark(false))
+                    push_button(mut v, c, "add", "Comment ⌘↩", 104.0, true, .EndRemark(true))
+                }
+            }
+        }
+    }
+}
+
+/// Every comment of the project, a line each.
+pub fn remark_list(s: State, c: Chrome, mut v: ui.View<Action>) {
+    let w = s.editor_width()
+    let h = s.low_inside()
+    v.col("remarks", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: 4.0 }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        if s.remarks.is_empty() { write(mut v, 16.0, 8.0, w - 30.0, 20.0, "${label_for(s.keymap, .Remark)} comments on the selected lines, in any file.", c.dim, ink(12.0, 0)) }
+        let skip = (s.problem_scroll / PROBLEM_ROW).to_u64()
+        let room = (h / PROBLEM_ROW).to_u64() + 1
+        let k: u64 = 0
+        for i in s.remark_order() {
+            k += 1
+            if k <= skip || k > skip + room { continue }
+            let r = s.remarks[i].clone()
+            v.row("r$i", ui.Box { w: .Fill, h: fixed(PROBLEM_ROW), style: v.style(ui.Style { hover_bg: .Some(c.hover) }) }) { mut v =>
+                file_icon(mut v, 12.0, 4.0, 14.0, s.langs, lang_for(s.langs, r.path))
+                let place = "${base_name(r.path)}:${r.line + 1}"
+                let pw = v.measure_text(place, ink(12.0, 1))
+                write(mut v, 32.0, 0.0, pw + 4.0, PROBLEM_ROW, place, c.text, ink(12.0, 1))
+                write(mut v, 44.0 + pw, 0.0, w - pw - 60.0, PROBLEM_ROW, fit(mut v, std.text.replace(r.text, "\n", " "), w - pw - 70.0, ink(12.0, 0)), if r.by.is_empty() { c.dim } else { c.agent }, ink(12.0, 0))
+                v.spacer("pad", fixed(1.0), .Fill)
+            }
+            v.on_click(.OpenAt { path: r.path.clone(), at: Pos { line: r.line, col: 0 } })
+            v.describe(0, r.text)
+        }
+        v.spacer("fill", .Fill, .Fill)
+    }
+    v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.ScrollProblems(dy)), _ => .Pass } }
+}

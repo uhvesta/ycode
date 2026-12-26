@@ -20,7 +20,7 @@ pub fn draw(s: State, mut v: ui.View<Action>) {
                 } else {
                     jump_bar(s, c, mut v)
                     if s.find is .Some(f) { find_bar(s, c, f, mut v) }
-                    editor(s, c, mut v)
+                    if s.on_page() && s.doc() is .Some(d) && d.page is .Some(p) { page_view(s, c, d, p, mut v) } else { editor(s, c, mut v) }
                 }
                 low_panel(s, c, mut v)
                 status_bar(s, c, mut v)
@@ -60,6 +60,7 @@ pub fn State.pointer_at(s: State, x: f32, y: f32) -> ui.PointerCursor {
     let code = panel - s.editor_height()
     if s.find is .Some(_) && y >= code - FIND && y < code { return if x >= left + 54.0 && x < right - 206.0 { .Text } else { .Default } }
     if y < code || s.doc() is .None { return .Default }
+    if s.on_page() { return .Default }
     // A name that ⌘ would follow is a link.
     if s.aim is .Some(_) { return .Pointer }
     if x >= left + s.gutter() && x < right - (if s.show_minimap { MINIMAP } else { 0.0 }) { .Text } else { .Default }
@@ -263,6 +264,7 @@ priv fn jump_bar(s: State, c: Chrome, mut v: ui.View<Action>) {
         icon_button(mut v, "back", .Back, 12.0, 24.0, 20.0, if s.back.is_empty() { c.faint } else { c.dim }, c.hover, "Go Back", .Command(.Back))
         icon_button(mut v, "forward", .Forward, 12.0, 24.0, 20.0, if s.forward.is_empty() { c.faint } else { c.dim }, c.hover, "Go Forward", .Command(.Forward))
         v.space()
+        if s.doc() is .Some(d) && d.lang is .Some(l) && s.langs[l].prose { icon_button(mut v, "page", .Eye, 14.0, 26.0, 20.0, if d.page is .Some(_) { c.accent } else { c.dim }, c.hover, if d.page is .Some(_) { "Show the Source" } else { "Show as It Reads (⇧⌘V)" }, .Command(.Page)) }
         icon_button(mut v, "symbols", .List, 13.0, 26.0, 20.0, c.dim, c.hover, "Symbols in This File", .Command(.Symbols))
         icon_button(mut v, "graph", .Branches, 13.0, 26.0, 20.0, c.dim, c.hover, "Call Graph of This File", .Command(.CallGraph))
         icon_button(mut v, "minimap", .Lines, 13.0, 26.0, 20.0, if s.show_minimap { c.accent } else { c.dim }, c.hover, "Show or Hide Minimap", .Command(.ToggleMinimap))
@@ -318,7 +320,14 @@ priv fn editor(s: State, c: Chrome, mut v: ui.View<Action>) {
     let w = s.editor_width()
     let bg = v.style(ui.Style { bg: .Some(t.bg), clip_children: true })
     v.stack("editor", ui.Box { w: .Fill, h: fixed(h), style: bg }) { mut v =>
-        if s.doc() is .Some(d) { paint_code(s, c, d, w, h, mut v) } else {
+        if s.doc() is .Some(d) {
+            paint_code(s, c, d, w, h, mut v)
+            for k in s.cards() {
+                if d.hidden_by(k.line) is .Some(_) { continue }
+                let y = (d.row_of(k.line) + d.height_of(k.line) + k.below).to_f32() * s.line_height() - d.scroll
+                if y + k.rows.to_f32() * s.line_height() > 0.0 && y < h { card_buttons(s, c, k.which, s.gutter(), y, s.card_width(), h, mut v) }
+            }
+        } else {
             write_center(mut v, 0.0, h * 0.5 - 24.0, w, 24.0, "No Editor", c.faint, 20.0, 0)
             write_center(mut v, 0.0, h * 0.5 + 4.0, w, 20.0, "Press ${label_for(s.keymap, .OpenQuickly)} to open a file", c.faint, 12.0, 0)
         }
@@ -533,6 +542,10 @@ priv fn paint_code(s: State, c: Chrome, d: Doc, w: f32, h: f32, mut v: ui.View<A
             fill(mut v, x - 0.75, y + 1.0, 1.75, lh - 2.0, t.cursor, 0.5)
         }
     }
+    for k in s.cards() {
+        if k.line < first || k.line >= last || d.hidden_by(k.line) is .Some(_) { continue }
+        paint_card(s, c, k.which, gutter, (d.row_of(k.line) + d.height_of(k.line) + k.below).to_f32() * lh - d.scroll, s.card_width(), mut v)
+    }
     if s.show_minimap { minimap(s, c, d, code_w, h, mut v) }
 }
 
@@ -542,7 +555,7 @@ pub struct Window { from: u64, to: u64 }
 
 /// Paints `text` where it goes on the rows of its line.
 priv fn run_rows(mut v: ui.View<Action>, d: Doc, wrap: Option<u64>, h: f32, x: f32, y: f32, lh: f32, cell: f32, shown: Window, at: u64, text: str, color: ui.Color, font: ui.Font) {
-    if wrap is .None { run(mut v, x, y, lh, cell, shown, at, text, color, font); return }
+    if (match wrap { .Some(i) => d.wraps[i].starts.is_empty(), .None => true }) { run(mut v, x, y, lh, cell, shown, at, text, color, font); return }
     let to = at + display_col(text, text.len()) + TAB
     for part in 0..(match wrap { .Some(i) => d.wraps[i].starts.len() + 1, .None => 1 }) {
         let (a, b, inset) = d.part(wrap, part)
@@ -616,8 +629,10 @@ priv fn minimap(s: State, c: Chrome, d: Doc, x: f32, h: f32, mut v: ui.View<Acti
     let most = MINIMAP - 16.0
     for row in first..last {
         let (line, part) = d.seat(row)
-        let (from, to, inset) = d.part(d.wrap_of(line), part)
         if line >= d.spans.len() || line >= d.buffer.lines.len() { break }
+        // Here is a comment.
+        if part >= d.height_of(line) { continue }
+        let (from, to, inset) = d.part(d.wrap_of(line), part)
         let y = 6.0 + row.to_f32() * MINI_LINE - shift
         let text = d.buffer.lines[line].clone()
         let at: u64 = 0

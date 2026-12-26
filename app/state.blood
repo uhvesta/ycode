@@ -36,6 +36,10 @@ pub struct Doc {
     /// Those of them that another tool set, and which one.
     pub placed: Vec<(u64, str)> = []
     pub bookmarks: Vec<u64> = []
+    /// Set while Markdown shows as it reads, and not as it is written.
+    pub page: Option<Page> = .None
+    /// Goes up when colours come.
+    pub painted: u64 = 0
     /// Folded blocks: the line that stays on show, and the last line hidden under it.
     pub folds: Vec<(u64, u64)> = []
     /// The lines that take several rows, and what they were worked out for.
@@ -172,7 +176,7 @@ pub struct Hit { pub path: str, pub line: u64, pub text: str, pub from: u64, pub
 
 /// Where typed text goes.
 @derive(Copy, Eq, Show)
-pub enum Focus { Editor, Palette, Find, Filter, Search, Message, Terminal(bool) }
+pub enum Focus { Editor, Palette, Find, Filter, Search, Message, Terminal(bool), Remark }
 
 /// What surrounds the editor: a window of its own with a toolbar, or nothing, inside another app.
 @derive(Copy, Eq, Show)
@@ -326,6 +330,11 @@ pub struct State {
     pub tab: Tab = .Terminal
     pub low_full: bool = false
     pub problem_scroll: f32 = 0.0
+    /// Comments on the project's files, and the one being written.
+    pub remarks: Vec<Remark> = []
+    pub draft: Option<Draft> = .None
+    /// Where the last page set in type is kept, for the view to draw again.
+    pub page_box: u64 = 0
     /// The terminal that is being given a name.
     pub naming: str = ""
     pub show_side: bool = false
@@ -381,6 +390,17 @@ pub enum Action {
     FullPanel
     ClearOutput
     ScrollProblems(f32)
+    EditRemark(u64)
+    DropRemark(u64)
+    /// The end of the comment being written, and whether to keep it.
+    EndRemark(bool)
+    ToRemark
+    /// What another tool says about a line, or takes back.
+    Remarked(Remark)
+    Resolved { path: str, line: u64 }
+    ScrollPage { from: f32, dy: f32, most: f32 }
+    PressPage { from: u64, to: u64, twice: bool, scroll: f32 }
+    FollowLink(str)
     /// The window's timer. It changes nothing; the redraw it brings shows what the driver changed.
     Tick
     Command(ycode.Cmd)
@@ -505,6 +525,8 @@ pub enum Action {
 pub enum Request {
     /// Takes back what [[State.notice]] says.
     NoticeOver
+    KeepRemarks
+    HandRemarks
     TermNew { place: Dock, host: str, cwd: str }
     TermSend { name: str, bytes: Vec<u8> }
     TermSize { name: str, rows: u64, cols: u64 }
@@ -649,11 +671,13 @@ pub fn State.fit_rows(mut s: State) {
     if s.active >= s.docs.len() { return }
     let width = if s.wrap && s.width > 0.0 { greater(s.columns(), 21) - 1 } else { 0 }
     let was = s.docs[s.active].wrapped.width
-    if was == width { s.docs[s.active].wrap_to(width); return }
+    let cards: Vec<(u64, u64)> = []
+    for k in s.cards() { if cards.len() > 0 && cards[cards.len() - 1].0 == k.line { let n = cards.len() - 1; cards[n].1 += k.rows } else { cards.push((k.line, k.rows)) } }
+    if was == width { s.docs[s.active].wrap_to(width, cards); return }
     let lh = s.line_height()
     let at = s.docs[s.active].scroll / lh
     let (line, part) = s.docs[s.active].seat(at.to_u64())
-    s.docs[s.active].wrap_to(width)
+    s.docs[s.active].wrap_to(width, cards)
     let part = lesser(part, s.docs[s.active].height_of(line) - 1)
     s.docs[s.active].scroll = ((s.docs[s.active].row_of(line) + part).to_f32() + at - at.trunc()) * lh
 }

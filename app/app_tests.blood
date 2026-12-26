@@ -710,7 +710,7 @@ test "a long line breaks after a gap, and its rows are found again" {
     let (starts, inset) = breaks_of("    alpha beta gamma delta", 16)
     assert inset == 8 && starts == [15, 21]
     let st = opened("one two three four five six\nshort\none two three four five six\nend")
-    st.state.docs[0].wrap_to(12)
+    st.state.docs[0].wrap_to(12, [])
     let d = st.state.docs[0]
     let n = d.height_of(0)
     assert n > 2 && d.rows() == n * 2 + 2 && d.row_of(1) == n && d.row_of(3) == n * 2 + 1
@@ -728,7 +728,7 @@ test "a long line breaks after a gap, and its rows are found again" {
 test "folds hide the rows of wrapped lines" {
     let st = opened("head head head head head\n    in in in in in in in in in\n    in\ntail")
     st.state.docs[0].folds = [(0, 2)]
-    st.state.docs[0].wrap_to(12)
+    st.state.docs[0].wrap_to(12, [])
     let d = st.state.docs[0]
     let n = d.height_of(0)
     assert n > 1 && d.row_of(3) == n && d.rows() == n + 1
@@ -738,7 +738,7 @@ test "folds hide the rows of wrapped lines" {
 test "down goes by rows and keeps its column, and home rows don't stick" {
     let st = opened("one two three four five six seven\nab\nend")
     st.send(.Resize { w: 900.0, h: 600.0, scale: 1.0 })
-    st.state.docs[0].wrap_to(12)
+    st.state.docs[0].wrap_to(12, [])
     let d = st.state.docs[0]
     let p = d.step(Pos { line: 0, col: 2 }, 2, true, 1)
     assert p.line == 0 && p.col > 2
@@ -795,11 +795,11 @@ test "a name's own declaration offers its uses, not a jump to itself" {
     let st = opened("enum Run {\n    Ready,\n}\nfn go() {\n    let x = Run.Ready\n    go()\n}")
     st.state.docs[0].symbols = [Symbol { name: "Run", kind: .Enum, at: Pos { line: 0, col: 5 } }, Symbol { name: "Ready", kind: .Case, at: Pos { line: 1, col: 4 } }, Symbol { name: "go", kind: .Function, at: Pos { line: 3, col: 3 } }]
     let cases: Vec<(u64, u64, str)> = [
-        (1, 6, "Find References|Show Quick Help|Rename…|Fold"),
-        (3, 4, "Find References|Show Callers…|Show Quick Help|Rename…|Fold"),
-        (4, 8, "Find References|Show Quick Help|Rename…|Fold"),
-        (4, 18, "Jump to Definition|Peek Definition|Show Quick Help|Find References|Rename…|Fold"),
-        (5, 5, "Jump to Definition|Peek Definition|Show Callers…|Show Quick Help|Find References|Rename…|Fold"),
+        (1, 6, "Find References|Show Quick Help|Rename…|Fold|Comment on Line…"),
+        (3, 4, "Find References|Show Callers…|Show Quick Help|Rename…|Fold|Comment on Line…"),
+        (4, 8, "Find References|Show Quick Help|Rename…|Fold|Comment on Line…"),
+        (4, 18, "Jump to Definition|Peek Definition|Show Quick Help|Find References|Rename…|Fold|Comment on Line…"),
+        (5, 5, "Jump to Definition|Peek Definition|Show Callers…|Show Quick Help|Find References|Rename…|Fold|Comment on Line…"),
     ]
     for (line, col, want) in cases {
         st.state.docs[0].buffer.place(Pos { line, col }, false)
@@ -1046,6 +1046,10 @@ test "another tool sets breakpoints and shows where its program stopped" {
         st.send(.Command(.Breakpoint))
         assert st.state.docs[0].breakpoints == [5] && st.state.docs[0].placed.len() == 1
         st.send(.Command(.Breakpoint))
+        // It can comment too, and take that back.
+        assert said(mut st, mut c, "comment", "{\"file\":\"src/cache.rs\",\"line\":2,\"text\":\" why? \"}").contains("\"line\":2,\"count\":1,\"text\":\"why?\",\"by\":\"claude\"")
+        assert said(mut st, mut c, "comment", "{\"file\":\"src/cache.rs\",\"line\":2}").contains("\"error\"")
+        assert said(mut st, mut c, "resolve", "{\"file\":\"src/cache.rs\",\"line\":2}").contains("\"comments\":[]")
         // Its own go with `clear`; the person's stay.
         assert said(mut st, mut c, "clear", "{}").contains("\"line\":4,\"by\":null}]")
         assert said(mut st, mut c, "stopped", "{\"file\":\"src/cache.rs\",\"line\":2,\"reason\":\"breakpoint\"}").contains("result")
@@ -1055,4 +1059,84 @@ test "another tool sets breakpoints and shows where its program stopped" {
         see_out(mut st, c)
         assert st.state.visits.is_empty() && st.state.docs[0].breakpoints == [3]
     }
+}
+
+test "Markdown is coloured, with its headings as symbols and its fences apart" {
+    let (spans, symbols, fences) = read_prose(["---", "title: x", "---", "# One `two`", "Some `code` and **bold** and a_b_c.", "```Rust ignore", "# not a heading", "```", "## Three ##", "<!-- # no", "-->", "~~~", "open"])
+    assert symbols.map({ s => "${s.at.line} ${s.name}" }) == ["3 One two", "8 Three"]
+    assert fences == [Fence { lang: "yaml", from: 1, to: 2 }, Fence { lang: "rust", from: 6, to: 7 }, Fence { lang: "", from: 12, to: 13 }]
+    let of: fn(Vec<Span>) -> str = { row => std.text.join(row.map({ s => "${s.end}:${s.tok}" }), " ") }
+    assert of(spans[3]) == "11:$T_KEYWORD"
+    assert of(spans[4]) == "5:$T_PLAIN 11:$T_STRING 16:$T_PLAIN 24:$T_CONST 35:$T_PLAIN"
+    // Every byte of a line has a colour, whatever is in it.
+    for text in ["*", "**", "[a](b", "`", "é*é*", "- [ ] é", "\\", "<a", "|a|`|`|", "> 1. x", "[", "http://", "_", ""] {
+        let (rows, _, _) = read_prose([text.clone()])
+        assert (if text.is_empty() { rows[0].is_empty() } else { rows[0][rows[0].len() - 1].end.to_u64() == text.len() })
+    }
+    assert slug("What's new, in `0.2`?") == "whats-new-in-02"
+}
+
+test "a comment stays with its line, takes rows, and is told with the code" {
+    let st = opened("one\ntwo\nthree\nfour\nfive")
+    st.send(.Resize { w: 1400.0, h: 900.0, scale: 2.0 })
+    st.state.docs[0].buffer.place(Pos { line: 1, col: 0 }, false)
+    st.state.docs[0].buffer.place(Pos { line: 3, col: 0 }, true)
+    st.send(.Command(.Remark))
+    assert st.state.focus is .Remark
+    st.send(.Text("Why"))
+    st.send(.Command(.Newline))
+    st.send(.Text("two?!"))
+    st.send(.Command(.Delete(.Left)))
+    st.send(.Command(.Submit))
+    let path = st.state.docs[0].path.clone()
+    // A selection that ends where a line begins doesn't have that line.
+    assert st.state.remarks == [Remark { path: path.clone(), line: 2, count: 2, text: "Why\ntwo?" }] && st.state.focus is .Editor
+    assert st.state.docs[0].buffer.text() == "one\ntwo\nthree\nfour\nfive"
+    // The line below moves down by the card, and the caret steps over it.
+    let below = st.state.docs[0].row_of(3)
+    assert below > 5 && st.state.docs[0].row_of(2) == 2
+    st.state.docs[0].buffer.place(Pos { line: 2, col: 1 }, false)
+    st.send(.Command(.Go { how: .Down, extend: false }))
+    assert st.state.docs[0].buffer.cursor == Pos { line: 3, col: 1 }
+    st.send(.Command(.Go { how: .Up, extend: false }))
+    assert st.state.docs[0].buffer.cursor == Pos { line: 2, col: 1 }
+    // A press on the card itself is on its line.
+    for row in 0..below { assert st.state.docs[0].place_at(row, 0).line <= 2 }
+    st.state.docs[0].buffer.place(Pos { line: 0, col: 0 }, false)
+    st.send(.Text("\n"))
+    assert st.state.remarks[0].line == 3
+    assert st.state.remarks_text(["two\nthree"]).contains(":3-4**\n\n```\ntwo\nthree\n```\n\nWhy\ntwo?\n")
+    assert remarks_from(remarks_json(st.state)) == st.state.remarks
+    // Changing it and thinking better of it leaves it as it was; emptied, it is gone.
+    st.send(.EditRemark(0))
+    assert st.state.remarks.is_empty()
+    st.send(.Text(" more"))
+    st.send(.Command(.Escape))
+    assert st.state.remarks[0].text == "Why\ntwo?"
+    st.send(.EditRemark(0))
+    for _ in 0..10 { st.send(.Command(.Delete(.Left))) }
+    st.send(.EndRemark(true))
+    assert st.state.remarks.is_empty() && st.state.draft is .None
+}
+
+test "a page takes no typing, and a press in it is about its lines" {
+    let st = opened("# One\n\nText\n")
+    st.send(.Command(.Page))
+    assert !st.state.on_page()
+    st.state.langs = (try parse_languages("[{\"id\":\"markdown\",\"name\":\"Markdown\",\"extensions\":[\"md\"],\"prose\":true}]")).ok() ?? []
+    st.state.docs[0].lang = .Some(0)
+    st.send(.Command(.Page))
+    assert st.state.on_page()
+    st.send(.Text("x"))
+    st.send(.Command(.Delete(.Left)))
+    assert st.state.docs[0].buffer.text() == "# One\n\nText\n"
+    st.send(.ScrollPage { from: 0.0, dy: 500.0, most: 90.0 })
+    assert st.state.docs[0].page is .Some(p) && p.scroll == 90.0
+    st.send(.PressPage { from: 2, to: 3, twice: false, scroll: 90.0 })
+    st.send(.Command(.Remark))
+    st.send(.Text("ok"))
+    st.send(.Command(.Submit))
+    assert st.state.remarks[0].line == 2 && st.state.on_page()
+    st.send(.PressPage { from: 2, to: 3, twice: true, scroll: 90.0 })
+    assert !st.state.on_page() && st.state.docs[0].buffer.cursor.line == 2
 }

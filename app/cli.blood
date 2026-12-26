@@ -2,7 +2,7 @@
 /// terminal is in; anything else gets a window of its own.
 namespace ycode
 
-priv fn door_folder() -> str needs { std.sys.Env } {
+pub fn door_folder() -> str needs { std.sys.Env } {
     let set = std.sys.Env.var("XDG_STATE_HOME") ?? ""
     "${if set.starts_with("/") { set } else { "${std.sys.Env.var("HOME") ?? ""}/.local/state" }}/ycode"
 }

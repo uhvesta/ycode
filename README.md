@@ -75,10 +75,29 @@ program they debug stopped: `ycode break add FILE:LINE --by claude`, or JSON ove
 
 ## Terminals
 
-⌃` opens one at the bottom, ⌥⌃` beside the code, and ⇧⌘T another. They keep running when the window
-closes and come back with it. If they are killed or the machine restarts, their text, folder and
+⌃` opens one at the bottom, ⌥⌃` beside the code, and ⇧⌘T another. The bottom panel has tabs for
+Problems, Output, Terminal and Comments; ⌘J hides or shows it as it was. ⌘\ in a terminal splits it, ⌥⌘← and
+⌥⌘→ go from one split to the next, and the list at the right has them all. They keep running when the window
+closes and come back with it, splits and names too. If they are killed or the machine restarts, their text, folder and
 command are read back from disk and the shell starts again. Each is a separate process of about
 1.3 MB: see [`hold/`](hold/README.md), which works without the editor too.
+
+## Markdown
+
+Markdown is coloured, and so is the code in its fences. ⇧⌘V, or the eye above the code, shows it as it
+reads: tables, task lists, quotes and links. A double click goes to that place in the source. Images
+show as a link with their description, and italics as a medium weight.
+
+![Markdown as it reads](docs/markdown.png)
+
+## Comments
+
+⌥⌘M comments on the selected lines of any file, or on the block you clicked in a Markdown page. The
+comment stays under its lines as the text moves, and is kept outside the project until you delete it.
+The Comments tab lists them all, and ⌥⇧⌘C copies them with their code, to paste to an LLM. An agent
+can read them, and answer beside the code, with `ycode comments`.
+
+![Comments in the code](docs/comments.png)
 
 ## On another machine
 
@@ -119,6 +138,9 @@ Xcode's, all in `resources/keymap.json`. On Linux, Control stands for ⌘.
 | ⌘B, ⌘R, ⌘U, ⌘. | Build, run, test, stop |
 | ⌃\` or ⌘\`, ⌥⌘\` | Terminals below the code, or beside it |
 | ⌘⇧T, ⌥⇧⌘M, ⌥⇧⌘T | New terminal, move it below or beside, open one over SSH or resume one |
+| ⌘J, ⌘\ in a terminal | Show or hide the bottom panel, split a terminal |
+| ⇧⌘M, ⇧⌘U | Problems, output |
+| ⌥⌘M, ⌥⇧⌘C, ⇧⌘V | Comment on lines, copy all comments, show Markdown as it reads |
 | ⌘1 to ⌘9 | Navigators: project, source control, bookmarks, find, issues, tests, debug, breakpoints, reports |
 | ⌘0, ⌥⌘0, ⇧⌘Y | Show or hide the navigator, inspector, debug area |
 | ⌘F, ⌘G, ⇧⌘F | Find in the file, next match, find in the project |

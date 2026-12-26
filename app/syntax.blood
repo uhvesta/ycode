@@ -47,6 +47,10 @@ pub struct Syntax {
     pub soon: u32 = 4
     /// Something was left plain for want of a grammar.
     priv missed: bool = false
+    /// The languages that a fence in Markdown can name.
+    pub langs: Vec<Lang> = []
+    /// The fences seen last, and their colours, so that only one that changed is read again.
+    priv fenced: Vec<(str, Vec<str>, Vec<Vec<Span>>)> = []
     /// The open files' trees.
     priv held: Vec<(str, ts.Held)> = []
 }
@@ -130,6 +134,7 @@ pub fn Syntax.is_late(x: Syntax) -> bool needs { ts.Sys } { x.held.any({ h => h.
 
 /// Colours `lines` and finds their symbols.
 pub fn Syntax.read(mut x: Syntax, lang: Lang, lines: Vec<str>, index: Index) -> (Vec<Vec<Span>>, Vec<Symbol>) needs { ts.Sys, std.sys.Fs } {
+    if lang.prose { return x.read_page(lines, index) }
     let t = ts.Held.new()
     let p = x.paint(lang, t, lines, 0, index)
     t.drop()
@@ -155,7 +160,7 @@ pub fn Syntax.sort_out(mut x: Syntax, lang: Lang, crew: ts.Crew, move found: ts.
 /// Colours the rows of an open file that changed since the last call for it. `had` is how many
 /// rows it has colours for; with none, every row is done.
 pub fn Syntax.follow(mut x: Syntax, lang: Lang, path: str, lines: Vec<str>, had: u64, index: Index) -> Paint needs { ts.Sys, std.sys.Fs } {
-    if !lang.under.is_empty() {
+    if lang.prose || !lang.under.is_empty() {
         // Two languages, and short files: done afresh.
         let (spans, symbols) = x.read(lang, lines, index)
         return Paint { from: 0, to: lines.len(), old_to: had, spans, symbols }
@@ -170,6 +175,26 @@ pub fn Syntax.follow(mut x: Syntax, lang: Lang, path: str, lines: Vec<str>, had:
         }
     }
     x.paint(lang, t, lines, had, index)
+}
+
+/// Colours Markdown, and each fence as the language it names.
+priv fn Syntax.read_page(mut x: Syntax, lines: Vec<str>, index: Index) -> (Vec<Vec<Span>>, Vec<Symbol>) needs { ts.Sys, std.sys.Fs } {
+    let (spans, symbols, fences) = read_prose(lines)
+    let seen: Vec<(str, Vec<str>, Vec<Vec<Span>>)> = []
+    for f in fences {
+        let .Some(l) = x.langs.find_index({ l => l.id == f.lang || l.extensions.contains(f.lang) || std.text.lower(l.name) == f.lang }) else { continue }
+        if x.langs[l].prose || f.from >= f.to { continue }
+        let code: Vec<str> = []
+        for i in f.from..f.to { code.push(lines[i].clone()) }
+        let old = x.fenced.find_index({ o => o.0 == f.lang && o.1 == code })
+        let lang = x.langs[l].clone()
+        let rows = match old { .Some(i) => x.fenced[i].2.clone(), .None => x.read(lang, code, index).0 }
+        for i in 0..rows.len() { spans[f.from + i] = rows[i].clone() }
+        // Colours for want of a grammar aren't the last word.
+        if !x.waits() { seen.push((f.lang.clone(), code, rows)) }
+    }
+    if !fences.is_empty() { x.fenced = move seen }
+    (spans, symbols)
 }
 
 /// Colours what is between a template's `{{ }}` as the language it writes.
@@ -214,7 +239,7 @@ pub fn without_marks(lines: Vec<str>) -> Vec<str> {
     out
 }
 
-priv fn spans_of(toks: Vec<u8>) -> Vec<Span> {
+pub fn spans_of(toks: Vec<u8>) -> Vec<Span> {
     let row: Vec<Span> = []
     let a: u64 = 0
     while a < toks.len() {
@@ -406,7 +431,7 @@ pub fn Paint.lay(move p: Paint, mut spans: Vec<Vec<Span>>, mut symbols: Vec<Symb
     symbols = move kept
 }
 
-priv fn line_of(starts: Vec<u64>, at: u64) -> u64 {
+pub fn line_of(starts: Vec<u64>, at: u64) -> u64 {
     let lo: u64 = 0
     let hi = starts.len()
     while lo + 1 < hi {

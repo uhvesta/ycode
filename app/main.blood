@@ -77,6 +77,7 @@ priv const HELP: str = "ycode [FILE[:LINE[:COLUMN]] | FOLDER | HOST:FOLDER]...  
 ycode --wait FILE         return once the file's tab is closed, for EDITOR
 ycode review [PATCH | - | BRANCH] [FOLDER]
 ycode break ...           breakpoints, for agents and scripts; see `ycode break help`
+ycode comments ...        comments on the code, likewise; see `ycode comments help`
 ycode hold ...            terminal sessions; see `ycode hold help`
 "
 
@@ -86,6 +87,7 @@ priv fn start_up() -> u8 needs { Host } {
     let launcher: Vec<str> = [(try std.sys.Process.self_path()).ok() ?? "ycode", "hold"]
     if !args.is_empty() && args[0] == "hold" { return hold.command(args.slice(1, args.len()), launcher) }
     if !args.is_empty() && args[0] == "break" { return break_command(args.slice(1, args.len())) }
+    if !args.is_empty() && args[0] == "comments" { return comments_command(args.slice(1, args.len())) }
     if !args.is_empty() && args[0] == "far" { return far_command(args.slice(1, args.len())) }
     if args.contains("--help") || args.contains("-h") { std.sys.Stdio.write_out(std.bytes.of_str(HELP)) catch { _ => () }; return 0 }
     let o = parse_options(args)
@@ -97,6 +99,8 @@ priv fn start_up() -> u8 needs { Host } {
     d.launcher = launcher.clone()
     if !o.open.is_empty() {
         let at = spot_of(o.open)
+        // From the folder it was typed in, as any program takes a name.
+        if !at.path.starts_with("/") && (try std.sys.Fs.resolve(at.path)).ok() is .Some(full) { at.path = full }
         d.store.send(.Keep(at.path.clone())); d.store.send(.OpenAt { path: at.path, at: Pos { line: at.line.saturating_sub(1), col: at.col.saturating_sub(1) } })
     }
     if std.os.macos() { d.store.state.title_inset = 74.0 }
@@ -159,6 +163,9 @@ pub fn prepare(o: Options) -> Driver needs { ts.Sys, std.sys.Fs, std.sys.Env, st
     // Reversed, because the next file comes off the end.
     for e in d.store.state.entries { if !e.is_dir && lang_for(d.store.state.langs, e.path) is .Some(_) { d.unread.push(e.path.clone()) } }
     d.unread.reverse()
+    d.syntax.langs = d.store.state.langs.clone()
+    d.store.state.page_box = std.hot.box_new(Setting {})
+    d.recall_remarks()
     d.read_own()
     d.status()
     d
@@ -673,6 +680,8 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
         .Review(source) => d.ask_git(.Diff(source.clone()), diff_args(source))
         .WholeFile(f) => d.whole_file(f)
         .ColourReview => d.tint = .Some(0)
+        .KeepRemarks => d.keep_remarks()
+        .HandRemarks => d.hand_remarks()
         .HandOver(text) => if d.store.state.frame is .Panel { d.asks.push("{\"event\":\"review\",\"text\":${quote(text)}}") } else { d.clip = .Some(text.clone()) }
         .Commit { paths, message } => {
             // Files that git doesn't know are added first; the commit then takes only these paths.
@@ -1242,7 +1251,7 @@ priv fn Driver.apply(mut d: Driver, all: Vec<FileEdit>) needs { std.sys.Fs, std.
     d.status()
 }
 
-priv fn Driver.lines_of(d: Driver, path: str) -> Vec<str> needs { std.sys.Fs } {
+pub fn Driver.lines_of(d: Driver, path: str) -> Vec<str> needs { std.sys.Fs } {
     if d.store.state.find_doc(path) is .Some(i) { return d.store.state.docs[i].buffer.lines.clone() }
     Buffer.from_text((try std.sys.Fs.read_text(path)).ok() ?? "").lines
 }

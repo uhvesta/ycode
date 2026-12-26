@@ -29,5 +29,6 @@
   {"id": "terraform", "name": "Terraform", "badge": "Tf", "tint": "7B42BC", "extensions": ["tf", "tofu"], "grammar": "hcl", "comment": "#", "indent": 2, "lsp": ["terraform-ls", "serve"], "build": "terraform validate", "run": "terraform plan", "test": "terraform test"},
   {"id": "tfvars", "lsp_id": "terraform-vars", "name": "Terraform Variables", "badge": "Tf", "tint": "7B42BC", "extensions": ["tfvars"], "grammar": "hcl", "comment": "#", "indent": 2, "lsp": ["terraform-ls", "serve"]},
   {"id": "hcl", "name": "HCL", "badge": "Hc", "tint": "5A6570", "extensions": ["hcl", "nomad"], "filenames": [".terraform.lock.hcl"], "comment": "#", "indent": 2},
-  {"id": "text", "name": "Plain Text", "badge": "", "tint": "8E8E93", "extensions": ["txt", "md", "mod", "sum"], "indent": 4}
+  {"id": "markdown", "name": "Markdown", "badge": "Md", "tint": "5F6B7A", "extensions": ["md", "markdown", "mdx"], "indent": 2, "prose": true},
+  {"id": "text", "name": "Plain Text", "badge": "", "tint": "8E8E93", "extensions": ["txt", "mod", "sum"], "indent": 4}
 ]
