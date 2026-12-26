@@ -106,6 +106,9 @@ jobs:
           screencapture -x pictures/window.png || true
           pgrep -fl ycode-bin
           if ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -i ycode; then exit 1; fi
+      - name: TEMPORARY look at them
+        run: |
+          for f in helm window; do sips -Z 1100 -s format jpeg -s formatOptions 45 "pictures/$f.png" --out "/tmp/$f.jpg" >/dev/null; echo "PIC $f $(base64 -i "/tmp/$f.jpg" | tr -d '\n')"; done
       - uses: actions/upload-artifact@v4
         if: always()
         with:

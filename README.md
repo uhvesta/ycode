@@ -19,6 +19,16 @@ Quick Help, references and rename, and themes are Xcode's own `.xccolortheme` fi
 
 Every image is a frame the app drew itself, with `--snapshot`.
 
+## Install on a Mac
+
+```bash
+brew install --cask uhvesta/tap/ycode
+```
+
+For Apple silicon with macOS 15 or later. It also links two commands, `ycode` and `hold`. Every release
+here updates the cask: push a tag such as `v0.1.0`, or make a release on GitHub's page. The tap takes
+the change from a deploy key in the secret `HOMEBREW_TAP_DEPLOY_KEY`.
+
 ## Build and run
 
 You need Blood 0.0.23, a C compiler, `curl` and, for Blood's own grammar, `npx`.
@@ -91,6 +101,9 @@ Xcode's, all in `resources/keymap.json`. On Linux, Control stands for ⌘.
 | ⌘0, ⌥⌘0, ⇧⌘Y | Show or hide the navigator, inspector, debug area |
 | ⌘F, ⌘G, ⇧⌘F | Find in the file, next match, find in the project |
 | ⌘L, ⌃⌘J, ⌃⌘←, ⌃⌘→ | Go to line, definition, back, forward |
+| ⌃⇧⌘J, ⌃6 | Peek at a definition in place, jump to a symbol in the file |
+| ⌃⇧⌘H, ⌃⇧⌘G | Who calls this and what it calls, as a list or a graph |
+| ⌥⇧⌘↩ | Review changes: the working tree, a commit or a patch |
 | ⌃⌘? or ⌥-click, ⇧⌃⌘F, ⌃⌘E | Quick Help, find references, rename |
 | ⌥⌘←, ⌥⌘→, ⇧⌥⌘←, ⇧⌥⌘→ | Fold, unfold, fold all functions, unfold all |
 | ⌃⇧↑, ⌃⇧↓, ⌥⌘E, ⌃⇧-click | More carets: above, below, next occurrence, anywhere |
@@ -143,6 +156,12 @@ A snapshot runs steps, then writes one frame with no window:
 ```bash
 ./build/ycode --snapshot out.png --theme Dusk --do "open:src/cache.rs;at:52:9;build;wait-end" samples/ember
 ```
+
+## How light it is
+
+On a Linux machine with a software renderer: no measurable CPU at rest, 2 ms from start to a window
+ready to open, 0.1 ms for wrapping per key typed. `--bench FILE` measures yours. Language servers are
+separate programs, with their own memory.
 
 ## Not there yet
 
