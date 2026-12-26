@@ -3,6 +3,9 @@
 #
 #   scripts/mac-sdk.sh FOLDER      afterwards: export MACOS_SDK=FOLDER
 #
+# Blood lets a package's C read headers only in system folders, so FOLDER has to be in one, such as
+# /usr/local/include/macos/sdk.
+#
 # Needs curl, bsdtar (libarchive-tools) and Python. The SDK comes under Apple's Xcode license, so it is
 # fetched by whoever builds, and is no part of this repository.
 set -euo pipefail

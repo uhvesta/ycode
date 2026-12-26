@@ -20,6 +20,9 @@ jobs:
   app:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    env:
+      # Blood lets a package's C read headers here, as in other system folders.
+      MACOS_SDK: /usr/local/include/macos/sdk
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -30,8 +33,8 @@ jobs:
           [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "A tag is v1.2.3, not $GITHUB_REF" >&2; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "BLOOD_CC=$PWD/scripts/cc" >> "$GITHUB_ENV"
-          echo "MACOS_SDK=$RUNNER_TEMP/macos.sdk" >> "$GITHUB_ENV"
       - run: |
+          sudo install -d -o "$USER" "$(dirname "$MACOS_SDK")"
           sudo apt-get update -q
           sudo apt-get install -yq --no-install-recommends clang-19 lld-19 llvm-19 libarchive-tools zip
           mkdir -p "$HOME/.local/bin"
@@ -46,8 +49,8 @@ jobs:
       - uses: actions/cache@v5
         id: sdk
         with:
-          path: ${{ runner.temp }}/macos.sdk
-          key: sdk-${{ hashFiles('scripts/mac-sdk.sh') }}
+          path: ${{ env.MACOS_SDK }}
+          key: sdk1-${{ hashFiles('scripts/mac-sdk.sh') }}
       - if: steps.sdk.outputs.cache-hit != 'true'
         run: scripts/mac-sdk.sh "$MACOS_SDK"
       - uses: actions/cache@v5
