@@ -45,7 +45,7 @@ pub struct Syntax {
     pub patience: u32 = 60_000
     /// How long an edit waits for its colours before they are left to a thread, when [[patience]] is
     /// short.
-    pub soon: u32 = 8
+    pub soon: u32 = 4
     /// Something was left plain for want of a grammar.
     priv missed: bool = false
     /// The open files' trees.

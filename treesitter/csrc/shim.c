@@ -227,7 +227,7 @@ typedef struct {
 // Its thread owns all of this until `done`.
 typedef struct Late {
     pthread_t thread;
-    const TSLanguage *lang;
+    TSParser *parser;  // stopped partway through `src`
     TSTree *old, *tree;
     uint8_t *src;
     size_t len;
@@ -316,12 +316,11 @@ static bool past(TSParseState *s) { return now_ms() >= *(const uint64_t *)s->pay
 
 static bool told_to_stop(TSParseState *s) { return atomic_load(&((Late *)s->payload)->stop); }
 
+// When `stop` says so this returns NULL, and the same call again goes on from there.
 static TSTree *parse(TSParser *p, const TSTree *old, const uint8_t *src, size_t len, bool (*stop)(TSParseState *), void *payload) {
     Text text = {src, len};
     TSInput in = {.payload = &text, .read = read_text, .encoding = TSInputEncodingUTF8};
-    TSTree *tree = ts_parser_parse_with_options(p, old, in, (TSParseOptions){.payload = payload, .progress_callback = stop});
-    if (!tree) ts_parser_reset(p);
-    return tree;
+    return ts_parser_parse_with_options(p, old, in, (TSParseOptions){.payload = payload, .progress_callback = stop});
 }
 
 // Where `a` and `b` differ: they share `*head` bytes at the start and `*tail` at the end.
@@ -355,9 +354,8 @@ static void widen(const TSTree *old, const TSTree *tree, size_t len, uint32_t *f
 
 static void *parse_late(void *arg) {
     Late *l = arg;
-    TSParser *p = ts_parser_new();
-    if (p && ts_parser_set_language(p, l->lang)) l->tree = parse(p, l->old, l->src, l->len, told_to_stop, l);
-    if (p) ts_parser_delete(p);
+    l->tree = parse(l->parser, l->old, l->src, l->len, told_to_stop, l);
+    ts_parser_delete(l->parser);
     if (l->tree) widen(l->old, l->tree, l->len, &l->from, &l->to);
     atomic_store(&l->done, true);
     return NULL;
@@ -401,7 +399,7 @@ uint32_t yc_ts_update(uint32_t h, uint32_t text, const uint8_t *src, size_t len,
     memcpy(copy, src, len);
     if (!t->tree) {
         TSTree *tree = parse(g->parser, NULL, src, len, NULL, NULL);
-        if (!tree) { free(copy); return 0; }
+        if (!tree) { ts_parser_reset(g->parser); free(copy); return 0; }
         *t = (Held){.tree = tree, .src = copy, .len = len, .grammar = h, .used = true};
         out[0] = 0;
         out[1] = (uint32_t)len;
@@ -435,15 +433,18 @@ uint32_t yc_ts_update(uint32_t h, uint32_t text, const uint8_t *src, size_t len,
     uint64_t due = now_ms() + ms;
     TSTree *tree = parse(g->parser, old, src, len, ms == UINT32_MAX ? NULL : past, &due);
     if (!tree) {
-        Late *l = calloc(1, sizeof(Late));
+        // The thread gets the parser, with what it has done so far.
+        TSParser *next = ts_parser_new();
+        Late *l = next && ts_parser_set_language(next, g->lang) ? calloc(1, sizeof(Late)) : NULL;
         if (l) {
-            *l = (Late){.lang = g->lang, .old = old, .src = copy, .len = len, .from = from, .to = to};
+            *l = (Late){.parser = g->parser, .old = old, .src = copy, .len = len, .from = from, .to = to};
             pthread_attr_t attr;
             pthread_attr_init(&attr);
             pthread_attr_setstacksize(&attr, 4u << 20);
             bool went = pthread_create(&l->thread, &attr, parse_late, l) == 0;
             pthread_attr_destroy(&attr);
             if (went) {
+                g->parser = next;
                 // The caller guesses at these bytes for now, so they are to be told of later even
                 // if the text goes back to what it was.
                 uint32_t end = (uint32_t)(t->len - z), begin = (uint32_t)a;
@@ -456,6 +457,8 @@ uint32_t yc_ts_update(uint32_t h, uint32_t text, const uint8_t *src, size_t len,
             }
             free(l);
         }
+        if (next) ts_parser_delete(next);
+        ts_parser_reset(g->parser);
         ts_tree_delete(old);
         free(copy);
         return 0;

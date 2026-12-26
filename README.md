@@ -176,8 +176,8 @@ A snapshot runs steps, then writes one frame with no window:
 On a Linux machine with a software renderer: no measurable CPU at rest, and ready to open a window
 2 ms after starting. Reading and preparing languages happens on other threads. `--bench FILE` measures yours.
 
-A keystroke costs about 0.5 ms before drawing in a file of 100 lines, and 12 ms in one of 22,000. A file
-whose syntax an edit breaks is parsed on a thread, and its colours follow. A terminal takes in about
+A keystroke costs about 0.5 ms before drawing in a file of 100 lines, and 6 ms in one of 22,000. A file
+that takes over 4 ms to parse is finished on a thread, and its colours follow. A terminal takes in about
 85 MB of text a second.
 
 Symbols are remembered in `~/.cache/ycode/symbols`, so opening a project again reads only the files that
