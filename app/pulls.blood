@@ -1,0 +1,528 @@
+/// Pull requests that never leave the machine: a title, what to compare, and what was said about
+/// it. They are in one file for each repository, which every window and `ycode pr` write to.
+namespace ycode
+
+@derive(Copy, Eq, Show)
+pub enum PullState { Open, Draft, Merged, Closed }
+
+pub fn PullState.word(p: PullState) -> str { match p { .Open => "open", .Draft => "draft", .Merged => "merged", .Closed => "closed" } }
+/// Whether there is still something to decide.
+pub fn PullState.is_live(p: PullState) -> bool { p is .Open | .Draft }
+
+/// `by` is empty for the person at the window, here and wherever someone is named. Times are in
+/// milliseconds since 1970.
+@derive(Eq, Show)
+pub struct Answer { pub id: u64, pub by: str, pub at: u64, pub text: str }
+
+@derive(Eq, Show)
+pub struct Pull {
+    pub number: u64 = 0
+    pub title: str
+    pub body: str = ""
+    pub by: str = ""
+    pub at: u64 = 0
+    /// The branches. An empty `head` is the working tree, unless a patch was saved with it.
+    pub base: str = ""
+    pub head: str = ""
+    /// The working tree it is about, which can be another than the window's.
+    pub folder: str = ""
+    pub patch: bool = false
+    pub state: PullState = .Open
+    /// The commits it went from and to, once it was merged or closed and the branches may go.
+    pub range: str = ""
+    /// Comments, on lines or on the whole, and verdicts, in order.
+    pub notes: Vec<Note> = []
+    /// The files that were read.
+    pub viewed: Vec<str> = []
+}
+
+/// What is kept for a repository: its pull requests, and the comments of other reviews by what
+/// they compare.
+@derive(Eq, Show)
+pub struct Shelf { pub pulls: Vec<Pull> = [], pub loose: Vec<(str, Vec<Note>)> = [] }
+
+@derive(Eq, Show)
+pub enum PullAct {
+    Open(Pull)
+    Say(Note)
+    Reply { note: u64, text: str }
+    Done { note: u64, on: bool }
+    /// Takes away a comment or a reply.
+    Drop(u64)
+    Edit { title: str, body: str }
+    Turn { to: PullState, range: str }
+    Viewed { path: str, on: bool }
+}
+
+pub fn find_pull(list: Vec<Pull>, number: u64) -> Option<u64> { list.find_index({ p => p.number == number }) }
+
+/// Comments that still want something.
+pub fn Pull.waiting(p: Pull) -> u64 {
+    let n: u64 = 0
+    for k in p.notes { if !k.path.is_empty() && !k.done { n += 1 } }
+    n
+}
+
+/// Each reviewer's last verdict: who, and whether they approved.
+pub fn Pull.verdicts(p: Pull) -> Vec<(str, bool)> {
+    let out: Vec<(str, bool)> = []
+    for k in p.notes {
+        if k.verdict.is_empty() || k.verdict == "comment" { continue }
+        out.retain { o => o.0 != k.by }
+        out.push((k.by.clone(), k.verdict == "approve"))
+    }
+    out
+}
+
+/// Does one thing to a pull request, and returns its number.
+pub fn act_on(mut s: Shelf, number: u64, act: PullAct, by: str, at: u64) -> u64 fails { Lost } {
+    if act is .Open(p) {
+        if p.title.trim().is_empty() { fail Lost.Because("a pull request needs a title") }
+        let most: u64 = 0
+        for x in s.pulls { if x.number > most { most = x.number } }
+        s.pulls.push(Pull { number: most + 1, by: by.clone(), at, title: p.title.trim().clone(), body: p.body.trim().clone(), ..p.clone() })
+        return most + 1
+    }
+    let .Some(i) = find_pull(s.pulls, number) else { fail Lost.Because("there is no pull request #$number") }
+    let id: u64 = 1
+    for k in s.pulls[i].notes { if k.id >= id { id = k.id + 1 }; for r in k.replies { if r.id >= id { id = r.id + 1 } } }
+    match act {
+        .Say(n) => {
+            if n.text.trim().is_empty() && n.verdict.is_empty() { fail Lost.Because("a comment needs a text") }
+            s.pulls[i].notes.push(Note { id, by: by.clone(), at, text: n.text.trim().clone(), ..n.clone() })
+        }
+        .Reply { note, text } => {
+            if text.trim().is_empty() { fail Lost.Because("a reply needs a text") }
+            let .Some(k) = s.pulls[i].notes.find_index({ n => n.id == note }) else { fail Lost.Because("#$number has no comment $note") }
+            s.pulls[i].notes[k].replies.push(Answer { id, by: by.clone(), at, text: text.trim().clone() })
+        }
+        .Done { note, on } => {
+            let .Some(k) = s.pulls[i].notes.find_index({ n => n.id == note }) else { fail Lost.Because("#$number has no comment $note") }
+            s.pulls[i].notes[k].done = on
+        }
+        .Drop(id) => {
+            s.pulls[i].notes.retain { n => n.id != id }
+            for n in mut s.pulls[i].notes { n.replies.retain { r => r.id != id } }
+        }
+        .Edit { title, body } => {
+            if title.trim().is_empty() { fail Lost.Because("a pull request needs a title") }
+            s.pulls[i].title = title.trim().clone()
+            s.pulls[i].body = body.trim().clone()
+        }
+        .Turn { to, range } => {
+            s.pulls[i].state = to
+            s.pulls[i].range = if to.is_live() { "" } else { range.clone() }
+        }
+        .Viewed { path, on } => {
+            s.pulls[i].viewed.retain { p => p != path }
+            if on { s.pulls[i].viewed.push(path.clone()) }
+        }
+        .Open(_) => ()
+    }
+    number
+}
+
+// ---- The file
+
+priv fn notes_json(list: Vec<Note>) -> str {
+    let out: Vec<str> = []
+    for n in list {
+        let more: Vec<str> = []
+        for r in n.replies { more.push("{\"id\":${r.id},\"by\":${by_json(r.by)},\"at\":${r.at},\"text\":${quote(r.text)}}") }
+        let place = if n.path.is_empty() { "" } else { ",\"file\":${quote(n.path)},\"line\":${n.line},\"side\":\"${if n.old_side { "before" } else { "after" }}\",\"quoted\":${quote(n.quoted)}" }
+        out.push("{\"id\":${n.id},\"by\":${by_json(n.by)},\"at\":${n.at}$place,\"text\":${quote(n.text)}${if n.verdict.is_empty() { "" } else { ",\"verdict\":${quote(n.verdict)}" }}${if n.done { ",\"resolved\":true" } else { "" }},\"replies\":[${std.text.join(more, ",")}]}")
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+priv fn by_json(by: str) -> str { if by.is_empty() { "null" } else { quote(by) } }
+
+pub fn pull_json(p: Pull) -> str {
+    let seen: Vec<str> = []
+    for v in p.viewed { seen.push(quote(v)) }
+    "{\"number\":${p.number},\"title\":${quote(p.title)},\"body\":${quote(p.body)},\"by\":${by_json(p.by)},\"at\":${p.at},\"state\":\"${p.state.word()}\",\"base\":${quote(p.base)},\"head\":${quote(p.head)},\"folder\":${quote(p.folder)},\"patch\":${p.patch},\"range\":${quote(p.range)},\"viewed\":[${std.text.join(seen, ",")}],\"comments\":${notes_json(p.notes)}}"
+}
+
+pub fn shelf_json(s: Shelf) -> str {
+    let list: Vec<str> = []
+    for p in s.pulls { list.push(pull_json(p)) }
+    let loose: Vec<str> = []
+    for l in s.loose { if !l.1.is_empty() { loose.push("{\"of\":${quote(l.0)},\"comments\":${notes_json(l.1)}}") } }
+    "{\"pulls\":[${std.text.join(list, ",\n")}],\n\"reviews\":[${std.text.join(loose, ",")}]}\n"
+}
+
+priv fn yes(v: std.json.Value, key: str) -> bool { match v.get_view(key) { .Some(b) => b.as_bool() ?? false, .None => false } }
+
+priv fn notes_from(v: std.json.Value) -> Vec<Note> {
+    let out: Vec<Note> = []
+    let .Some(list) = v.get_view("comments") else { return out }
+    for i in 0..list.len() {
+        let .Some(x) = list.at_view(i) else { continue }
+        let replies: Vec<Answer> = []
+        if x.get_view("replies") is .Some(more) { for k in 0..more.len() { if more.at_view(k) is .Some(r) { replies.push(Answer { id: field_u64(r, "id"), by: field_str(r, "by"), at: field_u64(r, "at"), text: field_str(r, "text") }) } } }
+        out.push(Note { path: field_str(x, "file"), old_side: field_str(x, "side") == "before", line: field_u64(x, "line"), quoted: field_str(x, "quoted"), text: field_str(x, "text"),
+            id: field_u64(x, "id"), by: field_str(x, "by"), at: field_u64(x, "at"), verdict: field_str(x, "verdict"), done: yes(x, "resolved"), replies })
+    }
+    out
+}
+
+pub fn shelf_from(text: str) -> Shelf fails { Lost } {
+    let .Some(v) = (try std.json.Value.parse(text)).ok() else { fail Lost.Because("the file of pull requests is damaged") }
+    let s = Shelf {}
+    if v.get_view("pulls") is .Some(list) {
+        for i in 0..list.len() {
+            let .Some(x) = list.at_view(i) else { continue }
+            let state: PullState = match field_str(x, "state") { "draft" => .Draft, "merged" => .Merged, "closed" => .Closed, _ => .Open }
+            let viewed: Vec<str> = []
+            if x.get_view("viewed") is .Some(all) { for k in 0..all.len() { if all.at_view(k) is .Some(p) { viewed.push(p.as_str() ?? "") } } }
+            s.pulls.push(Pull { number: field_u64(x, "number"), title: field_str(x, "title"), body: field_str(x, "body"), by: field_str(x, "by"), at: field_u64(x, "at"), base: field_str(x, "base"), head: field_str(x, "head"), folder: field_str(x, "folder"), patch: yes(x, "patch"), state, range: field_str(x, "range"), notes: notes_from(x), viewed })
+        }
+    }
+    if v.get_view("reviews") is .Some(list) { for i in 0..list.len() { if list.at_view(i) is .Some(x) { s.loose.push((field_str(x, "of"), notes_from(x))) } } }
+    s
+}
+
+/// The folder where git keeps a repository's branches, which all of its worktrees share.
+pub fn common_git(top: str) -> str needs { std.sys.Fs } {
+    let git = "$top/.git"
+    if (try std.sys.Fs.read_text(git)).ok() is .Some(text) && text.starts_with("gitdir:") {
+        let to = text[7..].trim().clone()
+        git = if to.starts_with("/") { to } else { "$top/$to" }
+        if (try git.rfind("/worktrees/")).ok() is .Some(at) { git = git[0..at].clone() }
+    }
+    (try std.sys.Fs.resolve(git)).ok() ?? git
+}
+
+/// The folder of a repository's pull requests. It is one for all worktrees, so that what an agent
+/// asks from its own shows in the window that has another.
+pub fn pull_folder(top: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let git = common_git(top)
+    let h: u64 = std.hash.xxh64(std.bytes.of_str(git), 0)
+    "${door_folder()}/pulls/${base_name(if git.ends_with("/.git") { folder_of(git) } else { git })}-$h"
+}
+
+pub fn read_shelf(folder: str) -> Shelf needs { std.sys.Fs } fails { Lost } {
+    let text: Option<str> = try std.sys.Fs.read_text("$folder/pulls.json")
+    match text {
+        .Some(t) => shelf_from(t)?
+        .None => if (try std.sys.Fs.exists("$folder/pulls.json")).ok() ?? false { fail Lost.Because("can't read $folder/pulls.json") } else { Shelf {} }
+    }
+}
+
+/// Holds the file while it is read and written, so that no one's words are lost.
+priv fn take_lock(folder: str) needs { std.sys.Fs, std.sys.Clock } fails { Lost } {
+    make_folders(folder)
+    let until = std.sys.Clock.now() + 3_000_000_000
+    while (try std.sys.Fs.create_dir_mode("$folder/lock", 0o700)) is .Err(_) {
+        // Everyone is done within milliseconds, so one that stays was left behind.
+        if std.sys.Clock.now() > until { if (try std.sys.Fs.exists("$folder/lock")).ok() ?? false { return }; fail Lost.Because("can't write to $folder") }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}
+
+priv fn write_shelf(folder: str, s: Shelf) needs { std.sys.Fs } fails { Lost } {
+    // This puts a whole new file in place of the old one, so no one reads half of it.
+    if (try std.sys.write_text("$folder/pulls.json", shelf_json(s))) is .Err(_) { fail Lost.Because("can't write to $folder") }
+}
+
+/// Does one thing to a pull request in the file. `patch` is saved with one that opens.
+pub fn change_pull(folder: str, number: u64, act: PullAct, by: str, patch: str) -> (u64, Shelf) needs { std.sys.Fs, std.sys.Clock } fails { Lost } {
+    take_lock(folder)?
+    let done = try change_held(folder, number, act, by, patch)
+    let _ = try std.sys.Fs.remove("$folder/lock")
+    done?
+}
+
+priv fn change_held(folder: str, number: u64, act: PullAct, by: str, patch: str) -> (u64, Shelf) needs { std.sys.Fs, std.sys.Clock } fails { Lost } {
+    let s = read_shelf(folder)?
+    let n = act_on(mut s, number, act, by, wall_ms())?
+    if act is .Open(p) && p.patch { if (try std.sys.write_text("$folder/$n.patch", patch)) is .Err(_) { fail Lost.Because("can't write to $folder") } }
+    write_shelf(folder, s)?
+    (n, s)
+}
+
+/// Keeps the comments of a review that is no pull request.
+pub fn keep_loose(folder: str, of: str, notes: Vec<Note>) -> Shelf needs { std.sys.Fs, std.sys.Clock } fails { Lost } {
+    take_lock(folder)?
+    let done = try keep_held(folder, of, notes)
+    let _ = try std.sys.Fs.remove("$folder/lock")
+    done?
+}
+
+priv fn keep_held(folder: str, of: str, notes: Vec<Note>) -> Shelf needs { std.sys.Fs } fails { Lost } {
+    let s = read_shelf(folder)?
+    s.loose.retain { l => l.0 != of }
+    if !notes.is_empty() { s.loose.push((of.clone(), notes.clone())) }
+    write_shelf(folder, s)?
+    s
+}
+
+pub fn wall_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.wall().ns.to_u64() / 1_000_000 }
+
+// ---- As text
+
+pub fn who(by: str) -> str { if by.is_empty() { "You" } else { by.clone() } }
+
+/// How long ago something was.
+pub fn ago(at: u64, now: u64) -> str {
+    let m = now.saturating_sub(at) / 60_000
+    let word: fn(u64, str) -> str = { n, unit => "$n $unit${if n == 1 { "" } else { "s" }} ago" }
+    if m < 1 { "just now" } else if m < 60 { word(m, "minute") } else if m < 1440 { word(m / 60, "hour") } else if m < 43200 { word(m / 1440, "day") } else if m < 525600 { word(m / 43200, "month") } else { word(m / 525600, "year") }
+}
+
+/// The commits it compares, for `git diff`. Empty when that takes the working tree or a patch.
+pub fn Pull.commits(p: Pull) -> str { if !p.range.is_empty() { p.range.clone() } else if p.patch || p.head.is_empty() { "" } else { "${p.base}...${p.head}" } }
+
+/// The commit it leads to.
+pub fn Pull.last(p: Pull) -> str { if !p.range.is_empty() && (try p.range.find("..")).ok() is .Some(at) { p.range[at + 2..].clone() } else { p.head.clone() } }
+
+/// What it compares, in words.
+pub fn Pull.compares(p: Pull) -> str { if p.patch { "a patch" } else { "${if p.head.is_empty() { "working changes" } else { p.head.clone() }} into ${p.base}" } }
+
+/// All that was said, as Markdown, with what an agent needs to answer. Only what is still open,
+/// unless `all`.
+pub fn pull_text(p: Pull, all: bool) -> str {
+    let out = std.text.Builder.new()
+    out.push_str("# #${p.number} ${p.title}\n\n${p.state.word()}, opened by ${if p.by.is_empty() { "the user" } else { p.by.clone() }}: ${p.compares()}\n")
+    if !p.body.is_empty() { out.push_str("\n${p.body}\n") }
+    let name: fn(str) -> str = { by => if by.is_empty() { "the user" } else { by.clone() } }
+    let left: u64 = 0
+    for n in p.notes {
+        if n.done && !all { continue }
+        if n.path.is_empty() {
+            let did = match n.verdict { "approve" => " approved", "reject" => " asked for changes", _ => "" }
+            out.push_str("\n## [${n.id}] ${name(n.by)}$did\n")
+            if !n.text.is_empty() { out.push_str("\n${n.text}\n") }
+        } else {
+            left += 1
+            out.push_str("\n## [${n.id}] ${n.path}:${n.line}${if n.old_side { " (a line that was removed)" } else { "" }}${if n.done { " (resolved)" } else { "" }}\n\n```\n${n.quoted}\n```\n\n**${name(n.by)}:** ${n.text}\n")
+        }
+        for r in n.replies { out.push_str("\n**${name(r.by)}:** ${r.text}\n") }
+    }
+    if p.state.is_live() && left > 0 { out.push_str("\n---\nFor each open comment on a line, make the change or say why not:\n\n    ycode pr reply ${p.number} ID \"what you did\" --by NAME\n    ycode pr resolve ${p.number} ID\n") }
+    out.finish()
+}
+
+// ---- Git, for the shell
+
+/// Runs git in `top`, and returns what it wrote, or why it failed.
+priv fn git_says(top: str, args: Vec<str>) -> str needs { std.sys.Process } fails { Lost } {
+    let said: Option<std.sys.Output> = try std.sys.Process.run(std.sys.Command { args: args.clone(), cwd: top.clone(), ..std.sys.command("git") })
+    match said {
+        .Some(o) => o.stdout.clone()
+        .None => fail Lost.Because("git ${args[0]} failed")
+    }
+}
+
+pub const REFS_ARGS: [str; 4] = ["for-each-ref", "--sort=-committerdate", "--format=%(HEAD)%(refname:short)", "refs/heads"]
+
+/// The branches, last used first, and the one that is checked out.
+pub fn read_refs(text: str) -> (Vec<str>, str) {
+    let out: Vec<str> = []
+    let now = ""
+    for line in text.split("\n") {
+        if line.len() < 2 { continue }
+        let name = line[1..].clone()
+        if line.starts_with("*") { now = name.clone() }
+        out.push(name)
+    }
+    (out, now)
+}
+
+/// The branch that others go into.
+pub fn main_branch(refs: Vec<str>, now: str) -> str {
+    for name in ["main", "master", "trunk", "develop"] { if refs.contains(name) { return name.clone() } }
+    for r in refs { if r != now { return r.clone() } }
+    now.clone()
+}
+
+// ---- From a shell
+
+pub const PULL_HELP: str = "ycode pr                              list the repository's pull requests
+ycode pr new TITLE                    open one; the title is all it needs
+  --body TEXT                         a description, in Markdown; - reads standard input
+  --base BRANCH --head BRANCH         what to compare (default: this branch with main)
+  --working                           what is in the working tree, committed or not
+  --patch FILE                        a patch; - reads standard input
+  --draft
+ycode pr show N                       all that is still open in it; --all has the rest too
+ycode pr wait N                       show it once the user has answered; --timeout SECONDS
+ycode pr comment N [FILE:LINE] TEXT   comment on it, or on a line; --old for a line it removes
+ycode pr reply N ID TEXT              answer a comment
+ycode pr resolve N ID                 a comment is dealt with; unresolve takes that back
+ycode pr approve N [TEXT]
+ycode pr reject N [TEXT]              ask for changes
+ycode pr edit N [--title TEXT] [--body TEXT]
+ycode pr ready N | close N | reopen N
+  --by NAME                           who does this (default: you in a terminal, else agent)
+  --json                              for list, new and show
+"
+
+/// `ycode pr …`. It needs no window; one that is open shows the change within a second.
+pub fn pull_command(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    match try pull_words(args) {
+        .Ok(code) => code
+        .Err(Lost.Because(why)) => { std.sys.Stdio.eprintln("ycode: $why"); 1 }
+    }
+}
+
+priv fn word_of(set: Map<str, str>, key: str) -> Option<str> { match set.get_view(key) { .Some(x) => .Some(x.to_owned()), .None => .None } }
+
+priv fn pull_words(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Lost } {
+    let bare: Vec<str> = []
+    let set: Map<str, str> = Map.new()
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        if a is "--body" | "--base" | "--head" | "--patch" | "--by" | "--title" | "--timeout" {
+            if i + 1 >= args.len() { fail Lost.Because("$a needs a value") }
+            set.insert(a, args[i + 1].clone())
+            i += 1
+        } else if a is "--working" | "--draft" | "--json" | "--all" | "--old" { set.insert(a, "yes") } else if a.starts_with("--") { fail Lost.Because("there is no $a; see ycode pr help") } else { bare.push(a) }
+        i += 1
+    }
+    let verb = bare.get_cloned(0) ?? "list"
+    if verb == "help" { let _ = try std.sys.Stdio.write_out(PULL_HELP); return 0 }
+    let here_ = (try std.sys.Fs.resolve(".")).ok() ?? "."
+    let top = repository_of(here_)
+    if top.is_empty() { fail Lost.Because("$here_ is not in a git repository") }
+    let folder = pull_folder(top)
+    let by = word_of(set, "--by") ?? (if std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1) { "" } else { "agent" })
+    let json = word_of(set, "--json") is .Some(_)
+    let body = word_of(set, "--body") ?? ""
+    if body == "-" { body = std.text.from_utf8_lossy(((try std.sys.Stdio.read_all_bytes(16_000_000)).ok() ?? std.bytes.Bytes.new()).view_of()) }
+    if verb == "list" {
+        let s = read_shelf(folder)?
+        let out: Vec<str> = []
+        if json { for p in s.pulls { out.push(pull_json(p)) }; let _ = try std.sys.Stdio.write_out("[${std.text.join(out, ",")}]\n"); return 0 }
+        for k in 0..s.pulls.len() {
+            let p = s.pulls[s.pulls.len() - 1 - k]
+            let left = p.waiting()
+            out.push("#${p.number}  ${p.state.word()}  ${p.title}  (${p.compares()}${if left > 0 { ", $left open comment${if left == 1 { "" } else { "s" }}" } else { "" }})\n")
+        }
+        let _ = try std.sys.Stdio.write_out(if out.is_empty() { "no pull requests; open one with ycode pr new TITLE\n" } else { std.text.join(out, "") })
+        return 0
+    }
+    if verb == "new" {
+        let title = std.text.join(bare.slice(1, bare.len()), " ")
+        let p = Pull { title, body, state: if word_of(set, "--draft") is .Some(_) { .Draft } else { .Open } }
+        let patch = ""
+        if word_of(set, "--patch") is .Some(from) {
+            patch = if from == "-" { std.text.from_utf8_lossy(((try std.sys.Stdio.read_all_bytes(256_000_000)).ok() ?? std.bytes.Bytes.new()).view_of()) } else { (try std.sys.Fs.read_text(from)).ok() ?? "" }
+            if parse_diff(patch).is_empty() { fail Lost.Because("$from holds no patch") }
+            p.patch = true
+        } else {
+            let list: Vec<str> = []
+            for a in REFS_ARGS { list.push(a.clone()) }
+            let (refs, now) = read_refs(git_says(top, list)?)
+            p.base = word_of(set, "--base") ?? main_branch(refs, now)
+            if !is_commit(top, p.base) { fail Lost.Because("there is no branch ${p.base}") }
+            if word_of(set, "--head") is .Some(h) {
+                if !is_commit(top, h) { fail Lost.Because("there is no branch $h") }
+                p.head = h
+            } else if word_of(set, "--working") is .None && !now.is_empty() && now != p.base {
+                // A branch with nothing committed yet has only its working tree to show.
+                let ahead = git_says(top, ["rev-list", "--count", "${p.base}..$now"])?.trim() != "0"
+                if ahead { p.head = now }
+            }
+            if p.head.is_empty() { p.folder = top.clone() }
+            let changes: Vec<str> = if p.head.is_empty() { ["diff", "--name-only", "--merge-base", p.base.clone()] } else { ["diff", "--name-only", "${p.base}...${p.head}"] }
+            let some = !git_says(top, changes)?.trim().is_empty()
+            if !some && p.head.is_empty() { some = !git_says(top, ["ls-files", "--others", "--exclude-standard"])?.trim().is_empty() }
+            if !some { fail Lost.Because("there is no change between ${p.compares()}") }
+        }
+        let (n, s) = change_pull(folder, 0, .Open(p), by, patch)?
+        let .Some(at) = find_pull(s.pulls, n) else { return 1 }
+        let _ = try std.sys.Stdio.write_out(if json { "${pull_json(s.pulls[at])}\n" } else { "#$n ${s.pulls[at].title}: ${s.pulls[at].compares()}\n" })
+        return 0
+    }
+    if !(verb is "show" | "wait" | "comment" | "reply" | "resolve" | "unresolve" | "approve" | "reject" | "edit" | "ready" | "close" | "reopen") { let _ = try std.sys.Stdio.write_out(PULL_HELP); return 2 }
+    let word = bare.get_cloned(1) ?? ""
+    let .Some(n) = (try std.text.parse_u64(if word.starts_with("#") { word[1..].clone() } else { word })).ok() else { fail Lost.Because("ycode pr $verb needs a number; ycode pr lists them") }
+    let shelf = read_shelf(folder)?
+    let .Some(at) = find_pull(shelf.pulls, n) else { fail Lost.Because("there is no pull request #$n") }
+    if verb == "show" { show_pull(shelf.pulls[at], json, word_of(set, "--all") is .Some(_)); return 0 }
+    if verb == "wait" {
+        let had = shelf.pulls[at].clone()
+        let until = match word_of(set, "--timeout") { .Some(t) => std.sys.Clock.now() + ((try std.text.parse_u64(t)).ok() ?? 0) * 1_000_000_000, .None => 0 }
+        loop {
+            let s = read_shelf(folder)?
+            if find_pull(s.pulls, n) is .Some(k) && is_answered(had, s.pulls[k]) { show_pull(s.pulls[k], json, false); return 0 }
+            if until > 0 && std.sys.Clock.now() > until { std.sys.Stdio.eprintln("ycode: no answer yet"); return 3 }
+            std.sys.Clock.sleep(std.time.millis(500))
+        }
+    }
+    let id = (try std.text.parse_u64(bare.get_cloned(2) ?? "")).ok() ?? 0
+    if verb is "reply" | "resolve" | "unresolve" && id == 0 { fail Lost.Because("ycode pr $verb needs a comment's number, which ycode pr show $n has") }
+    let act: PullAct = match verb {
+        "comment" => .Say(comment_on(top, here_, shelf.pulls[at], bare, word_of(set, "--old") is .Some(_))?)
+        "reply" => .Reply { note: id, text: words_after(bare, 3) }
+        "resolve" => .Done { note: id, on: true }
+        "unresolve" => .Done { note: id, on: false }
+        "approve" => .Say(Note { path: "", old_side: false, line: 0, quoted: "", text: words_after(bare, 2), verdict: "approve" })
+        "reject" => .Say(Note { path: "", old_side: false, line: 0, quoted: "", text: words_after(bare, 2), verdict: "reject" })
+        "edit" => .Edit { title: word_of(set, "--title") ?? shelf.pulls[at].title.clone(), body: if word_of(set, "--body") is .Some(_) { body } else { shelf.pulls[at].body.clone() } }
+        "close" => .Turn { to: .Closed, range: range_of(top, shelf.pulls[at]) }
+        _ => .Turn { to: .Open, range: "" }
+    }
+    if verb is "reopen" | "ready" && shelf.pulls[at].state is .Merged { fail Lost.Because("#$n is merged") }
+    let _ = change_pull(folder, n, act, by, "")?
+    0
+}
+
+priv fn words_after(bare: Vec<str>, from: u64) -> str { if bare.len() > from { std.text.join(bare.slice(from, bare.len()), " ") } else { "" } }
+
+/// Whether the person said they are done with it since: a verdict, a comment on the whole, or its end.
+pub fn is_answered(was: Pull, now: Pull) -> bool {
+    if now.state != was.state && !now.state.is_live() { return true }
+    for k in now.notes { if k.by.is_empty() && !k.verdict.is_empty() && was.notes.find_index({ o => o.id == k.id }) is .None { return true } }
+    false
+}
+
+priv fn show_pull(p: Pull, json: bool, all: bool) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(if json { "${pull_json(p)}\n" } else { pull_text(p, all) }) }
+
+priv fn is_commit(top: str, name: str) -> bool needs { std.sys.Process } { !name.starts_with("-") && (try git_says(top, ["rev-parse", "--verify", "-q", "$name^{commit}"])) is .Ok(_) }
+
+/// The commits that a pull request is between, for when its branches are gone.
+pub fn range_of(top: str, p: Pull) -> str needs { std.sys.Process } {
+    if p.patch || p.head.is_empty() { return "" }
+    let from = (try git_says(top, ["merge-base", p.base.clone(), p.head.clone()])).ok() ?? ""
+    let to = (try git_says(top, ["rev-parse", p.head.clone()])).ok() ?? ""
+    if from.is_empty() || to.is_empty() { "" } else { "${from.trim()}..${to.trim()}" }
+}
+
+/// What `ycode pr comment` is about: the whole, or a line that the pull request shows.
+priv fn comment_on(top: str, cwd: str, p: Pull, bare: Vec<str>, old: bool) -> Note needs { std.sys.Fs, std.sys.Process } fails { Lost } {
+    let spot = spot_of(bare.get_cloned(2) ?? "")
+    let whole = Note { path: "", old_side: false, line: 0, quoted: "", text: std.text.join(bare.slice(2, bare.len()), " ") }
+    if spot.line == 0 || bare.len() < 4 { return whole }
+    let path = if spot.path.starts_with("/") { spot.path.clone() } else { "$cwd/${spot.path}" }
+    path = if path.starts_with("$top/") { path[top.len() + 1..].clone() } else { spot.path.clone() }
+    // As typed from the repository's folder, when it isn't from here.
+    let at = if old { p.base.clone() } else { p.head.clone() }
+    let text: Option<str> = .None
+    for name in [path.clone(), spot.path.clone()] {
+        if p.patch { text = .Some("") } else if at.is_empty() { text = (try std.sys.Fs.read_text("$top/$name")).ok() } else { text = (try git_says(top, ["show", "$at:$name"])).ok() }
+        if text is .Some(_) { path = name.clone(); break }
+    }
+    let .Some(all) = text else { fail Lost.Because("#${p.number} has no file ${spot.path}") }
+    let lines = all.split("\n")
+    if !p.patch && spot.line > lines.len() { fail Lost.Because("$path has only ${lines.len()} lines") }
+    Note { path, old_side: old, line: spot.line, quoted: if p.patch { "" } else { lines[spot.line - 1].clone() }, text: std.text.join(bare.slice(3, bare.len()), " ") }
+}
+
+/// Merges branch $2 into $1 with message $3, and writes the commits it went from and to. The
+/// working tree is only touched when it has $1 checked out.
+pub const MERGE: str = "b=$$(git rev-parse --verify -q \"refs/heads/$$1^{commit}\") || { echo \"there is no branch $$1 to merge into\"; exit 1; }
+h=$$(git rev-parse --verify -q \"$$2^{commit}\") || { echo \"there is no branch $$2\"; exit 1; }
+m=$$(git merge-base \"$$b\" \"$$h\") || { echo \"$$1 and $$2 have nothing in common\"; exit 1; }
+if [ \"$$(git symbolic-ref -q HEAD)\" = \"refs/heads/$$1\" ]; then
+  [ -z \"$$(git status --porcelain --untracked-files=no)\" ] || { echo \"commit or stash your changes on $$1 first\"; exit 1; }
+  git merge --no-ff -q -m \"$$3\" \"$$h\" || { git merge --abort 2>/dev/null; echo \"can't merge $$2 into $$1: merge $$1 into $$2 first\"; exit 1; }
+else
+  if git worktree list --porcelain | grep -qxF \"branch refs/heads/$$1\"; then echo \"$$1 is checked out in another folder; merge there\"; exit 1; fi
+  t=$$(git merge-tree --write-tree \"$$b\" \"$$h\" 2>/dev/null) || { echo \"$$2 has conflicts with $$1: merge $$1 into $$2 first\"; exit 1; }
+  c=$$(git commit-tree \"$$t\" -p \"$$b\" -p \"$$h\" -m \"$$3\") && git update-ref \"refs/heads/$$1\" \"$$c\" \"$$b\" || { echo \"can't write to $$1\"; exit 1; }
+fi
+echo \"$$m..$$h\"
+"

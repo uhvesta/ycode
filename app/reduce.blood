@@ -9,11 +9,21 @@ pub fn reduce(mut s: State, move action: Action, mut fx: tca.Effect<Action, Requ
     change_state(mut s, move action, mut fx)
     fit_terms(mut s, mut fx)
     s.fit_rows()
+    fit_review(mut s)
+}
+
+/// Lays the review out again when its comments get more or less room, and gives the keys back to
+/// the sheet when what was over it closed.
+priv fn fit_review(mut s: State) {
+    if s.sheet is .Some(_) && s.palette is .None && s.focus is .Editor { s.focus = .Sheet }
+    let .Some(r) = s.review else { return }
+    let n = s.note_letters(r)
+    if r.letters != n { rework(mut s) { mut r => r.letters = n } }
 }
 
 priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Action, Request>) {
     match move action {
-        .Command(cmd) => { s.offer = false; if s.crumbs is .Some(_) && crumb_command(mut s, cmd, mut fx) { return }; if !(s.in_review() && s.focus is .Editor && s.palette is .None && review_command(mut s, cmd, mut fx)) && !remark_command(mut s, cmd, mut fx) && !term_command(mut s, cmd, mut fx) { command(mut s, cmd, mut fx) } }
+        .Command(cmd) => { s.offer = false; if s.crumbs is .Some(_) && crumb_command(mut s, cmd, mut fx) { return }; if !pull_command_in(mut s, cmd, mut fx) && !(s.in_review() && s.focus is .Editor && s.palette is .None && review_command(mut s, cmd, mut fx)) && !remark_command(mut s, cmd, mut fx) && !term_command(mut s, cmd, mut fx) { command(mut s, cmd, mut fx) } }
         .Text(text) => { s.composing = .None; s.offer = false; if s.crumbs is .Some(_) { sift_crumbs(mut s, .Some(text)); return }; typed(mut s, text, mut fx) }
         .Compose { text, caret } => {
             // It replaces a selection, as typing would.
@@ -151,23 +161,50 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         .PickScheme => summon(mut s, .Scheme)
         .FocusOn(f) => s.focus = f
         .ReviewPress { x, y, clicks } => press_review(mut s, x, y, clicks, mut fx)
-        .ReviewFile(f) => show_alone(mut s, f, mut fx)
+        .ReviewFile(f) => show_file(mut s, f, mut fx)
         .ReviewPath(path) => show_change(mut s, path, mut fx)
         .ReviewHunk { file, row } => show_hunk(mut s, file, row, mut fx)
-        .AllFiles => { s.reviewing = s.review is .Some(_); show_one(mut s, false, mut fx) }
         .Turn { path, open } => turn(mut s, path, open)
-        .Viewed(f) => mark_viewed(mut s, f, mut fx)
+        .Viewed => mark_viewed(mut s, mut fx)
         .ReviewSplit(on) => {
             rework(mut s) { mut r => r.split = on; r.settle_side() }
             show_selected(mut s)
         }
-        .ReviewOne(on) => show_one(mut s, on, mut fx)
+        .ReviewHunks(on) => show_hunks(mut s, on)
+        .OpenPull(n) => open_pull(mut s, n, mut fx)
+        .EditPull => edit_pull(mut s)
+        .CopyPull => hand_over(s, mut fx)
+        .TurnPage(page) => turn_page(mut s, page)
+        .ScrollTalk { from, dy, most } => change(mut s.review) { mut r => r.told = lesser_f(if from + dy < 0.0 { 0.0 } else { from + dy }, most) }
+        .EndTalk(verdict) => end_talk(mut s, verdict, mut fx)
+        .Answer(id) => { s.answering = id; s.focus = if id is .Some(_) { .Talk } else { .Editor } }
+        .AnswerHere(id) => answer_here(mut s, id)
+        .DoneNote { id, on } => {
+            if on { rework(mut s) { mut r => r.unfolded.retain { x => x != id } } }
+            if s.pull_number() is .Some(n) { fx.run(.PullDo { number: n, act: .Done { note: id, on }, patch: "" }) }
+        }
+        .DropNote(id) => if s.pull_number() is .Some(n) { fx.run(.PullDo { number: n, act: .Drop(id), patch: "" }) }
+        .GoNote(id) => go_to_note(mut s, id, mut fx)
+        .Unfold(id) => rework(mut s) { mut r => if !r.unfolded.contains(id) { r.unfolded.push(id) } }
+        .TurnPull(to) => { s.merging = false; if s.pull_number() is .Some(n) { fx.run(.PullDo { number: n, act: .Turn { to, range: "" }, patch: "" }) } }
+        .MergePull => if s.merging { s.merging = false; if s.pull_number() is .Some(n) { fx.run(.MergePull(n)) } } else { s.merging = true }
+        .SheetIn(body) => { s.focus = .Sheet; change(mut s.sheet) { mut p => p.in_body = body } }
+        .PickRef(head) => summon(mut s, .Refs(head))
+        .SheetDraft => change(mut s.sheet) { mut p => p.draft = !p.draft }
+        .EndSheet(keep) => end_sheet(mut s, keep, mut fx)
+        .Shelved { shelf, clock } => shelved(mut s, move shelf, clock)
+        .PullMoved(n) => if s.pull_number() == .Some(n) { fx.run_as("review", .Review(.Pull(n))); fx.run(.Commits(n)) }
+        .Clock(at) => s.clock = at
+        .Refs { names, now } => take_refs(mut s, names, now)
+        .Logged { number, list } => {
+            if s.pull_number() == .Some(number) { change(mut s.review) { mut r => r.commits = list.clone() }; regrow(mut s) }
+        }
         .Whole { path, rows } => {
             let lh = s.line_height()
             let fresh = false
             change(mut s.review) { mut r =>
                 let .Some(f) = r.files.find_index({ x => x.path == path }) else { return }
-                if r.only != .Some(f) { return }
+                if r.file != f { return }
                 fresh = r.files[f].full.is_empty()
                 let at = r.anchor()
                 r.files[f].full = rows.clone()
@@ -177,16 +214,24 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             }
             if fresh { show_selected(mut s) }
         }
-        .Comment(keep) => finish_draft(mut s, keep)
-        .DropComment(i) => rework(mut s) { mut r => let _ = r.notes.try_remove(i) }
+        .Comment(keep) => finish_draft(mut s, keep, mut fx)
+        .DropComment(i) => {
+            if s.pull_number() is .Some(n) {
+                let id = match s.review { .Some(r) => if i < r.notes.len() { r.notes[i].id } else { return }, .None => return }
+                fx.run(.PullDo { number: n, act: .Drop(id), patch: "" })
+                return
+            }
+            rework(mut s) { mut r => let _ = r.notes.try_remove(i) }
+            keep_notes(s, mut fx)
+        }
         .StageFile(path) => if s.left_out.contains(path) { s.left_out.retain { p => p != path } } else { s.left_out.push(move path) }
         .Patch { name, text } => {
             let files = parse_diff(text)
-            if files.is_empty() { s.console.push("$name holds no patch"); s.show_console() } else { sort_tree(mut files); show_twigs(mut s); take_review(mut s, .Patch(name), move files, mut fx) }
+            if files.is_empty() { s.console.push("$name holds no patch"); s.show_console() } else { sort_tree(mut files); show_twigs(mut s); take_review(mut s, .Patch(name), move files, text, mut fx) }
         }
         .ReviewOf(source) => {
-            let split = match s.review { .Some(r) => r.split, .None => false }
-            s.review = .Some(Review { source: source.clone(), split })
+            let (split, hunks) = match s.review { .Some(r) => (r.split, r.hunks), .None => (false, false) }
+            s.review = .Some(Review { source: source.clone(), split, hunks })
             s.reviewing = true
             show_twigs(mut s)
             regrow(mut s)
@@ -198,7 +243,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             // One that was closed while git worked stays closed.
             if s.review is .Some(r) && r.source == source {
                 let on = s.reviewing
-                take_review(mut s, move source, move files, mut fx)
+                take_review(mut s, move source, move files, "", mut fx)
                 // The tree can want it while a file is on show.
                 s.reviewing = on
             }
@@ -830,9 +875,14 @@ priv fn typed(mut s: State, text: str, mut fx: tca.Effect<Action, Request>) {
     match s.focus {
         .Message => s.message = "${s.message}$text"
         .Remark => say_more(mut s, text)
+        .Sheet => change(mut s.sheet) { mut p => if p.in_body { p.body = "${p.body}$text" } else { p.title = "${p.title}${std.text.replace(text, "\n", " ")}" } }
+        .Talk => s.say = "${s.say}$text"
         .Terminal(_) => if s.keyed_term() is .Some(i) { act(mut s, i, .Commit { text: text.clone(), composed: false }, mut fx) }
         .Editor => {
-            if s.in_review() { review_typed(mut s, text, mut fx); return }
+            if s.in_review() {
+                if s.leafed() is .Files { review_typed(mut s, text, mut fx) } else if s.leafed() is .Talk && text == "c" { s.focus = .Talk }
+                return
+            }
             if s.graph is .Some(_) || s.on_page() { return }
             edit(mut s, mut fx) { mut b => b.each { mut b => b.type_text(text) } }
             follow_completion(mut s, text, mut fx)
@@ -879,7 +929,7 @@ priv fn erase(mut s: State, mut fx: tca.Effect<Action, Request>) {
             fx.debounce("search", SYNC_AFTER, .Search(s.search.clone()))
         }
         .Message => s.message = drop_last(s.message)
-        .Editor | .Terminal(_) | .Remark => ()
+        .Editor | .Terminal(_) | .Remark | .Sheet | .Talk => ()
     }
 }
 
@@ -1120,6 +1170,11 @@ priv fn refill(mut s: State) {
             }
         }
         .TermName => picks.push(Pick { title: if query.trim().is_empty() { "Use the name its program gives" } else { "Name this terminal “$query”" }, detail: "", kind: .Text, matched: [], score: 0, does: .TermName(query.clone()) })
+        .Refs(head) => {
+            let at = if head { "Working Changes" } else { "" }
+            if head { rank(mut picks, query, Pick { title: at, detail: "What is in the folder now, committed or not", kind: .Text, matched: [], score: 0, does: .Ref { name: "", head } }) }
+            for r in s.refs { rank(mut picks, query, Pick { title: r.clone(), detail: "", kind: .Text, matched: [], score: 0, does: .Ref { name: r.clone(), head } }) }
+        }
         .Terminals => {
             if query.is_empty() {
                 if !s.far_host.is_empty() { picks.push(shell_pick(s.far_host, s.far_root, "")) }
@@ -1167,6 +1222,7 @@ priv fn pick(mut s: State, mut fx: tca.Effect<Action, Request>) {
         }
         .Terminal(host) => fx.run(.TermNew { place: Dock {}, host, cwd: "" })
         .TermName(to) => name_term(mut s, to, mut fx)
+        .Ref { name, head } => change(mut s.sheet) { mut p => if head { p.head = name.clone() } else { p.base = name.clone() } }
         .Resume(name) => fx.run(.TermResume(name))
         .Rename(to) => if s.active < s.docs.len() { fx.run(.Rename { path: s.docs[s.active].path.clone(), at: s.docs[s.active].buffer.cursor, to }) }
         .Line { line, col } => {
@@ -1752,7 +1808,8 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
         }
         .ReviewPaste => { s.paste_patch = true; fx.run(.Paste) }
         .ReviewMode => rework(mut s) { mut r => r.split = !r.split; r.settle_side() }
-        .ReviewOne => show_one(mut s, match s.review { .Some(r) => r.only is .None, .None => false }, mut fx)
+        .ReviewHunks => show_hunks(mut s, match s.review { .Some(r) => !r.hunks, .None => false })
+        .NewPull => new_pull(mut s, mut fx)
         .ReviewDone => hand_over(s, mut fx)
         .Submit => if s.focus is .Message { commit(mut s, mut fx) }
         .Ask => if has_doc {

@@ -552,7 +552,6 @@ test "a comment is written, moves with its line and is copied" {
     st.send(.Patch { name: "fix.patch", text: PATCH })
     while st.next_request(0) is .Some(_) {}
     assert st.state.in_review()
-    st.send(.Text("n"))
     st.send(.Command(.Go { how: .Down, extend: false }))
     st.send(.Text("c"))
     for t in ["o", "k", "?"] { st.send(.Text(t.clone())) }
@@ -592,9 +591,9 @@ test "commit takes the ticked files, and needs a message" {
     assert st.state.message.is_empty() && st.state.left_out.is_empty()
 }
 
-priv fn only_of(s: State) -> Option<u64> { match s.review { .Some(r) => r.only, .None => .None } }
+priv fn file_on(s: State) -> u64 { match s.review { .Some(r) => r.file, .None => 99 } }
 
-test "one file shows whole, and the changes lead on to the next file" {
+test "one file shows whole, and nothing but a press on another one leaves it" {
     let lines: Vec<str> = ["a", "b", "new", "c", "d", ""]
     let files = parse_diff("--- a/x.txt\n+++ b/x.txt\n@@ -2,0 +3 @@\n+new\n@@ -4 +4,0 @@\n-gone\n")
     // A hunk with no lines on one side names the line before it.
@@ -605,18 +604,87 @@ test "one file shows whole, and the changes lead on to the next file" {
     assert whole_rows(files[0].rows, ["a", "b", "other", "d", ""]) is .None
     let st = opened("one")
     st.send(.Patch { name: "p", text: "--- a/x.txt\n+++ b/x.txt\n@@ -3 +3 @@\n-old\n+new\n--- a/y.txt\n+++ b/y.txt\n@@ -1 +1 @@\n-p\n+q\n" })
-    st.send(.ReviewOne(true))
     st.send(.Whole { path: "x.txt", rows: whole_rows(parse_diff("--- a/x.txt\n+++ b/x.txt\n@@ -3 +3 @@\n-old\n+new\n")[0].rows, lines) ?? [] })
-    let first: (Option<u64>, u64, u64) = match st.state.review { .Some(r) => (r.only, r.placed.len(), r.changes().len()), .None => (.None, 0, 0) }
-    // The header, five lines and the one that went, and the gap under them.
-    assert first == (.Some(0), 8, 1)
+    let first: (u64, u64, u64) = match st.state.review { .Some(r) => (r.file, r.placed.len(), r.changes().len()), .None => (99, 0, 0) }
+    // Five lines and the one that went.
+    assert first == (0, 6, 1)
     st.send(.Text("n"))
     st.send(.Text("n"))
-    assert only_of(st.state) == .Some(1)
-    st.send(.Text("p"))
-    assert only_of(st.state) == .Some(0)
+    st.send(.Command(.NextIssue))
+    st.send(.Viewed)
+    st.send(.Scroll(1.0e6))
+    assert file_on(st.state) == 0
+    // Only its hunk, with the line that says where it is.
     st.send(.Text("f"))
-    assert only_of(st.state) == .None
+    let few: u64 = match st.state.review { .Some(r) => r.placed.len(), .None => 0 }
+    assert few == 3
+    st.send(.Text("]"))
+    assert file_on(st.state) == 1
+}
+
+test "the tree follows how far a file is scrolled, and the next change is the one after that" {
+    let rows: Vec<DiffRow> = []
+    let hunks = ""
+    for i in 1..301 {
+        if i % 100 == 50 { rows.push(DiffRow { kind: .New, new: i, text: "new$i" }); hunks = "$hunks@@ -${i - 1},0 +$i @@\n+new$i\n" } else { rows.push(DiffRow { kind: .Same, old: i, new: i, text: "x" }) }
+    }
+    let st = opened("one")
+    st.send(.Patch { name: "p", text: "--- a/x.txt\n+++ b/x.txt\n$hunks" })
+    st.send(.Whole { path: "x.txt", rows })
+    let h = st.state.editor_height()
+    let hunk: fn(State, f32) -> u64 = { s, h => match s.review { .Some(r) => match r.hunk_at(r.eye(h)) { .Some((_, row)) => row, .None => 99 }, .None => 99 } }
+    assert hunk(st.state, h) == 1
+    st.send(.Scroll(1.0e6))
+    assert hunk(st.state, h) == 5
+    st.send(.Scroll(-1.0e6))
+    assert hunk(st.state, h) == 1
+    st.send(.Scroll(150.0 * st.state.line_height() - h * 0.5))
+    assert hunk(st.state, h) == 3
+    st.send(.Command(.NextIssue))
+    let at: Option<(str, bool, u64)> = match st.state.review { .Some(r) => r.anchor(), .None => .None }
+    assert at == .Some(("x.txt", false, 250))
+    // Changes that git keeps in one hunk are as many as they look.
+    assert changes_of(parse_diff("--- a/y\n+++ b/y\n@@ -5,4 +5,5 @@\n a\n-b\n+c\n d\n+e\n f\n")[0].rows) == [(2, 6, 6), (5, 8, 8)]
+}
+
+test "a pull request opens in the window, and its comments and verdicts go to its file" {
+    let st = opened("one")
+    st.state.top = "/demo"
+    st.send(.Command(.NewPull))
+    st.send(.Refs { names: ["drain-queue", "main"], now: "drain-queue" })
+    while st.next_request(0) is .Some(_) {}
+    // The title is all it needs, and the branch's name stands in for that.
+    st.send(.Command(.Newline))
+    let made = Pull { title: "Drain queue", base: "main", head: "drain-queue" }
+    assert st.next_request(0) == .Some(Request.PullDo { number: 0, act: .Open(made.clone()), patch: "" })
+    let shelf = Shelf {}
+    let _ = try act_on(mut shelf, 0, .Open(made), "claude", 5)
+    let _ = try act_on(mut shelf, 1, .Say(Note { path: "x.txt", old_side: false, line: 1, quoted: "new", text: "why?" }), "claude", 5)
+    st.send(.Shelved { shelf, clock: 9 })
+    st.send(.OpenPull(1))
+    let files = parse_diff("--- a/x.txt\n+++ b/x.txt\n@@ -1 +1 @@\n-old\n+new\n")
+    st.send(.Reviewed { source: .Pull(1), files })
+    st.send(.Logged { number: 1, list: [Commit { id: "a", by: "b", at: 1, title: "c" }] })
+    let seen: Vec<str> = []
+    for t in st.state.twigs { seen.push(t.name.clone()) }
+    assert seen == ["Pull Requests", "#1 Drain queue", "Working Changes", "#1", "Conversation", "Commits", "x.txt", "new"]
+    while st.next_request(0) is .Some(_) {}
+    st.send(.ReviewFile(0))
+    while st.next_request(0) is .Some(_) {}
+    st.send(.AnswerHere(1))
+    st.send(.Text("because"))
+    st.send(.Command(.Submit))
+    assert st.next_request(0) == .Some(Request.PullDo { number: 1, act: .Reply { note: 1, text: "because" }, patch: "" })
+    st.send(.TurnPage(.Talk))
+    st.send(.FocusOn(.Talk))
+    st.send(.Text("n fine"))
+    st.send(.EndTalk("approve"))
+    assert st.next_request(0) == .Some(Request.PullDo { number: 1, act: .Say(Note { path: "", old_side: false, line: 0, quoted: "", text: "n fine", verdict: "approve" }), patch: "" })
+    // The first press on Merge only asks.
+    st.send(.MergePull)
+    assert st.next_request(0) is .None
+    st.send(.MergePull)
+    assert st.next_request(0) == .Some(Request.MergePull(1))
 }
 
 test "the tree has folders before files, hunks under files, and a click shows one file" {
@@ -625,17 +693,15 @@ test "the tree has folders before files, hunks under files, and a click shows on
     st.send(.Patch { name: "p", text: "--- a/z.txt\n+++ b/z.txt\n$hunk--- a/src/deep/er/x.txt\n+++ b/src/deep/er/x.txt\n$hunk--- a/src/deep/er/y/w.txt\n+++ b/src/deep/er/y/w.txt\n$hunk" })
     let seen: Vec<str> = []
     for t in st.state.twigs { seen.push("${t.depth} ${t.name}") }
-    assert seen == ["0 All Changes", "0 src/deep/er", "1 y", "2 w.txt", "3 // note", "3 new line", "1 x.txt", "2 // note", "2 new line", "0 z.txt", "1 // note", "1 new line"]
-    assert only_of(st.state) is .None
+    assert seen == ["0 p", "0 src/deep/er", "1 y", "2 w.txt", "3 // note", "3 new line", "1 x.txt", "2 // note", "2 new line", "0 z.txt", "1 // note", "1 new line"]
+    assert file_on(st.state) == 0
     st.send(.ReviewFile(1))
-    assert only_of(st.state) == .Some(1)
-    st.send(.ReviewHunk { file: 2, row: 3 })
+    assert file_on(st.state) == 1
+    st.send(.ReviewHunk { file: 2, row: 4 })
     let at: Option<(str, bool, u64)> = match st.state.review { .Some(r) => r.anchor(), .None => .None }
-    assert at == .Some(("z.txt", false, 9)) && only_of(st.state) == .Some(2)
+    assert at == .Some(("z.txt", false, 9)) && file_on(st.state) == 2
     st.send(.Turn { path: "src/deep/er/", open: false })
     assert st.state.twigs.len() == 5
-    st.send(.AllFiles)
-    assert only_of(st.state) is .None
     // With no review open the tree has the changes, and a click compares them first.
     st.send(.Command(.CloseTab))
     st.send(.Changed([FileChange { path: "/demo/b.txt", status: "M" }, FileChange { path: "/demo/a/c.txt", status: "?" }]))
@@ -644,7 +710,7 @@ test "the tree has folders before files, hunks under files, and a click shows on
     st.send(.ReviewPath("b.txt"))
     assert st.next_request(0) == .Some(Request.Review(.Working))
     st.send(.Reviewed { source: .Working, files: parse_diff("--- a/a/c.txt\n+++ b/a/c.txt\n$hunk--- a/b.txt\n+++ b/b.txt\n$hunk") })
-    assert only_of(st.state) == .Some(1)
+    assert file_on(st.state) == 1
 }
 
 test "a patch that isn't applied yet shows whole over the file it starts from" {
@@ -1333,4 +1399,36 @@ test "a button's name comes with the keys that do the same" {
     let st = opened("x")
     let _ = try parse_keymap("[[\"cmd+j\",\"toggle_panel\"]]", mut st.state.keymap)
     assert tip(st.state, "Hide Panel", .TogglePanel) == "Hide Panel (⌘J)" && tip(st.state, "Fold", .Fold) == "Fold"
+}
+
+test "a pull request opens with a title alone, and what was said comes back from its file" {
+    let s = Shelf {}
+    assert (try act_on(mut s, 0, .Open(Pull { title: "  " }), "", 5)) is .Err(_)
+    assert (try act_on(mut s, 0, .Open(Pull { title: "Drain first", base: "main", head: "drain" }), "claude", 5)) is .Ok(1)
+    let _ = try act_on(mut s, 1, .Say(Note { path: "a.go", old_side: true, line: 4, quoted: "x \"y\"", text: "why?" }), "", 6)
+    let _ = try act_on(mut s, 1, .Reply { note: 1, text: "because" }, "claude", 7)
+    let _ = try act_on(mut s, 1, .Viewed { path: "a.go", on: true }, "", 7)
+    let _ = try act_on(mut s, 1, .Say(Note { path: "", old_side: false, line: 0, quoted: "", text: "", verdict: "reject" }), "", 8)
+    assert (try act_on(mut s, 1, .Reply { note: 9, text: "?" }, "", 9)) is .Err(_)
+    assert (try act_on(mut s, 2, .Done { note: 1, on: true }, "", 9)) is .Err(_)
+    s.loose.push(("Working", [Note { path: "b.go", old_side: false, line: 1, quoted: "", text: "hm" }]))
+    assert (try shelf_from(shelf_json(s))).ok() == .Some(s.clone())
+    assert (try shelf_from("{\"pulls\":")) is .Err(_)
+    let p = s.pulls[0].clone()
+    // A reply has a number of its own, so the verdict is the third.
+    assert p.notes[1].id == 3 && p.waiting() == 1 && p.verdicts() == [("", false)]
+    let text = pull_text(p, false)
+    assert text.contains("[1] a.go:4 (a line that was removed)") && text.contains("**claude:** because") && text.contains("ycode pr reply 1 ID")
+    let _ = try act_on(mut s, 1, .Done { note: 1, on: true }, "claude", 9)
+    assert !pull_text(s.pulls[0], false).contains("a.go") && pull_text(s.pulls[0], true).contains("a.go:4")
+    // Only the person's own verdict, or the end, is an answer.
+    assert !is_answered(p, s.pulls[0])
+    let _ = try act_on(mut s, 1, .Say(Note { path: "", old_side: false, line: 0, quoted: "", text: "", verdict: "approve" }), "bot", 9)
+    assert !is_answered(p, s.pulls[0])
+    let _ = try act_on(mut s, 1, .Say(Note { path: "", old_side: false, line: 0, quoted: "", text: "", verdict: "approve" }), "", 9)
+    assert is_answered(p, s.pulls[0]) && s.pulls[0].verdicts() == [("bot", true), ("", true)]
+    let _ = try act_on(mut s, 1, .Turn { to: .Merged, range: "a..b" }, "", 9)
+    assert s.pulls[0].range == "a..b" && !s.pulls[0].state.is_live()
+    assert ago(0, 59_000) == "just now" && ago(0, 60_000) == "1 minute ago" && ago(0, 7_200_000) == "2 hours ago"
+    assert main_branch(["x", "main"], "x") == "main" && read_refs("*x\n main\n") == (["x", "main"], "x")
 }

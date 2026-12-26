@@ -101,9 +101,23 @@ can read them, and answer beside the code, with `ycode comments`.
 
 ## Reviewing changes
 
-⌥⇧⌘↩ compares the working tree with the last commit; `ycode review main` compares it with a branch, and `ycode review fix.patch` reads a patch. The changed files are a tree on the left, each with its hunks under it. Click a file to see that file alone, from its first line to its last, or a hunk to go straight to it; **All Changes** goes back to every file, one after another.
+⌥⇧⌘↩ compares the working tree with the last commit; `ycode review main` compares it with a branch, and `ycode review fix.patch` reads a patch. The changed files are a tree on the left, each with its changes under it. The right shows one file at a time, from its first line to its last, with what changed marked in it. The tree follows as you scroll, and ↑ and ↓ in the bar step through the file's changes; a click on one in the tree goes to it.
 
-`j` and `k` move by line, `n` and `p` by change, `]` and `[` by file. `c` writes a comment, `v` ticks a file off, `s` puts the sides next to each other.
+`j` and `k` move by line, `n` and `p` by change, `]` and `[` by file. `c` writes a comment, `v` ticks the file off, `s` puts the sides next to each other, `f` shows only the changes.
+
+![A change under review](docs/review.png)
+
+### Pull requests that stay here
+
+⌥⌘N opens a pull request on this machine, and so does an agent with `ycode pr new "Title"`. A title is all it takes. It compares two branches, a branch with the working tree, or holds a patch. It has a conversation, comments on lines with answers, Approve and Request Changes, and Merge. Nothing goes to a server: they are in a file under `~/.local/state/ycode/pulls`, one for all of a repository's worktrees.
+
+```bash
+ycode pr wait 1
+```
+
+returns once you have answered, with everything that is still open, so an agent can ask for a review and go on from it. `ycode pr help` has the rest.
+
+![A pull request's conversation](docs/pull.png)
 
 ## On another machine
 
@@ -159,6 +173,7 @@ are menus: a folder lists what is in it, and typing narrows the list.
 | ⌃⇧⌘J, ⌃6 | Peek at a definition in place, jump to a symbol in the file |
 | ⌃⇧⌘H, ⌃⇧⌘G | Who calls this and what it calls, as a list or a graph |
 | ⌥⇧⌘↩ | Review changes: the working tree, a commit or a patch |
+| ⌥⌘N | New pull request, on this machine |
 | ⌃⌘? or ⌥-click, ⇧⌃⌘F, ⌃⌘E | Quick Help, find references, rename |
 | ⌥⌘←, ⌥⌘→, ⇧⌥⌘←, ⇧⌥⌘→ | Fold, unfold, fold all functions, unfold all |
 | ⌃⇧↑, ⌃⇧↓, ⌥⌘E, ⌃⇧-click | More carets: above, below, next occurrence, anywhere |

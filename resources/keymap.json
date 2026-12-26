@@ -45,6 +45,7 @@
   ["ctrl+cmd+a", "ask"],
   ["cmd+opt+shift+enter", "review"],
   ["cmd+enter", "submit"],
+  ["cmd+opt+n", "new_pull"],
   ["cmd+opt+left", "fold"],
   ["cmd+opt+right", "unfold"],
   ["cmd+opt+shift+left", "fold_all"],

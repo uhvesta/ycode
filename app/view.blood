@@ -13,7 +13,7 @@ pub fn draw(s: State, mut v: ui.View<Action>) {
                 tab_bar(s, c, mut v)
                 if s.reviewing && s.review is .Some(r) {
                     review_bar(s, c, r, mut v)
-                    review(s, c, r, mut v)
+                    match r.page { .Files => review(s, c, r, mut v), .Talk => talk_view(s, c, r, mut v), .Commits => commits_view(s, c, r, mut v) }
                 } else if s.graph is .Some(g) {
                     graph_bar(s, c, g, mut v)
                     graph_view(s, c, g, mut v)
@@ -35,6 +35,7 @@ pub fn draw(s: State, mut v: ui.View<Action>) {
         if s.offer && !s.in_review() && s.graph is .None { offer_chip(s, c, mut v) }
         if s.crumbs is .Some(m) { crumbs_card(s, c, m, mut v) }
         if !s.notice.is_empty() { notice(s, c, mut v) }
+        if s.sheet is .Some(p) { sheet_card(s, c, p, mut v) }
         if s.palette is .Some(p) { palette(s, c, p, mut v) }
         if s.tip is .Some(t) { tip_card(s, c, t, mut v) }
     }
@@ -42,7 +43,7 @@ pub fn draw(s: State, mut v: ui.View<Action>) {
 
 /// The shape of the pointer at a place in the window.
 pub fn State.pointer_at(s: State, x: f32, y: f32) -> ui.PointerCursor {
-    if s.palette is .Some(_) || s.completion is .Some(_) || s.menu is .Some(_) || s.peek is .Some(_) || s.crumbs is .Some(_) { return .Default }
+    if s.palette is .Some(_) || s.sheet is .Some(_) || s.completion is .Some(_) || s.menu is .Some(_) || s.peek is .Some(_) || s.crumbs is .Some(_) { return .Default }
     let left = if s.show_navigator { NAVIGATOR } else { 0.0 }
     let right = left + s.editor_width()
     // What is being dragged keeps its shape wherever the hand goes.
@@ -221,7 +222,8 @@ priv fn tab_bar(s: State, c: Chrome, mut v: ui.View<Action>) {
             v.row("review", ui.Box { w: fixed(each), h: .Fill, align: .Center, style, pad: ui.Insets { left: 8.0 } }) { mut v =>
                 rule(mut v, s, each - 0.5, 6.0, 0.5, TABS - 12.0, c.popup_line)
                 let font = ink(12.0, if on { 1 } else { 0 })
-                let name = fit(mut v, "Code Review", each - 62.0, font)
+                let title = match s.pull() { .Some(p) => "#${p.number} ${p.title}", .None => "Code Review" }
+                let name = fit(mut v, title, each - 62.0, font)
                 let x = (each - v.measure_text(name, font) - 18.0) * 0.5
                 write(mut v, x - 2.0, 0.0, 16.0, TABS, "±", if r.notes.is_empty() { c.dim } else { c.accent }, ink(14.0, 2))
                 write(mut v, x + 18.0, 0.0, each, TABS, name, if on { c.text } else { c.dim }, font)

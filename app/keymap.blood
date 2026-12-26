@@ -113,8 +113,9 @@ pub enum Cmd {
     ReviewPaste
     /// Side by side, or in one column.
     ReviewMode
-    /// One whole file at a time, or all of them.
-    ReviewOne
+    /// All lines of the file, or only its hunks.
+    ReviewHunks
+    NewPull
     /// Hands the comments over: to the host's LLM session, or the clipboard.
     ReviewDone
     /// Takes a comment or a commit in.
@@ -173,7 +174,7 @@ pub fn commands() -> Vec<Command> {
         ("pause", "Pause or Continue", .PauseOrContinue), ("step_over", "Step Over", .Debug(.Over)), ("step_into", "Step Into", .Debug(.Into)), ("step_out", "Step Out", .Debug(.Out)), ("breakpoints", "Activate or Deactivate Breakpoints", .Breakpoints),
         ("peek", "Peek Definition", .PeekDefinition), ("symbols", "Jump to Symbol in File…", .Symbols), ("call_hierarchy", "Find Call Hierarchy", .CallHierarchy), ("call_graph", "Show Call Graph of File", .CallGraph),
         ("review", "Show or Hide Code Review", .Review), ("review_patch", "Review the Patch in This Tab", .ReviewPatch), ("review_paste", "Review a Patch from the Clipboard", .ReviewPaste),
-        ("review_mode", "Review Side by Side or in One Column", .ReviewMode), ("review_one", "Review One File at a Time or All", .ReviewOne), ("review_done", "Copy Review Comments", .ReviewDone), ("submit", "", .Submit),
+        ("review_mode", "Review Side by Side or in One Column", .ReviewMode), ("review_hunks", "Review the Full File or Only Its Changes", .ReviewHunks), ("new_pull", "New Pull Request…", .NewPull), ("review_done", "Copy Review Comments", .ReviewDone), ("submit", "", .Submit),
         ("terminal", "Show or Hide Terminals", .Terminal), ("terminal_beside", "Show or Hide Terminals Beside the Code", .TerminalBeside), ("new_terminal", "New Terminal", .NewTerminal),
         ("split_terminal", "Split Terminal", .SplitTerminal), ("name_terminal", "Rename Terminal…", .NameTerminal), ("toggle_panel", "Show or Hide Panel", .TogglePanel),
         ("maximize_panel", "Maximize or Restore Panel", .FullPanel), ("problems", "Show or Hide Problems", .Problems),

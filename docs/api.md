@@ -88,3 +88,23 @@ Connect when a session starts, and go on without the window if there is none. Th
 
 Conditions, hit counts, log points and watchpoints aren't shown, and Run in ycode stops at such a
 breakpoint every time.
+
+## Pull requests
+
+These need no window and no socket. `ycode pr` reads and writes the repository's file of them, and a
+window that is open shows the change within a second. An agent that wants its work reviewed:
+
+```bash
+ycode pr new "Drain the queue on shutdown" --body "Why, in Markdown" --by claude
+ycode pr wait 1
+ycode pr reply 1 4 "Renamed it" --by claude
+ycode pr resolve 1 4
+```
+
+- `new` compares the branch that is checked out with `main`, or the working tree if the branch has no
+  commits of its own. `--base`, `--head`, `--working` and `--patch FILE` say otherwise.
+- `wait` returns when the person comments on the whole, approves, asks for changes, merges or closes.
+  It writes what `show` does: each open comment with its number, file, line and code. It ends with 3
+  if `--timeout` passes first.
+- `--json` makes `pr`, `new` and `show` answer in JSON. `by` is null for the person.
+- Only the person can merge, in the window.

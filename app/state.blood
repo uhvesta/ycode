@@ -176,14 +176,14 @@ pub struct Hit { pub path: str, pub line: u64, pub text: str, pub from: u64, pub
 
 /// Where typed text goes.
 @derive(Copy, Eq, Show)
-pub enum Focus { Editor, Palette, Find, Filter, Search, Message, Terminal(bool), Remark }
+pub enum Focus { Editor, Palette, Find, Filter, Search, Message, Terminal(bool), Remark, Sheet, Talk }
 
 /// What surrounds the editor: a window of its own with a toolbar, or nothing, inside another app.
 @derive(Copy, Eq, Show)
 pub enum Frame { Window, Panel }
 
 @derive(Copy, Eq, Show)
-pub enum PaletteMode { Files, Symbols, Actions, Themes, Line, Scheme, Rename, Terminals, TermName }
+pub enum PaletteMode { Files, Symbols, Actions, Themes, Line, Scheme, Rename, Terminals, TermName, Refs(bool) }
 
 pub struct Pick {
     pub title: str
@@ -196,7 +196,7 @@ pub struct Pick {
 }
 
 @derive(Eq, Show)
-pub enum PickAction { Open { path: str, at: Option<ycode.Pos> }, Do(ycode.Cmd), Theme(u64), Line { line: u64, col: u64 }, Rename(str), Terminal(str), Resume(str), TermName(str) }
+pub enum PickAction { Open { path: str, at: Option<ycode.Pos> }, Do(ycode.Cmd), Theme(u64), Line { line: u64, col: u64 }, Rename(str), Terminal(str), Resume(str), TermName(str), Ref { name: str, head: bool } }
 
 pub struct Palette { pub mode: PaletteMode, pub query: str = "", pub selected: u64 = 0, pub picks: Vec<Pick> = [] }
 
@@ -367,6 +367,22 @@ pub struct State {
     /// What the next commit is called, and the changed files left out of it.
     pub message: str = ""
     pub left_out: Vec<str> = []
+    /// The repository's pull requests, the comments of its other reviews, and how often they came anew.
+    pub pulls: Vec<Pull> = []
+    pub loose: Vec<(str, Vec<Note>)> = []
+    pub pulls_rev: u64 = 0
+    /// The time of day when they were last read, in milliseconds since 1970.
+    pub clock: u64 = 0
+    /// The pull request being written, and the branches it can compare.
+    pub sheet: Option<Sheet> = .None
+    pub refs: Vec<str> = []
+    /// What is being said on the conversation, and the comment it answers.
+    pub say: str = ""
+    pub answering: Option<u64> = .None
+    /// Set after the first press on Merge; the second one merges.
+    pub merging: bool = false
+    /// Where the conversation, set in type, is kept for the view to draw again.
+    pub talk_box: u64 = 0
 }
 
 /// What a click does besides putting the caret there.
@@ -443,13 +459,33 @@ pub enum Action {
     ReviewFile(u64)
     ReviewPath(str)
     ReviewHunk { file: u64, row: u64 }
-    AllFiles
     Turn { path: str, open: bool }
-    /// Reads and collapses a file, or opens it again.
-    Viewed(u64)
+    /// Ticks the file on show as read, or takes that back.
+    Viewed
     ReviewSplit(bool)
-    /// One whole file at a time, or all of them.
-    ReviewOne(bool)
+    /// Only the hunks of the file, or all its lines.
+    ReviewHunks(bool)
+    OpenPull(u64)
+    EditPull
+    CopyPull
+    TurnPage(Leafed)
+    ScrollTalk { from: f32, dy: f32, most: f32 }
+    /// Says what is written on the conversation: an empty verdict is a comment.
+    EndTalk(str)
+    /// Answers a comment, on the conversation or under it in the code.
+    Answer(Option<u64>)
+    AnswerHere(u64)
+    DoneNote { id: u64, on: bool }
+    DropNote(u64)
+    GoNote(u64)
+    Unfold(u64)
+    TurnPull(PullState)
+    MergePull
+    /// Goes to the description, or else the title.
+    SheetIn(bool)
+    PickRef(bool)
+    SheetDraft
+    EndSheet(bool)
     /// Takes the draft in, or drops it.
     Comment(bool)
     DropComment(u64)
@@ -522,6 +558,12 @@ pub enum Action {
     Tree(Vec<Entry>)
     Found(Vec<Hit>)
     Changed(Vec<FileChange>)
+    Shelved { shelf: Shelf, clock: u64 }
+    /// The branch of the pull request on show has other commits now.
+    PullMoved(u64)
+    Clock(u64)
+    Refs { names: Vec<str>, now: str }
+    Logged { number: u64, list: Vec<Commit> }
     /// A patch to review.
     Patch { name: str, text: str }
     ReviewOf(Source)
@@ -588,6 +630,13 @@ pub enum Request {
     HandOver(str)
     /// Reads one file of the review whole.
     WholeFile(u64)
+    /// Does something to a pull request, as the person.
+    PullDo { number: u64, act: PullAct, patch: str }
+    KeepLoose { of: str, notes: Vec<Note> }
+    MergePull(u64)
+    /// Asks git for a pull request's commits, and for the branches.
+    Commits(u64)
+    Refs
     Commit { paths: Vec<str>, message: str }
     Start { command: str }
     /// Builds and debugs the project with the tools of language `lang`.

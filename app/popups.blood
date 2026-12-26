@@ -29,7 +29,7 @@ pub fn palette(s: State, c: Chrome, p: Palette, mut v: ui.View<Action>) {
     // A file's symbols keep the selected one in the middle, among its neighbours.
     let first = if p.mode is .Symbols { lesser(p.selected.saturating_sub(shown / 2), p.picks.len() - shown) } else if p.selected >= shown { p.selected - shown + 1 } else { 0 }
     let h = 56.0 + (if shown > 0 { shown.to_f32() * row + 10.0 } else { 0.0 })
-    let hint = match p.mode { .Files => "Open Quickly", .Symbols => "Jump to Symbol", .Actions => "Quick Actions", .Themes => "Change Theme", .Line => "Jump to Line", .Scheme => "Scheme", .Rename => "New name", .Terminals => "Host, user@host, or a terminal to resume", .TermName => "Name of the terminal" }
+    let hint = match p.mode { .Files => "Open Quickly", .Symbols => "Jump to Symbol", .Actions => "Quick Actions", .Themes => "Change Theme", .Line => "Jump to Line", .Scheme => "Scheme", .Rename => "New name", .Terminals => "Host, user@host, or a terminal to resume", .TermName => "Name of the terminal", .Refs(head) => if head { "What to merge" } else { "Merge into" } }
     v.col("palette", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: (s.width - w) * 0.5, top: s.height * 0.17 } }) { mut v =>
         let style = v.style(popup_style(c, 14.0))
         v.col("card", ui.Box { w: fixed(w), h: fixed(h), style }) { mut v =>

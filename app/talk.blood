@@ -1,0 +1,606 @@
+/// A pull request in the window: its conversation, its commits, the sheet that opens one, and what
+/// the person does to it.
+namespace ycode
+
+/// A pull request being written, or changed when it has a number.
+@derive(Eq, Show)
+pub struct Sheet {
+    pub title: str = ""
+    pub body: str = ""
+    pub in_body: bool = false
+    pub base: str = ""
+    /// Empty for the working tree.
+    pub head: str = ""
+    pub draft: bool = false
+    pub patch: str = ""
+    /// The comments of the review it is made from.
+    pub notes: Vec<Note> = []
+    pub number: Option<u64> = .None
+    /// Whether the branches are known yet.
+    pub ready: bool = false
+}
+
+// ---- What changes it
+
+pub fn State.pull(s: State) -> Option<Pull> {
+    let .Some(n) = s.pull_number() else { return .None }
+    match find_pull(s.pulls, n) { .Some(i) => .Some(s.pulls[i].clone()), .None => .None }
+}
+
+pub fn State.pull_number(s: State) -> Option<u64> { match s.review { .Some(r) => if r.source is .Pull(n) { .Some(n) } else { .None }, .None => .None } }
+
+/// Which page of the pull request shows.
+pub fn State.leafed(s: State) -> Leafed { match s.review { .Some(r) => if s.reviewing { r.page } else { .Files }, .None => .Files } }
+
+/// The comments that belong to a review: on lines only, for a pull request.
+pub fn State.kept_notes(s: State, r: Review) -> Vec<Note> {
+    if r.source is .Pull(n) {
+        let out: Vec<Note> = []
+        if find_pull(s.pulls, n) is .Some(i) { for k in s.pulls[i].notes { if !k.path.is_empty() { out.push(k.clone()) } } }
+        return out
+    }
+    let key = r.key()
+    match s.loose.find_index({ l => l.0 == key }) { .Some(i) => s.loose[i].1.clone(), .None => [] }
+}
+
+/// Takes in what the file has now.
+pub fn shelved(mut s: State, move shelf: Shelf, clock: u64) {
+    let Shelf { pulls, loose } = move shelf
+    s.pulls = move pulls
+    s.loose = move loose
+    s.pulls_rev += 1
+    s.clock = clock
+    let n = s.pull_number()
+    if n is .Some(number) {
+        if find_pull(s.pulls, number) is .None { s.review = .None; s.reviewing = false; regrow(mut s); return }
+        let notes = match s.review { .Some(r) => s.kept_notes(r), .None => [] }
+        rework(mut s) { mut r => r.notes = notes.clone(); r.follow() }
+    }
+    regrow(mut s)
+}
+
+pub fn open_pull(mut s: State, number: u64, mut fx: tca.Effect<Action, Request>) {
+    let .Some(i) = find_pull(s.pulls, number) else { return }
+    s.say = ""
+    s.answering = .None
+    s.merging = false
+    s.graph = .None
+    // With nothing written yet, the files are what there is to see.
+    let page: Leafed = if s.pulls[i].body.is_empty() && s.pulls[i].notes.is_empty() { .Files } else { .Talk }
+    let (split, hunks) = match s.review { .Some(r) => (r.split, r.hunks), .None => (false, false) }
+    s.review = .Some(Review { source: .Pull(number), split, hunks, page })
+    s.reviewing = true
+    s.focus = .Editor
+    show_twigs(mut s)
+    regrow(mut s)
+    fx.run_as("review", .Review(.Pull(number)))
+    fx.run(.Commits(number))
+}
+
+pub fn turn_page(mut s: State, to: Leafed) {
+    change(mut s.review) { mut r => r.page = to }
+    s.reviewing = true
+    if to != .Talk && s.focus is .Talk { s.focus = .Editor }
+}
+
+/// Starts a pull request from what is on show: a patch and its comments, a branch or the changes.
+pub fn new_pull(mut s: State, mut fx: tca.Effect<Action, Request>) {
+    let sheet = Sheet {}
+    if s.review is .Some(r) {
+        if !(r.source is .Pull(_)) { sheet.notes = r.notes.clone() }
+        if r.source is .Patch(_) { sheet.patch = r.raw.clone(); sheet.ready = true }
+        if r.source is .Base(b) { sheet.base = b.clone() }
+    }
+    s.sheet = .Some(sheet)
+    s.focus = .Sheet
+    s.palette = .None
+    fx.run(.Refs)
+}
+
+pub fn edit_pull(mut s: State) {
+    let .Some(p) = s.pull() else { return }
+    s.sheet = .Some(Sheet { title: p.title, body: p.body, number: .Some(p.number), ready: true })
+    s.focus = .Sheet
+}
+
+pub fn take_refs(mut s: State, refs: Vec<str>, now: str) {
+    s.refs = refs.clone()
+    change(mut s.sheet) { mut p =>
+        if p.ready { return }
+        if p.base.is_empty() { p.base = main_branch(refs, now) }
+        if now != p.base { p.head = now.clone() }
+        p.ready = true
+    }
+    if s.palette is .Some(p) && p.mode is .Refs(_) { refill(mut s) }
+}
+
+/// A title from a branch's name, for when none is given.
+pub fn title_from(branch: str) -> str {
+    let name = match (try branch.rfind("/")).ok() { .Some(at) => branch[at + 1..].clone(), .None => branch.clone() }
+    name = std.text.replace(std.text.replace(name, "-", " "), "_", " ").trim().clone()
+    if name.is_empty() { return "" }
+    let end = name.next_grapheme(0)
+    "${std.text.upper(name[0..end])}${name[end..]}"
+}
+
+pub fn Sheet.named(p: Sheet) -> str { if p.title.trim().is_empty() { title_from(p.head) } else { p.title.trim().clone() } }
+
+pub fn end_sheet(mut s: State, keep: bool, mut fx: tca.Effect<Action, Request>) {
+    let .Some(p) = s.sheet else { return }
+    let title = p.named()
+    if keep && (title.is_empty() || !p.ready) { return }
+    let sheet = p.clone()
+    s.sheet = .None
+    s.focus = .Editor
+    if !keep { return }
+    if sheet.number is .Some(n) { fx.run(.PullDo { number: n, act: .Edit { title, body: sheet.body }, patch: "" }); return }
+    let was: Option<str> = match s.review { .Some(r) => if !sheet.notes.is_empty() { .Some(r.key()) } else { .None }, .None => .None }
+    let p = Pull { title, body: sheet.body, base: if sheet.patch.is_empty() { sheet.base } else { "" }, head: if sheet.patch.is_empty() { sheet.head.clone() } else { "" }, folder: if sheet.patch.is_empty() && sheet.head.is_empty() { s.top.clone() } else { "" }, patch: !sheet.patch.is_empty(), state: if sheet.draft { .Draft } else { .Open }, notes: sheet.notes }
+    fx.run(.PullDo { number: 0, act: .Open(p), patch: sheet.patch })
+    // The comments are the pull request's now.
+    if was is .Some(of) { fx.run(.KeepLoose { of, notes: [] }) }
+}
+
+/// Backspace and its relatives at the end of a text.
+pub fn cut_back(text: str, how: Move) -> str {
+    match how {
+        .LineStart => text[0..match (try text.rfind("\n")).ok() { .Some(at) => at, .None => 0 }].clone()
+        .WordLeft => { let bare = text.trim_end(); match (try bare.rfind(" ")).ok() { .Some(at) => text[0..at + 1].clone(), .None => "" } }
+        _ => drop_last(text)
+    }
+}
+
+/// Runs a command while a pull request or a comment on one is written. False if it is one that
+/// works the same everywhere.
+pub fn pull_command_in(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) -> bool {
+    if s.palette is .Some(_) { return false }
+    if s.focus is .Sheet {
+        match cmd {
+            .Newline => {
+                let body = match s.sheet { .Some(p) => p.in_body, .None => false }
+                // Return in the title is all it takes.
+                if body { change(mut s.sheet) { mut p => p.body = "${p.body}\n" } } else { end_sheet(mut s, true, mut fx) }
+            }
+            .Submit => end_sheet(mut s, true, mut fx)
+            .Escape => end_sheet(mut s, false, mut fx)
+            .Tab | .Backtab => change(mut s.sheet) { mut p => p.in_body = !p.in_body }
+            .Delete(how) => change(mut s.sheet) { mut p => if p.in_body { p.body = cut_back(p.body, how) } else { p.title = cut_back(p.title, how) } }
+            .Paste => fx.run(.Paste)
+            .Go { .. } | .SelectAll | .Cut | .Copy | .Undo | .Redo | .Comment | .Duplicate | .DeleteLine | .MoveUp | .MoveDown | .ShiftLeft | .ShiftRight | .Complete | .Remark => ()
+            _ => return false
+        }
+        return true
+    }
+    if s.focus is .Talk {
+        match cmd {
+            .Newline => s.say = "${s.say}\n"
+            .Submit => end_talk(mut s, "", mut fx)
+            .Escape => { if s.answering is .Some(_) { s.answering = .None } else { s.focus = .Editor } }
+            .Delete(how) => s.say = cut_back(s.say, how)
+            .Paste => fx.run(.Paste)
+            .Copy => fx.run(.Copy(s.say.clone()))
+            .Go { .. } | .SelectAll | .Cut | .Undo | .Redo | .Tab | .Backtab | .Comment | .Duplicate | .DeleteLine | .MoveUp | .MoveDown | .ShiftLeft | .ShiftRight | .Complete | .Remark => ()
+            _ => return false
+        }
+        return true
+    }
+    if s.in_review() && s.leafed() != .Files && s.focus is .Editor {
+        match cmd {
+            .Newline => if s.leafed() is .Talk { s.focus = .Talk }
+            .Go { how, .. } => {
+                let h = s.editor_height()
+                let by: f32 = match how { .Up => -60.0, .Down => 60.0, .PageUp => 60.0 - h, .PageDown => h - 60.0, .DocStart => -1.0e7, .DocEnd => 1.0e7, _ => 0.0 }
+                change(mut s.review) { mut r => r.told = if r.told + by < 0.0 { 0.0 } else { r.told + by } }
+            }
+            .Copy => fx.run(.HandOver(match s.pull() { .Some(p) => pull_text(p, false), .None => "" }))
+            .Delete(_) | .Submit | .NextIssue | .PrevIssue | .FindNext | .FindPrev | .ReviewMode => ()
+            _ => return false
+        }
+        return true
+    }
+    false
+}
+
+/// Says what was written on the conversation: a comment, an answer to one, or a verdict.
+pub fn end_talk(mut s: State, verdict: str, mut fx: tca.Effect<Action, Request>) {
+    let .Some(n) = s.pull_number() else { return }
+    let text = s.say.trim().clone()
+    if text.is_empty() && verdict.is_empty() { return }
+    if verdict.is_empty() && s.answering is .Some(note) { fx.run(.PullDo { number: n, act: .Reply { note, text }, patch: "" }) } else {
+        fx.run(.PullDo { number: n, act: .Say(Note { path: "", old_side: false, line: 0, quoted: "", text, verdict: if verdict.is_empty() { "comment" } else { verdict.clone() } }), patch: "" })
+        // The end is where it shows.
+        change(mut s.review) { mut r => r.told = 1.0e7 }
+    }
+    s.say = ""
+    s.answering = .None
+    s.focus = .Editor
+}
+
+/// Goes to the line that a comment is on.
+pub fn go_to_note(mut s: State, id: u64, mut fx: tca.Effect<Action, Request>) {
+    let .Some(r) = s.review else { return }
+    let .Some(k) = r.notes.find_index({ n => n.id == id }) else { return }
+    let n = r.notes[k].clone()
+    let .Some(f) = r.files.find_index({ f => f.path == n.path }) else { return }
+    show_file(mut s, f, mut fx)
+    change(mut s.review) { mut r => r.return_to(.Some((n.path.clone(), n.old_side, n.line))); r.settle_side() }
+    show_selected(mut s)
+}
+
+// ---- Drawing
+
+/// What the texts of a conversation were set in type for.
+pub struct Spoken { gauge: Gauge = Gauge {}, number: u64 = 0, rev: u64 = 0, width: f32 = 0.0, tries: u8 = 0, texts: Vec<Vec<Slab>> = [] }
+
+/// Something to click, over what is painted. Without words it is only an area.
+priv struct Hot { x: f32, y: f32, w: f32, h: f32, text: str, main: bool, does: Action }
+
+pub fn state_color(c: Chrome, p: PullState) -> ui.Color { match p { .Open => c.ok, .Draft => c.dim, .Merged => c.agent, .Closed => c.error } }
+
+priv fn slabs_height(all: Vec<Slab>) -> f32 { let h: f32 = 0.0; for b in all { h += b.h }; h }
+
+/// Writes a text that was set in type, and returns where it ends.
+priv fn paint_text(s: State, c: Chrome, all: Vec<Slab>, x: f32, from: f32, room: f32, mut v: ui.View<Action>) -> f32 {
+    let t = s.colors()
+    let y = from
+    for b in all {
+        if y + b.h > 0.0 && y < room {
+            for a in b.plates { plate(mut v, s, c, x, y, a) }
+            for a in b.words {
+                let color = if a.hue < 32 { t.colors[a.hue.to_u64()] } else if a.hue == HUE_LINK { c.accent } else if a.hue == HUE_DIM { c.dim } else { c.text }
+                write(mut v, x + a.x, y + a.y, a.w * 1.1 + 24.0, a.size * 1.6, a.text, color, ink(a.size, a.face))
+            }
+        }
+        y += b.h
+    }
+    y
+}
+
+/// The round mark of whoever wrote something: the first letter, in the colour of a person or a tool.
+priv fn face(mut v: ui.View<Action>, c: Chrome, x: f32, y: f32, by: str) {
+    fill(mut v, x, y, 22.0, 22.0, if by.is_empty() { c.accent } else { c.agent }, 11.0)
+    let name = who(by)
+    write_center(mut v, x - 4.0, y, 30.0, 22.0, std.text.upper(name[0..name.next_grapheme(0)]), WHITE, 11.5, 2)
+}
+
+pub fn talk_view(s: State, c: Chrome, r: Review, mut v: ui.View<Action>) {
+    let .Some(p) = s.pull() else { return }
+    let t = s.colors()
+    let all = s.editor_width()
+    let foot = say_height(s)
+    let h = s.editor_height() - foot
+    let w = if all > 900.0 { 820.0 } else { all - 60.0 }
+    let x = ((all - w) * 0.5).round()
+    let inner = w - 36.0
+    let size: f32 = 13.0
+    // The description, then each comment and the answers to it.
+    let kept: Option<Spoken> = if s.talk_box == 0 { .None } else { .Some(std.hot.box_take<Spoken>(s.talk_box)) }
+    let set = kept ?? Spoken {}
+    if set.number != p.number || set.rev != s.pulls_rev || set.width != inner { set.tries = 0 }
+    if set.tries < 5 {
+        let g = Gauge {}
+        let texts: Vec<Vec<Slab>> = []
+        texts.push(set_text(p.body, inner, size, mut g, mut v))
+        for n in p.notes { texts.push(set_text(n.text, inner, size, mut g, mut v)); for a in n.replies { texts.push(set_text(a.text, inner - 32.0, size, mut g, mut v)) } }
+        set = Spoken { gauge: g, number: p.number, rev: s.pulls_rev, width: inner, tries: set.tries + 1, texts }
+    }
+    // First only how long it is, because the end may be what is wanted.
+    let long: f32 = 0.0
+    let hots: Vec<Hot> = []
+    let bg = v.style(ui.Style { bg: .Some(t.bg), clip_children: true })
+    long = lay_talk(s, c, r, p, set.texts, x, 26.0, w, -1.0, mut hots, mut v)
+    let most = if long + 20.0 > h { long + 20.0 - h } else { 0.0 }
+    let scroll = lesser_f(r.told, most)
+    v.stack("talk", ui.Box { w: .Fill, h: fixed(h), style: bg }) { mut v =>
+        let _ = lay_talk(s, c, r, p, set.texts, x, 26.0 - scroll, w, h, mut hots, mut v)
+        if most > 0.0 { fill(mut v, all - 9.0, 3.0 + scroll / (h + most) * h, 5.0, h * h / (h + most) - 6.0, c.faint.with_alpha(0.45), 2.5) }
+        v.spacer("fill", .Fill, .Fill)
+        press_spots(s, c, hots, mut v)
+    }
+    v.on_input { move e => match e.kind {
+        .Wheel { dy, .. } => .Send(.ScrollTalk { from: scroll, dy, most })
+        .Text { text } => .Send(.Text(text.clone()))
+        .Key { key, .. } if key is .Space && !e.mods.ctrl && !e.mods.cmd => .Send(.Text(" "))
+        _ => .Pass
+    } }
+    if s.talk_box != 0 { std.hot.box_put(s.talk_box, move set) }
+    say_box(s, c, p, x, w, foot, mut v)
+}
+
+priv fn set_text(text: str, w: f32, size: f32, mut g: Gauge, mut v: ui.View<Action>) -> Vec<Slab> {
+    if text.trim().is_empty() { return [] }
+    set_page(Doc { path: "", name: "", lang: .None, buffer: Buffer.from_text(text) }, w, size, mut g, mut v).0
+}
+
+priv fn press_spots(s: State, c: Chrome, hots: Vec<Hot>, mut v: ui.View<Action>) {
+    for i in 0..hots.len() {
+        let k = hots[i]
+        v.col("spot$i", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: k.x, top: k.y } }) { mut v =>
+            if !k.text.is_empty() { push_button(mut v, c, "b", k.text, k.w, k.main, k.does.clone()) } else {
+                v.row("b", ui.Box { w: fixed(k.w), h: fixed(k.h), style: v.style(ui.Style { hover_bg: .Some(c.text.with_alpha(0.06)), radius: 5.0 }) }) { mut v => v.spacer("pad", .Fill, .Fill) }
+                v.on_click(k.does.clone())
+            }
+        }
+    }
+}
+
+/// Paints the conversation from `y` on and returns where it ends. With no `room` it only measures.
+priv fn lay_talk(s: State, c: Chrome, r: Review, p: Pull, texts: Vec<Vec<Slab>>, x: f32, from: f32, w: f32, room: f32, mut hots: Vec<Hot>, mut v: ui.View<Action>) -> f32 {
+    let on = room > 0.0
+    let y = from
+    let bg = s.colors().bg
+    let small = ink(12.0, 0)
+    // Where a button would be off the top there is none.
+    let hot: fn(mut Vec<Hot>, bool, f32, f32, f32, f32, f32, str, Action) = { mut hots, on, room, x, y, w, h, text, does => if on && y > 0.0 && y < room { hots.push(Hot { x, y, w, h, text: text.clone(), main: false, does: does.clone() }) } }
+    let big = ink(21.0, 3)
+    let title = fit(mut v, p.title, w - 240.0, big)
+    let tw = v.measure_text(title, big)
+    if on {
+        write(mut v, x, y, w, 30.0, title, c.text, big)
+        write(mut v, x + tw + 9.0, y, 80.0, 30.0, "#${p.number}", c.faint, ink(21.0, 0))
+    }
+    hot(mut hots, on, room, x + w - 54.0, y + 3.0, 54.0, 24.0, "Edit", .EditPull)
+    hot(mut hots, on, room, x + w - 172.0, y + 3.0, 110.0, 24.0, "Copy for Agent", .CopyPull)
+    y += 40.0
+    let word = match p.state { .Open => "Open", .Draft => "Draft", .Merged => "Merged", .Closed => "Closed" }
+    let ww = v.measure_text(word, ink(12.0, 2)) + 22.0
+    if on {
+        fill(mut v, x, y, ww, 24.0, state_color(c, p.state), 12.0)
+        write_center(mut v, x, y, ww, 24.0, word, WHITE, 12.0, 2)
+        let files = r.files.len()
+        let added: u64 = 0
+        let removed: u64 = 0
+        for f in r.files { added += f.added; removed += f.removed }
+        let line = "${who(p.by)} · ${p.compares()} · ${ago(p.at, s.clock)}"
+        write(mut v, x + ww + 12.0, y, w - 260.0, 24.0, fit(mut v, line, w - ww - 210.0, small), c.dim, small)
+        if !r.waiting {
+            write_right(mut v, x + w - 200.0, y, 112.0, 24.0, "$files ${if files == 1 { "file" } else { "files" }}", c.dim, 12.0)
+            write_right(mut v, x + w - 84.0, y, 42.0, 24.0, "+$added", c.ok, 12.0)
+            write_right(mut v, x + w - 40.0, y, 40.0, 24.0, "−$removed", c.error, 12.0)
+        }
+    }
+    y += 40.0
+    // The description.
+    if texts[0].is_empty() {
+        if on { write(mut v, x, y, w, 24.0, "No description", c.faint, small) }
+        y += 36.0
+    } else {
+        let h = slabs_height(texts[0]) + 22.0
+        if on {
+            outline(mut v, x, y, w, h, tint(bg, c.dim, 0.06), c.popup_line, 8.0)
+            let _ = paint_text(s, c, texts[0], x + 18.0, y + 14.0, room, mut v)
+        }
+        y += h + 16.0
+    }
+    let i: u64 = 0
+    for n in p.notes {
+        i += 1
+        let mine = i
+        i += n.replies.len()
+        let shut = n.done && !r.unfolded.contains(n.id)
+        let top = y
+        if shut {
+            if on {
+                outline(mut v, x, y, w, 32.0, tint(bg, c.dim, 0.04), c.popup_line, 8.0)
+                write(mut v, x + 14.0, y, 20.0, 32.0, "✓", c.ok, ink(13.0, 3))
+                let what = "${if n.path.is_empty() { "" } else { "${base_name(n.path)}:${n.line}  " }}${n.text.split("\n")[0]}"
+                write(mut v, x + 34.0, y, w - 60.0, 32.0, fit(mut v, what, w - 180.0, small), c.dim, small)
+                write_right(mut v, x + w - 114.0, y, 100.0, 32.0, "Resolved", c.faint, 11.5)
+            }
+            hot(mut hots, on, room, x, y, w, 32.0, "", .Unfold(n.id))
+            y += 42.0
+            continue
+        }
+        let body = slabs_height(texts[mine])
+        let code: f32 = if n.path.is_empty() { 0.0 } else if n.quoted.is_empty() { 28.0 } else { 54.0 }
+        let more: f32 = 0.0
+        for k in 0..n.replies.len() { more += 30.0 + slabs_height(texts[mine + 1 + k]) }
+        let h = 42.0 + code + body + more + 36.0
+        // A verdict without a word is one line.
+        let bare = n.path.is_empty() && texts[mine].is_empty() && n.replies.is_empty()
+        if bare { h = 38.0 }
+        let color = match n.verdict { "approve" => c.ok, "reject" => c.error, _ => c.popup_line }
+        if on && top < room && top + h > 0.0 {
+            outline(mut v, x, y, w, h, tint(bg, c.dim, 0.06), color, 8.0)
+            face(mut v, c, x + 12.0, y + 8.0, n.by)
+            let name = who(n.by)
+            let bold = ink(12.5, 2)
+            let nw = v.measure_text(name, bold)
+            write(mut v, x + 42.0, y + 8.0, nw + 6.0, 22.0, name, c.text, bold)
+            let did = match n.verdict { "approve" => "approved these changes", "reject" => "asked for changes", _ => "" }
+            let dw = if did.is_empty() { 0.0 } else { v.measure_text(did, bold) + 7.0 }
+            if !did.is_empty() { write(mut v, x + 48.0 + nw, y + 8.0, dw + 4.0, 22.0, did, color, bold) }
+            write(mut v, x + 49.0 + nw + dw, y + 8.0, 160.0, 22.0, ago(n.at, s.clock), c.faint, ink(11.5, 0))
+        }
+        if bare { y += h + 10.0; continue }
+        y += 38.0
+        if code > 0.0 {
+            if on {
+                outline(mut v, x + 18.0, y, inner_of(w), code - 6.0, bg, c.popup_line, 5.0)
+                write(mut v, x + 28.0, y, inner_of(w) - 20.0, 22.0, fit(mut v, "${n.path}:${n.line}${if n.old_side { "  before" } else { "" }}", inner_of(w) - 20.0, ink(11.5, 1)), c.accent, ink(11.5, 1))
+                if !n.quoted.is_empty() {
+                    rule(mut v, s, x + 18.0, y + 22.0, inner_of(w), 0.5, c.popup_line)
+                    let mono = ink(12.0, ui.FACE_MONO)
+                    write(mut v, x + 28.0, y + 23.0, inner_of(w), 24.0, fit(mut v, std.text.replace(n.quoted, "\t", "    ").trim(), inner_of(w) - 24.0, mono), if n.old_side { c.error } else { c.text }, mono)
+                }
+            }
+            hot(mut hots, on, room, x + 18.0, y, inner_of(w), 22.0, "", .GoNote(n.id))
+            y += code
+        }
+        y = if on { paint_text(s, c, texts[mine], x + 18.0, y + 2.0, room, mut v) - 2.0 } else { y + body }
+        for k in 0..n.replies.len() {
+            let a = n.replies[k]
+            if on {
+                fill(mut v, x + 24.0, y + 4.0, 2.0, 24.0 + slabs_height(texts[mine + 1 + k]) - 6.0, if a.by.is_empty() { c.accent } else { c.agent }, 1.0)
+                let bold = ink(12.0, 2)
+                let nw = v.measure_text(who(a.by), bold)
+                write(mut v, x + 36.0, y + 2.0, nw + 4.0, 20.0, who(a.by), c.text, bold)
+                write(mut v, x + 43.0 + nw, y + 2.0, 160.0, 20.0, ago(a.at, s.clock), c.faint, ink(11.0, 0))
+                let _ = paint_text(s, c, texts[mine + 1 + k], x + 36.0, y + 24.0, room, mut v)
+            }
+            y += 30.0 + slabs_height(texts[mine + 1 + k])
+        }
+        hot(mut hots, on, room, x + 18.0, y, 58.0, 24.0, "Reply", .Answer(.Some(n.id)))
+        if !n.path.is_empty() { hot(mut hots, on, room, x + 84.0, y, 80.0, 24.0, if n.done { "Unresolve" } else { "Resolve" }, .DoneNote { id: n.id, on: !n.done }) }
+        if n.by.is_empty() { hot(mut hots, on, room, x + w - 74.0, y, 60.0, 24.0, "Delete", .DropNote(n.id)) }
+        y = top + h + 12.0
+    }
+    y
+}
+
+priv fn inner_of(w: f32) -> f32 { w - 36.0 }
+
+priv const SAY_LINE: f32 = 18.0
+
+priv fn say_lines(s: State) -> Vec<str> {
+    let w = s.editor_width()
+    let room = if w > 900.0 { 820.0 } else { w - 60.0 }
+    folded(s.say, greater(((room - 28.0) / 7.2).to_u64(), 12))
+}
+
+priv fn say_height(s: State) -> f32 { 86.0 + lesser(say_lines(s).len(), 8).to_f32() * SAY_LINE + (if s.answering is .Some(_) { 22.0 } else { 0.0 }) }
+
+/// Where the person writes, and decides.
+priv fn say_box(s: State, c: Chrome, p: Pull, x: f32, w: f32, h: f32, mut v: ui.View<Action>) {
+    v.stack("say", ui.Box { w: .Fill, h: fixed(h), style: v.style(ui.Style { bg: .Some(c.bar) }) }) { mut v =>
+        rule(mut v, s, 0.0, 0.0, s.editor_width(), 0.5, c.line)
+        let y: f32 = 12.0
+        let answers: Option<u64> = match s.answering { .Some(id) => p.notes.find_index({ n => n.id == id }), .None => .None }
+        if answers is .Some(k) {
+            write(mut v, x + 2.0, 6.0, w - 30.0, 20.0, fit(mut v, "Reply to ${if p.notes[k].by.is_empty() { "yourself" } else { p.notes[k].by.clone() }}: ${p.notes[k].text.split("\n")[0]}", w - 60.0, ink(11.5, 0)), c.dim, ink(11.5, 0))
+            y += 22.0
+        }
+        let on = s.focus is .Talk
+        let font = ink(13.0, 0)
+        let lines = say_lines(s)
+        let from = lines.len().saturating_sub(8)
+        let box = (lines.len() - from).to_f32() * SAY_LINE + 14.0
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, box), fill: s.colors().bg, radius: 6.0, border_w: if on { 1.5 } else { 0.5 }, border_color: if on { c.accent } else { c.popup_line } })
+        if s.say.is_empty() { write(mut v, x + 13.0, y + 7.0, w - 30.0, SAY_LINE, if answers is .Some(_) { "Reply" } else { "Leave a comment, or say why" }, c.faint, font) }
+        for i in from..lines.len() {
+            let at = y + 7.0 + (i - from).to_f32() * SAY_LINE
+            write(mut v, x + 13.0, at, w - 24.0, SAY_LINE, lines[i], c.text, font)
+            if on && i + 1 == lines.len() { fill(mut v, x + 13.5 + v.measure_text(lines[i], font), at + 1.5, 1.25, SAY_LINE - 3.0, c.accent, 0.0) }
+        }
+        v.col("area", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y } }) { mut v =>
+            v.row("a", ui.Box { w: fixed(w), h: fixed(box) }) { mut v => v.spacer("pad", .Fill, .Fill) }
+            v.on_click(.FocusOn(.Talk))
+            v.describe(0, "Comment")
+        }
+        v.row("do", ui.Box { w: .Fill, h: .Fill, gap: 8.0, pad: ui.Insets { left: x, top: y + box + 10.0, right: x } }) { mut v =>
+            let some = !s.say.trim().is_empty()
+            push_button(mut v, c, "say", if answers is .Some(_) { "Reply ⌘↩" } else { "Comment ⌘↩" }, 104.0, some, .EndTalk(""))
+            if answers is .Some(_) { push_button(mut v, c, "not", "Cancel", 66.0, false, .Answer(.None)) } else if p.state.is_live() {
+                push_button(mut v, c, "yes", "Approve", 78.0, false, .EndTalk("approve"))
+                push_button(mut v, c, "no", "Request Changes", 128.0, false, .EndTalk("reject"))
+            }
+            v.space()
+            if p.state is .Draft { push_button(mut v, c, "ready", "Ready for Review", 126.0, false, .TurnPull(.Open)) }
+            if p.state.is_live() {
+                push_button(mut v, c, "close", "Close", 58.0, false, .TurnPull(.Closed))
+                if p.state is .Open && !p.patch && !p.head.is_empty() { push_button(mut v, c, "merge", if s.merging { "Confirm Merge" } else { "Merge" }, if s.merging { 116.0 } else { 62.0 }, true, .MergePull) }
+            } else if p.state is .Closed { push_button(mut v, c, "open", "Reopen", 70.0, false, .TurnPull(.Open)) }
+        }
+    }
+}
+
+pub fn commits_view(s: State, c: Chrome, r: Review, mut v: ui.View<Action>) {
+    let h = s.editor_height()
+    let w = s.editor_width()
+    let row: f32 = 44.0
+    v.stack("commits", ui.Box { w: .Fill, h: fixed(h), style: v.style(ui.Style { bg: .Some(s.colors().bg), clip_children: true }) }) { mut v =>
+        let y = 10.0 - r.told
+        for k in r.commits {
+            if y + row > 0.0 && y < h {
+                fill(mut v, 25.0, y + 12.0, 9.0, 9.0, c.accent, 4.5)
+                fill(mut v, 29.0, y + 25.0, 1.0, row - 17.0, c.line, 0.0)
+                write(mut v, 50.0, y + 3.0, w - 190.0, 20.0, fit(mut v, k.title, w - 200.0, ink(13.0, 1)), c.text, ink(13.0, 1))
+                write(mut v, 50.0, y + 21.0, w - 190.0, 17.0, "${k.by} · ${ago(k.at, s.clock)}", c.dim, ink(11.5, 0))
+                write_right(mut v, w - 130.0, y + 3.0, 110.0, 20.0, k.id, c.faint, 12.0)
+            }
+            y += row
+        }
+        if r.commits.is_empty() { write_center(mut v, 0.0, h * 0.5 - 24.0, w, 24.0, "No Commits", c.faint, 20.0, 0) }
+        v.spacer("fill", .Fill, .Fill)
+    }
+    let most = lesser_f(0.0, h - r.commits.len().to_f32() * row - 20.0).abs()
+    let from = r.told
+    v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.ScrollTalk { from, dy, most }), .Text { text } => .Send(.Text(text.clone())), _ => .Pass } }
+}
+
+/// The sheet that a pull request is written on.
+pub fn sheet_card(s: State, c: Chrome, p: Sheet, mut v: ui.View<Action>) {
+    let w: f32 = 600.0
+    let new = p.number is .None
+    let on = s.focus is .Sheet && s.palette is .None
+    let font = ink(13.0, 0)
+    let lines = folded(p.body, 76)
+    let shown = lesser(greater(lines.len(), 5), 14)
+    let area = shown.to_f32() * SAY_LINE + 16.0
+    let h = 62.0 + area + (if new { 96.0 } else { 56.0 })
+    v.col("sheet", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: (s.width - w) * 0.5, top: s.height * 0.14 } }) { mut v =>
+        v.stack("card", ui.Box { w: fixed(w), h: fixed(h), style: v.style(popup_style(c, 14.0)) }) { mut v =>
+            let big = ink(19.0, 2)
+            let hint = if p.head.is_empty() || !new { "Title" } else { title_from(p.head) }
+            if p.title.is_empty() { write(mut v, 22.0, 10.0, w - 44.0, 40.0, hint, c.faint, big) } else { write(mut v, 22.0, 10.0, w - 40.0, 40.0, p.title, c.text, big) }
+            if on && !p.in_body { fill(mut v, 22.5 + (if p.title.is_empty() { 0.0 } else { v.measure_text(p.title, big) }), 19.0, 1.5, 22.0, c.accent, 0.5) }
+            rule(mut v, s, 0.0, 56.0, w, 0.5, c.popup_line)
+            let from = lines.len().saturating_sub(shown)
+            if p.body.is_empty() { write(mut v, 22.0, 68.0, w - 44.0, SAY_LINE, "Description, if it needs one (Markdown)", c.faint, font) }
+            for i in from..lines.len() {
+                let y = 68.0 + (i - from).to_f32() * SAY_LINE
+                write(mut v, 22.0, y, w - 40.0, SAY_LINE, lines[i], c.text, font)
+                if on && p.in_body && i + 1 == lines.len() { fill(mut v, 22.5 + v.measure_text(lines[i], font), y + 1.5, 1.25, SAY_LINE - 3.0, c.accent, 0.0) }
+            }
+            let foot = 62.0 + area
+            rule(mut v, s, 0.0, foot, w, 0.5, c.popup_line)
+            if new {
+                if p.patch.is_empty() {
+                    write(mut v, 22.0, foot + 12.0, 60.0, 24.0, "Merge", c.dim, font)
+                    write(mut v, 296.0, foot + 12.0, 40.0, 24.0, "into", c.dim, font)
+                } else { write(mut v, 22.0, foot + 12.0, 300.0, 24.0, "The patch on show", c.dim, font) }
+                outline(mut v, 22.0, foot + 59.0, 13.0, 13.0, if p.draft { c.accent } else { c.pill }, c.faint, 3.0)
+                if p.draft { write_center(mut v, 18.0, foot + 59.0, 21.0, 13.0, "✓", WHITE, 9.5, 3) }
+                write(mut v, 42.0, foot + 54.0, 60.0, 24.0, "Draft", c.text, font)
+                let n = p.notes.len()
+                if n > 0 { write(mut v, 110.0, foot + 54.0, 220.0, 24.0, "with your $n ${if n == 1 { "comment" } else { "comments" }}", c.dim, font) }
+            }
+            v.col("title", ui.Box { w: .Fill, h: fixed(56.0) }) { mut v => v.spacer("pad", .Fill, .Fill) }
+            v.on_click(.SheetIn(false))
+            v.describe(0, "Title")
+            v.col("body", ui.Box { w: .Fill, h: fixed(foot), pad: ui.Insets { top: 57.0 } }) { mut v =>
+                v.col("in", ui.Box { w: .Fill, h: .Fill }) { mut v => v.spacer("pad", .Fill, .Fill) }
+                v.on_click(.SheetIn(true))
+                v.describe(0, "Description")
+            }
+            if new && p.patch.is_empty() {
+                pick_button(c, "head", if !p.ready { "…" } else if p.head.is_empty() { "Working Changes" } else { p.head.clone() }, 68.0, foot + 12.0, .PickRef(true), mut v)
+                pick_button(c, "base", if p.base.is_empty() { "…" } else { p.base.clone() }, 330.0, foot + 12.0, .PickRef(false), mut v)
+            }
+            if new {
+                v.col("draft", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 18.0, top: foot + 54.0 } }) { mut v =>
+                    v.row("d", ui.Box { w: fixed(66.0), h: fixed(24.0) }) { mut v => v.spacer("pad", .Fill, .Fill) }
+                    v.on_click(.SheetDraft)
+                    v.describe(0, "Draft")
+                }
+            }
+            v.row("do", ui.Box { w: .Fill, h: .Fill, gap: 8.0, pad: ui.Insets { left: w - 268.0, top: h - 42.0 } }) { mut v =>
+                push_button(mut v, c, "cancel", "Cancel", 70.0, false, .EndSheet(false))
+                push_button(mut v, c, "ok", if new { "Create Pull Request ↩" } else { "Save ⌘↩" }, 172.0, p.ready && !p.named().is_empty(), .EndSheet(true))
+            }
+        }
+    }
+}
+
+/// A button that shows what was picked, and picks another.
+priv fn pick_button(c: Chrome, key: str, text: str, x: f32, y: f32, move does: Action, mut v: ui.View<Action>) {
+    v.col(key, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y } }) { mut v =>
+        v.row("b", ui.Box { w: fixed(216.0), h: fixed(24.0), style: v.style(ui.Style { bg: .Some(c.pill), hover_bg: .Some(c.hover), radius: 5.5 }) }) { mut v =>
+            write(mut v, 10.0, 0.0, 190.0, 24.0, fit(mut v, text, 176.0, ink(12.5, 1)), c.text, ink(12.5, 1))
+            write(mut v, 196.0, 0.0, 16.0, 24.0, "⌄", c.dim, ink(12.0, 1))
+            v.spacer("pad", fixed(1.0), .Fill)
+        }
+        v.on_click(move does)
+        v.describe(0, text)
+    }
+}

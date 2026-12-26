@@ -190,8 +190,6 @@ pub fn differing(a: str, b: str) -> (u64, u64, u64) {
 /// One band of the review, top to bottom.
 @derive(Copy, Eq, Show)
 pub enum Band {
-    /// A file's header.
-    File(u64)
     /// The text between two hunks.
     Hunk { file: u64, row: u64 }
     /// Rows of a file: the old side's and the new side's. In one column only one is drawn.
@@ -201,15 +199,27 @@ pub enum Band {
     Note(u64)
     /// The comment being written.
     Draft
-    Gap
 }
 
 @derive(Copy)
 pub struct Placed { pub y: f32, pub h: f32, pub what: Band }
 
-/// A comment on a line of one side.
+/// A comment on a line of one side, or on the whole when it has no path. In a pull request it has
+/// a number, someone who wrote it, and answers; `verdict` is approve, reject or comment.
 @derive(Eq, Show)
-pub struct Note { pub path: str, pub old_side: bool, pub line: u64, pub quoted: str, pub text: str }
+pub struct Note {
+    pub path: str
+    pub old_side: bool
+    pub line: u64
+    pub quoted: str
+    pub text: str
+    pub id: u64 = 0
+    pub by: str = ""
+    pub at: u64 = 0
+    pub replies: Vec<Answer> = []
+    pub done: bool = false
+    pub verdict: str = ""
+}
 
 /// What a review compares.
 @derive(Eq, Show)
@@ -220,15 +230,26 @@ pub enum Source {
     Base(str)
     /// A patch, by the name of the file it came from.
     Patch(str)
+    /// A pull request, by its number.
+    Pull(u64)
 }
+
+/// What is on show: one file, or a page about them all.
+@derive(Copy, Eq, Show)
+pub enum Leafed { Files, Talk, Commits }
+
+@derive(Eq, Show)
+pub struct Commit { pub id: str, pub by: str, pub at: u64, pub title: str }
 
 pub struct Review {
     pub source: Source
     pub files: Vec<FileDiff> = []
     /// Side by side, or else in one column.
     pub split: bool = false
-    /// The one file on show, or none for all of them, one after another.
-    pub only: Option<u64> = .None
+    /// The file on show. There is only ever one.
+    pub file: u64 = 0
+    /// Only its hunks, instead of all its lines.
+    pub hunks: bool = false
     pub scroll: f32 = 0.0
     pub across: u64 = 0
     /// The band the keys act on, and whether they act on its left side.
@@ -238,12 +259,26 @@ pub struct Review {
     /// The comment being written, on the selected line.
     pub draft: Option<str> = .None
     pub placed: Vec<Placed> = []
+    /// The comment that the one being written answers.
+    pub reply: Option<u64> = .None
+    /// Resolved comments that were opened again.
+    pub unfolded: Vec<u64> = []
+    /// How many letters fit on a line of a comment.
+    pub letters: u64 = 90
+    /// Set once it was scrolled by hand: the place on show counts then, not the selected line.
+    pub eyed: bool = false
+    pub page: Leafed = .Files
+    /// How far the page about them all is scrolled.
+    pub told: f32 = 0.0
+    pub commits: Vec<Commit> = []
+    /// The patch it was read from.
+    pub raw: str = ""
     /// Set while git is still asked.
     pub waiting: bool = true
 }
 
-/// The rows on show for a file: all of its lines when it is the only one, else its hunks.
-pub fn Review.rows(r: Review, f: u64) -> view Vec<DiffRow> { if r.only is .Some(_) && !r.files[f].full.is_empty() { r.files[f].full } else { r.files[f].rows } }
+/// The rows on show for a file: all of its lines once they are known, unless only hunks are wanted.
+pub fn Review.rows(r: Review, f: u64) -> view Vec<DiffRow> { if !r.hunks && !r.files[f].full.is_empty() { r.files[f].full } else { r.files[f].rows } }
 
 /// A patch's rows with every line between its hunks, from the file `lines` that it leads to. None
 /// if the file isn't that one.
@@ -302,12 +337,18 @@ priv fn swapped(text: str) -> str {
     "@@ -${words[2][1..].clone()} +${words[1][1..].clone()} @@"
 }
 
-pub const FILE_BAND: f32 = 36.0
-priv const GAP_BAND: f32 = 14.0
 pub const NOTE_LINE: f32 = 17.0
 
-/// The height of a comment's card, for the lines of its text.
-pub fn note_height(text: str) -> f32 { 54.0 + text.split("\n").len().to_f32() * NOTE_LINE }
+/// The height of a comment's card with its answers.
+pub fn Review.note_height(r: Review, n: Note) -> f32 {
+    if n.done && !r.unfolded.contains(n.id) { return 44.0 }
+    let h = 54.0 + folded(n.text, r.letters).len().to_f32() * NOTE_LINE
+    for a in n.replies { h += 25.0 + folded(a.text, r.letters).len().to_f32() * NOTE_LINE }
+    if n.id > 0 { h + 32.0 } else { h }
+}
+
+/// The height of the comment being written, for its text.
+pub fn Review.draft_height(r: Review, text: str) -> f32 { 84.0 + folded(text, r.letters).len().to_f32() * NOTE_LINE }
 
 /// Lays the review out again, after its files, comments or columns changed.
 pub fn Review.place(mut r: Review, lh: f32) {
@@ -318,10 +359,9 @@ pub fn Review.place(mut r: Review, lh: f32) {
         out.push(Placed { y, h, what })
         y += h
     }
-    for f in 0..r.files.len() {
-        if r.only is .Some(one) && one != f { continue }
-        put(mut out, mut y, FILE_BAND, .File(f))
-        if r.files[f].viewed && r.only is .None { put(mut out, mut y, GAP_BAND, .Gap); continue }
+    if r.file >= r.files.len() { r.file = 0 }
+    if !r.files.is_empty() {
+        let f = r.file
         if r.rows(f).is_empty() { put(mut out, mut y, 30.0, .Blank(f)) }
         let i: u64 = 0
         let n = r.rows(f).len()
@@ -342,7 +382,6 @@ pub fn Review.place(mut r: Review, lh: f32) {
                 r.band(mut out, mut y, lh, f, if gone + k < new { .Some(gone + k) } else { .None }, if new + k < i { .Some(new + k) } else { .None })
             }
         }
-        put(mut out, mut y, GAP_BAND, .Gap)
     }
     r.placed = move out
     if was is .Some(b) { r.at = r.placed.find_index({ p => p.what == b }) ?? r.nearest(b) } else { r.at = 0; r.step(true) }
@@ -365,10 +404,13 @@ priv fn Review.nearest(r: Review, b: Band) -> u64 {
 priv fn Review.with_draft(mut r: Review, lh: f32) {
     let .Some(text) = r.draft else { return }
     if r.at >= r.placed.len() { return }
-    let h = note_height(text) + 30.0
-    // After any comments the line already has.
+    let h = r.draft_height(text)
+    // Under what it answers, or after any comments the line already has.
     let k = r.at + 1
-    while k < r.placed.len() && r.placed[k].what is .Note(_) { k += 1 }
+    if r.reply is .Some(id) {
+        let .Some(n) = r.placed.find_index({ p => match p.what { .Note(i) => r.notes[i].id == id, _ => false } }) else { return }
+        k = n + 1
+    } else { while k < r.placed.len() && r.placed[k].what is .Note(_) { k += 1 } }
     let y = r.placed[k - 1].y + r.placed[k - 1].h
     let _ = try r.placed.insert(k, Placed { y, h, what: .Draft })
     for i in k + 1..r.placed.len() { r.placed[i].y += h }
@@ -383,13 +425,13 @@ priv fn Review.band(r: Review, mut out: Vec<Placed>, mut y: f32, lh: f32, file: 
         if r.notes[k].path != r.files[file].path { continue }
         let on = if r.notes[k].old_side { match left { .Some(i) => r.rows(file)[i].old == r.notes[k].line, .None => false } } else { match right { .Some(i) => r.rows(file)[i].new == r.notes[k].line, .None => false } }
         if !on { continue }
-        let h = note_height(r.notes[k].text)
+        let h = r.note_height(r.notes[k])
         out.push(Placed { y, h, what: .Note(k) })
         y += h
     }
 }
 
-/// How tall the whole review is.
+/// How tall the file is.
 pub fn Review.height(r: Review) -> f32 { match r.placed.get_view(r.placed.len().saturating_sub(1)) { .Some(p) => p.y + p.h, .None => 0.0 } }
 
 /// The band at `y` points down.
@@ -472,14 +514,18 @@ pub fn Review.jump(mut r: Review, down: bool) {
     r.settle_side()
 }
 
-/// The file the selected band is in.
-pub fn Review.file_of(r: Review, i: u64) -> Option<u64> {
-    let k = lesser(i + 1, r.placed.len())
-    while k > 0 {
-        k -= 1
-        if r.placed[k].what is .File(f) { return .Some(f) }
-    }
-    .None
+/// The band that says where in the file one is: the selected line, or after scrolling the one in
+/// sight. That is the first at the start, the last at the end, and between them in between.
+pub fn Review.eye(r: Review, h: f32) -> u64 {
+    if !r.eyed || r.placed.is_empty() { return r.at }
+    let far = r.height() - h
+    let share = if far <= 0.0 { 0.0 } else if r.scroll > far { 1.0 } else { r.scroll / far }
+    r.band_at(r.scroll + (if r.height() < h { r.height() } else { h }) * share)
+}
+
+/// What its comments are kept under.
+pub fn Review.key(r: Review) -> str {
+    match r.source { .Working => "working", .Base(b) => "since $b", .Patch(_) => "patch ${std.hash.xxh64(std.bytes.of_str(r.raw), 0)}", .Pull(n) => "#$n" }
 }
 
 /// The row that is selected: its file, its index and whether it is on the old side.
@@ -517,7 +563,7 @@ pub fn Review.follow(mut r: Review) {
 /// The comments as Markdown, to paste into a pull request or hand to an LLM.
 pub fn Review.markdown(r: Review) -> str {
     let out = std.text.Builder.new()
-    let what = match r.source { .Working => "the working changes", .Base(b) => "the changes since $b", .Patch(p) => p.clone() }
+    let what = match r.source { .Working => "the working changes", .Base(b) => "the changes since $b", .Patch(p) => p.clone(), .Pull(n) => "#$n" }
     out.push_str("Review of $what\n")
     for f in r.files {
         for n in r.notes {

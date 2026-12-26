@@ -22,7 +22,7 @@ pub struct Embedded {
 @derive(Copy, Eq)
 pub enum Mouse { Move, Down { clicks: u32 }, Up }
 
-pub fn Embedded.open(o: Options) -> Embedded needs { ui.WindowHost, ts.Sys, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Unix, std.sys.Net } fails { NotReady } {
+pub fn Embedded.open(o: Options) -> Embedded needs { std.sys.Clock, ui.WindowHost, ts.Sys, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Unix, std.sys.Net } fails { NotReady } {
     let d = prepare(o)?
     d.store.state.frame = .Panel
     let (window, scene) = surface(mut d.store.state)
