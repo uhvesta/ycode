@@ -14,6 +14,9 @@ pub fn draw(s: State, mut v: ui.View<Action>) {
                 if s.reviewing && s.review is .Some(r) {
                     review_bar(s, c, r, mut v)
                     review(s, c, r, mut v)
+                } else if s.graph is .Some(g) {
+                    graph_bar(s, c, g, mut v)
+                    graph_view(s, c, g, mut v)
                 } else {
                     jump_bar(s, c, mut v)
                     if s.find is .Some(f) { find_bar(s, c, f, mut v) }
@@ -26,6 +29,7 @@ pub fn draw(s: State, mut v: ui.View<Action>) {
         }
         if s.completion is .Some(done) { completion_list(s, c, done, mut v) }
         if s.help is .Some(help) { quick_help(s, c, help, mut v) }
+        if s.peek is .Some(p) && !s.in_review() && s.graph is .None { peek_card(s, c, p, mut v) }
         if s.palette is .Some(p) { palette(s, c, p, mut v) }
     }
 }
@@ -218,6 +222,8 @@ priv fn jump_bar(s: State, c: Chrome, mut v: ui.View<Action>) {
         icon_button(mut v, "back", .Back, 12.0, 24.0, 20.0, if s.back.is_empty() { c.faint } else { c.dim }, c.hover, "Go Back", .Command(.Back))
         icon_button(mut v, "forward", .Forward, 12.0, 24.0, 20.0, if s.forward.is_empty() { c.faint } else { c.dim }, c.hover, "Go Forward", .Command(.Forward))
         v.space()
+        icon_button(mut v, "symbols", .List, 13.0, 26.0, 20.0, c.dim, c.hover, "Symbols in This File", .Command(.Symbols))
+        icon_button(mut v, "graph", .Branches, 13.0, 26.0, 20.0, c.dim, c.hover, "Call Graph of This File", .Command(.CallGraph))
         icon_button(mut v, "minimap", .Lines, 13.0, 26.0, 20.0, if s.show_minimap { c.accent } else { c.dim }, c.hover, "Show or Hide Minimap", .Command(.ToggleMinimap))
     }
 }

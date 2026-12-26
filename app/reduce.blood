@@ -20,6 +20,7 @@ pub fn reduce(mut s: State, move action: Action, mut fx: tca.Effect<Action, Requ
             scroll_by(mut s, dy)
             s.completion = .None
             s.help = .None
+            s.peek = .None
         }
         .ScrollAcross(dx) => if s.in_review() {
             let cell = s.cell()
@@ -149,7 +150,76 @@ pub fn reduce(mut s: State, move action: Action, mut fx: tca.Effect<Action, Requ
         }
         .Found(hits) => s.hits = move hits
         .Hovered { path, at, lines } => if s.active < s.docs.len() && s.docs[s.active].path == path && s.docs[s.active].buffer.cursor == at { s.help = .Some(Help { path, at, lines }) }
+        .Peeked { path, at, from, lines } => s.peek = .Some(Peek { path, at, from, lines, scroll: 0.0 })
+        .ScrollPeek(dy) => {
+            let lh = s.line_height()
+            change(mut s.peek) { mut p => p.scroll = clamp_scroll(p.scroll + dy, p.lines.len().to_f32() * lh, PEEK_ROWS.to_f32() * lh) }
+        }
+        .OpenPeek => if s.peek is .Some(p) {
+            let (path, at) = (p.path.clone(), p.at)
+            s.peek = .None
+            remember(mut s)
+            open(mut s, path, .Some(at), mut fx)
+        }
+        .ClosePeek => s.peek = .None
+        .CallRoot(node) => {
+            let way = match s.calls { .Some(k) => k.incoming, .None => return }
+            let item = node.item.clone()
+            let path = node.path.clone()
+            node.id = 0
+            node.open = true
+            s.calls = .Some(Calls { incoming: way, nodes: [move node] })
+            fx.run(.Calls { id: 0, path, item, incoming: way })
+        }
+        .Called { id, nodes } => change(mut s.calls) { mut k =>
+            let .Some(i) = k.nodes.find_index({ n => n.id == id }) else { return }
+            k.nodes[i].read = true
+            let depth = k.nodes[i].depth + 1
+            let rest: Vec<CallNode> = k.nodes.slice(i + 1, k.nodes.len())
+            k.nodes.truncate(i + 1)
+            for n in nodes {
+                let x = n.clone()
+                x.id = k.next_id
+                x.depth = depth
+                k.next_id += 1
+                k.nodes.push(move x)
+            }
+            for x in rest { k.nodes.push(x.clone()) }
+        }
+        .OpenCall(id) => {
+            let ask: Option<Request> = .None
+            change(mut s.calls) { mut k =>
+                let .Some(i) = k.nodes.find_index({ n => n.id == id }) else { return }
+                k.nodes[i].open = !k.nodes[i].open
+                if k.nodes[i].open && !k.nodes[i].read { ask = .Some(.Calls { id, path: k.nodes[i].path.clone(), item: k.nodes[i].item.clone(), incoming: k.incoming }) }
+            }
+            if ask is .Some(r) { fx.run(r.clone()) }
+        }
+        .PickCall(id) => {
+            let to: Option<(str, Pos)> = match s.calls { .Some(k) => match k.nodes.find_index({ n => n.id == id }) { .Some(i) => .Some((k.nodes[i].path.clone(), k.nodes[i].at)), .None => .None }, .None => .None }
+            if to is .Some((path, at)) { remember(mut s); open(mut s, path, .Some(at), mut fx) }
+        }
+        .CallsWay(incoming) => {
+            let root: Option<CallNode> = match s.calls { .Some(k) => if k.nodes.is_empty() { .None } else { .Some(k.nodes[0].clone()) }, .None => .None }
+            s.calls = .Some(Calls { incoming })
+            if root is .Some(n) { n.read = false; fx.send(.CallRoot(n)) }
+        }
+        .CloseCalls => s.calls = .None
+        .GraphPick { node, open: go } => {
+            change(mut s.graph) { mut g => g.selected = node }
+            if go { open_node(mut s, mut fx) }
+        }
+        .GraphScroll { dx, dy } => {
+            let w = s.editor_width()
+            let h = s.editor_height()
+            change(mut s.graph) { mut g =>
+                let (gw, gh) = g.size()
+                g.x = clamp_scroll(g.x + dx, gw, w)
+                g.y = clamp_scroll(g.y + dy, gh, h)
+            }
+        }
         .Referred { name, hits } => {
+            s.calls = .None
             s.search = move name
             s.hits = move hits
             s.show_navigator = true
@@ -314,7 +384,10 @@ pub fn toggled(marks: Vec<u64>, line: u64) -> Vec<u64> {
 /// Runs `change` on the active buffer, and follows it when the text moved on.
 priv fn edit(mut s: State, mut fx: tca.Effect<Action, Request>, change: (mut Buffer) -> ()) {
     if s.active >= s.docs.len() { return }
+    // The text behind the graph isn't in sight, so nothing edits it.
+    if s.graph is .Some(_) { return }
     s.help = .None
+    s.peek = .None
     let rev = s.docs[s.active].buffer.rev
     let lines = s.docs[s.active].buffer.lines.len()
     let start = s.docs[s.active].buffer.range().0
@@ -375,6 +448,8 @@ priv fn activate(mut s: State, i: u64) {
     if i >= s.docs.len() { return }
     s.active = i
     s.reviewing = false
+    s.graph = .None
+    s.peek = .None
     s.focus = .Editor
     s.help = .None
     s.completion = .None
@@ -441,6 +516,7 @@ priv fn typed(mut s: State, text: str, mut fx: tca.Effect<Action, Request>) {
         .Message => s.message = "${s.message}$text"
         .Editor => {
             if s.in_review() { review_typed(mut s, text, mut fx); return }
+            if s.graph is .Some(_) { return }
             edit(mut s, mut fx) { mut b => b.each { mut b => b.type_text(text) } }
             follow_completion(mut s, text, mut fx)
         }
@@ -497,7 +573,7 @@ priv fn pointer(mut s: State, press: Press, x: f32, y: f32, mut fx: tca.Effect<A
     if press is .Drag && !s.dragging { return }
     s.focus = .Editor
     s.completion = .None
-    if press is .Down { .. } { s.help = .None }
+    if press is .Down { .. } { s.help = .None; s.peek = .None }
     let i = s.active
     let row = (if y + s.docs[i].scroll < 0.0 { 0.0 } else { y + s.docs[i].scroll }) / s.line_height()
     let line = lesser(s.docs[i].line_at(row.to_u64()), s.docs[i].buffer.lines.len() - 1)
@@ -599,6 +675,44 @@ priv fn next_hit(mut s: State, step: i64) {
     show_caret(mut s)
 }
 
+// ---- The call graph
+
+/// Leaves the graph for the selected function.
+priv fn open_node(mut s: State, mut fx: tca.Effect<Action, Request>) {
+    let to: Option<(str, Pos)> = match s.graph { .Some(g) => if g.selected < g.nodes.len() { .Some((g.path.clone(), g.nodes[g.selected].at)) } else { .None }, .None => .None }
+    if to is .Some((path, at)) {
+        remember(mut s)
+        open(mut s, path, .Some(at), mut fx)
+    }
+}
+
+/// Selects the nearest function that way, and brings it into sight.
+priv fn walk_graph(mut s: State, how: Move) {
+    let w = s.editor_width()
+    let h = s.editor_height()
+    change(mut s.graph) { mut g =>
+        if g.selected >= g.nodes.len() { return }
+        let (x, y) = g.place(g.selected)
+        let best: Option<(f32, u64)> = .None
+        for i in 0..g.nodes.len() {
+            let (a, b) = g.place(i)
+            let ahead = match how { .Up => b < y && a == x, .Down => b > y && a == x, .Left => a < x, .Right => a > x, _ => false }
+            if !ahead { continue }
+            // A function that it calls, or is called by, comes before one that is only near.
+            let tied = g.calls.contains((g.selected, i)) || g.calls.contains((i, g.selected))
+            let far = (a - x).abs() * 3.0 + (b - y).abs() + (if tied || how is .Up | .Down { 0.0 } else { 5000.0 })
+            let nearer = match best { .Some(k) => far < k.0, .None => true }
+            if nearer { best = .Some((far, i)) }
+        }
+        if best is .Some(k) { g.selected = k.1 }
+        let (a, b) = g.place(g.selected)
+        if a < 20.0 { g.x += a - 28.0 } else if a + NODE_W > w { g.x += a + NODE_W + 28.0 - w }
+        if b < 20.0 { g.y += b - 28.0 } else if b + NODE_H > h { g.y += b + NODE_H + 28.0 - h }
+        if g.x < 0.0 { g.x = 0.0 }
+        if g.y < 0.0 { g.y = 0.0 }
+    }
+}
+
 // ---- Open Quickly and its relatives
 
 priv fn summon(mut s: State, mode: PaletteMode) {
@@ -640,6 +754,16 @@ priv fn refill(mut s: State) {
                 if picks.len() >= 40 && best_score(query, x.symbol.name) <= picks[picks.len() - 1].score { continue }
                 let place = "${s.relative(x.path)}:${x.symbol.at.line + 1}"
                 rank(mut picks, query, Pick { title: x.symbol.name.clone(), detail: place, kind: x.symbol.kind, matched: [], score: 0, does: .Open { path: x.path.clone(), at: .Some(x.symbol.at) } })
+            }
+        }
+        .Symbols => if s.active < s.docs.len() {
+            let d = s.docs[s.active].clone()
+            for x in d.symbols {
+                if x.at.line >= d.buffer.lines.len() { continue }
+                let line = d.buffer.lines[x.at.line].clone()
+                // Indented as in the file, so the list shows what holds what.
+                let depth = if query.is_empty() { display_col(line, line.skip_bytes(0, { b => b == ' ' || b == '\t' })) / 4 } else { 0 }
+                rank(mut picks, query, Pick { title: "${std.text.repeat("    ", depth)}${x.name}", detail: "Line ${x.at.line + 1}", kind: x.kind, matched: [], score: 0, does: .Open { path: d.path.clone(), at: .Some(x.at) } })
             }
         }
         .Actions => {
@@ -872,6 +996,8 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
     match cmd {
         .Go { how, extend } => {
             if how is .Up | .Down && !extend && list_step(mut s, how is .Down) { return }
+            if in_editor && s.graph is .Some(_) { walk_graph(mut s, how); return }
+            s.peek = .None
             s.completion = .None
             if in_editor && has_doc {
                 // Moving by lines steps over what is folded.
@@ -899,6 +1025,7 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
         }
         .Newline => {
             if s.palette is .Some(_) { pick(mut s, mut fx); return }
+            if in_editor && s.graph is .Some(_) { open_node(mut s, mut fx); return }
             if s.completion is .Some(_) { accept(mut s, mut fx); return }
             match s.focus {
                 .Editor => {
@@ -934,6 +1061,10 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
                 s.completion = .None
             } else if s.help is .Some(_) {
                 s.help = .None
+            } else if s.peek is .Some(_) {
+                s.peek = .None
+            } else if in_editor && s.graph is .Some(_) {
+                s.graph = .None
             } else if s.find is .Some(_) {
                 s.find = .None
             } else if s.focus is .Filter {
@@ -998,6 +1129,26 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
         .GoToLine => summon(mut s, .Line)
         .Definition => if has_doc {
             fx.run(.Define { path: s.docs[s.active].path.clone(), at: s.docs[s.active].buffer.cursor })
+        }
+        .PeekDefinition => if s.peek is .Some(_) { s.peek = .None } else if has_doc { fx.run(.Peek { path: s.docs[s.active].path.clone(), at: s.docs[s.active].buffer.cursor }) }
+        .Symbols => if has_doc {
+            summon(mut s, .Symbols)
+            // The one around the caret is picked first.
+            let at = s.docs[s.active].buffer.cursor.line
+            change(mut s.palette) { mut p => for i in 0..p.picks.len() { if p.picks[i].does is .Open { at: .Some(q), .. } && q.line <= at { p.selected = i } } }
+        }
+        .CallHierarchy => if has_doc {
+            s.show_navigator = true
+            s.navigator = 3
+            s.list_scroll = 0.0
+            s.calls = .Some(Calls { incoming: true })
+            fx.run(.CallRoot { path: s.docs[s.active].path.clone(), at: s.docs[s.active].buffer.cursor })
+        }
+        .CallGraph => if s.graph is .Some(_) { s.graph = .None } else if has_doc {
+            s.reviewing = false
+            s.peek = .None
+            s.focus = .Editor
+            s.graph = .Some(graph_of(s.docs[s.active]))
         }
         .QuickHelp => if has_doc { fx.run(.Hover { path: s.docs[s.active].path.clone(), at: s.docs[s.active].buffer.cursor }) }
         .Fold => if has_doc { fold(mut s) }
@@ -1066,6 +1217,7 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
             refresh_find(mut s)
         }
         .FindInProject => {
+            s.calls = .None
             s.show_navigator = true
             s.navigator = 3
             s.focus = .Search

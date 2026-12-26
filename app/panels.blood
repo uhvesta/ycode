@@ -26,7 +26,7 @@ pub fn navigator(s: State, c: Chrome, mut v: ui.View<Action>) {
             0 => project_tree(s, c, mut v)
             1 => change_list(s, c, mut v)
             2 => mark_list(s, c, true, mut v)
-            3 => search_results(s, c, mut v)
+            3 => if s.calls is .Some(k) { call_tree(s, c, k, mut v) } else { search_results(s, c, mut v) }
             4 => issue_list(s, c, mut v)
             5 => test_list(s, c, mut v)
             6 => process_list(s, c, mut v)
@@ -420,4 +420,44 @@ pub fn inspector(s: State, c: Chrome, mut v: ui.View<Action>) {
         }
         v.spacer("fill", .Fill, .Fill)
     }
+}
+
+/// The rows of a call tree that show: those with every one above them open.
+pub fn State.visible_calls(s: State, k: Calls) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let closed: Option<u64> = .None
+    for i in 0..k.nodes.len() {
+        if closed is .Some(at) { if k.nodes[i].depth > at { continue }; closed = .None }
+        out.push(i)
+        if !k.nodes[i].open { closed = .Some(k.nodes[i].depth) }
+    }
+    out
+}
+
+priv fn call_tree(s: State, c: Chrome, k: Calls, mut v: ui.View<Action>) {
+    v.row("way", ui.Box { w: .Fill, h: fixed(58.0), align: .End, pad: ui.Insets { left: 8.0, right: 8.0, bottom: 8.0 } }) { mut v =>
+        write(mut v, 10.0, 6.0, 200.0, 16.0, "Call Hierarchy", c.dim, ink(11.0, 1))
+        choice(mut v, c, "ways", ["Callers", "Callees"], if k.incoming { 0 } else { 1 }, { i => .CallsWay(i == 0) })
+        v.space()
+        push_button(mut v, c, "done", "Done", 54.0, false, .CloseCalls)
+    }
+    v.col("calls", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        let rows = s.visible_calls(k)
+        for r in 0..rows.len() {
+            if !s.lists(r.to_f32() * 36.0, 36.0) { continue }
+            let n = k.nodes[rows[r]].clone()
+            let x = 8.0 + lesser(n.depth, 9).to_f32() * 13.0
+            v.row_at("call", n.id, ui.Box { w: .Fill, h: fixed(36.0), align: .Center, pad: ui.Insets { left: x }, style: v.style(ui.Style { hover_bg: .Some(c.hover) }) }) { mut v =>
+                badge(mut v, x + 20.0, 5.0, 14.0, n.kind)
+                write(mut v, x + 40.0, 3.0, NAVIGATOR - x - 46.0, 17.0, fit(mut v, n.name, NAVIGATOR - x - 54.0, ink(12.5, 0)), c.text, ink(12.5, 0))
+                write(mut v, x + 40.0, 18.0, NAVIGATOR - x - 46.0, 14.0, fit(mut v, "${s.relative(n.path)}:${n.at.line + 1}", NAVIGATOR - x - 54.0, ink(10.5, 0)), c.dim, ink(10.5, 0))
+                let end = n.open && n.read && (rows[r] + 1 == k.nodes.len() || k.nodes[rows[r] + 1].depth <= n.depth)
+                if !end { icon_button(mut v, "open", if n.open { .ChevronDown } else { .ChevronRight }, 9.0, 16.0, 22.0, c.dim, c.hover, "Show or Hide Calls", .OpenCall(n.id)) }
+            }
+            v.on_click(.PickCall(n.id))
+            v.describe(0, n.name)
+        }
+        if k.nodes.is_empty() { v.row("none", ui.Box { w: .Fill, h: fixed(30.0) }) { mut v => write_center(mut v, 0.0, 8.0, NAVIGATOR, 20.0, "Asking the language server…", c.faint, 12.0, 0) } }
+    }
+    v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.ScrollList(dy)), _ => .Pass } }
 }

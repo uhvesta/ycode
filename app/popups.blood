@@ -26,9 +26,10 @@ pub fn palette(s: State, c: Chrome, p: Palette, mut v: ui.View<Action>) {
     let w: f32 = 640.0
     let row: f32 = 44.0
     let shown = lesser(p.picks.len(), 9)
-    let first = if p.selected >= shown { p.selected - shown + 1 } else { 0 }
+    // A file's symbols keep the selected one in the middle, among its neighbours.
+    let first = if p.mode is .Symbols { lesser(p.selected.saturating_sub(shown / 2), p.picks.len() - shown) } else if p.selected >= shown { p.selected - shown + 1 } else { 0 }
     let h = 56.0 + (if shown > 0 { shown.to_f32() * row + 10.0 } else { 0.0 })
-    let hint = match p.mode { .Files => "Open Quickly", .Actions => "Quick Actions", .Themes => "Change Theme", .Line => "Jump to Line", .Scheme => "Scheme", .Rename => "New name" }
+    let hint = match p.mode { .Files => "Open Quickly", .Symbols => "Jump to Symbol", .Actions => "Quick Actions", .Themes => "Change Theme", .Line => "Jump to Line", .Scheme => "Scheme", .Rename => "New name" }
     v.col("palette", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: (s.width - w) * 0.5, top: s.height * 0.17 } }) { mut v =>
         let style = v.style(popup_style(c, 14.0))
         v.col("card", ui.Box { w: fixed(w), h: fixed(h), style }) { mut v =>
@@ -56,7 +57,7 @@ pub fn palette(s: State, c: Chrome, p: Palette, mut v: ui.View<Action>) {
                         _ => badge(mut v, 18.0, 10.0, 24.0, p.picks[i].kind)
                     }
                     let plain = if on { WHITE } else { c.text }
-                    if p.mode is .Actions {
+                    if p.mode is .Actions | .Symbols {
                         write_matched(mut v, 54.0, 0.0, row, p.picks[i].title, p.picks[i].matched, plain, plain, 14.0)
                         write_right(mut v, w - 180.0, 0.0, 160.0, row, p.picks[i].detail, if on { WHITE } else { c.dim }, 13.0)
                     } else {
@@ -132,6 +133,63 @@ pub fn completion_list(s: State, c: Chrome, done: Completion, mut v: ui.View<Act
         }
     }
 }
+
+/// The definition of what is at the caret, in a card under its line.
+pub fn peek_card(s: State, c: Chrome, p: Peek, mut v: ui.View<Action>) {
+    let .Some(d) = s.doc() else { return }
+    let lh = s.line_height()
+    let t = s.colors()
+    let head: f32 = 28.0
+    let shown = lesser(p.lines.len(), PEEK_ROWS)
+    let h = head + shown.to_f32() * lh + 12.0
+    let left = (if s.show_navigator { NAVIGATOR } else { 0.0 }) + 14.0
+    let w = s.editor_width() - 28.0 - (if s.show_minimap { MINIMAP } else { 0.0 })
+    let top = s.toolbar() + TABS + JUMP + (if s.find is .Some(_) { FIND } else { 0.0 })
+    let y = top + (d.row_of(d.buffer.cursor.line).to_f32() + 1.0) * lh - d.scroll + 4.0
+    if y + h > top + s.editor_height() { y = y - h - lh - 8.0 }
+    if y < top { y = top + 4.0 }
+    v.col("peek", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top: y } }) { mut v =>
+        let look = popup_style(c, 9.0)
+        look.bg = .Some(tint(t.bg, c.accent, 0.05))
+        look.border = .Some(c.accent)
+        look.border_w = 1.0
+        v.col("card", ui.Box { w: fixed(w), h: fixed(h), style: v.style(look) }) { mut v =>
+            v.row("head", ui.Box { w: .Fill, h: fixed(head), align: .Center, gap: 6.0, style: v.style(ui.Style { bg: .Some(c.bar) }), pad: ui.Insets { right: 8.0 } }) { mut v =>
+                file_icon(mut v, 12.0, 7.5, 13.0, s.langs, lang_for(s.langs, p.path))
+                let font = ink(12.0, 2)
+                let name = base_name(p.path)
+                let nw = v.measure_text(name, font)
+                write(mut v, 32.0, 0.0, nw + 4.0, head, name, c.text, font)
+                write(mut v, 42.0 + nw, 0.0, w - nw - 170.0, head, "${s.relative(p.path)}:${p.at.line + 1}", c.dim, ink(11.5, 0))
+                v.space()
+                push_button(mut v, c, "open", "Open", 54.0, false, .OpenPeek)
+                icon_button(mut v, "x", .Close, 9.0, 20.0, 20.0, c.dim, c.hover, "Close", .ClosePeek)
+            }
+            v.stack("code", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                let cell = s.cell()
+                let see = Window { from: 0, to: ((w - 70.0) / cell).to_u64() }
+                let small = ui.Font { size_pt: s.font_size - 2.0, face: ui.FACE_MONO, explicit_face: true, align: .Right }
+                let first = (p.scroll / lh).to_u64()
+                for i in first..lesser(p.lines.len(), first + shown + 1) {
+                    let y = 6.0 + i.to_f32() * lh - p.scroll
+                    if p.from + i == p.at.line { fill(mut v, 0.0, y, w, lh, tint(t.bg, c.accent, 0.2), 0.0) }
+                    write(mut v, 0.0, y, 42.0, lh, "${p.from + i + 1}", t.colors[T_COMMENT], small)
+                    if p.lines[i].spans.is_empty() { run(mut v, 58.0, y, lh, cell, see, 0, p.lines[i].text, t.colors[T_PLAIN], ink(s.font_size, ui.FACE_MONO)) }
+                    for sp in p.lines[i].spans {
+                        let from = sp.start.to_u64()
+                        let tok = sp.tok.to_u64()
+                        run(mut v, 58.0, y, lh, cell, see, display_col(p.lines[i].text, from), p.lines[i].text[from..sp.end.to_u64()].clone(), t.colors[tok], ink(s.font_size, if t.bold[tok] { FACE_CODE_BOLD } else { ui.FACE_MONO }))
+                    }
+                }
+                v.spacer("fill", .Fill, .Fill)
+            }
+        }
+        v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.ScrollPeek(dy)), _ => .Pass } }
+    }
+}
+
+/// Lines of a definition that show at once.
+pub const PEEK_ROWS: u64 = 14
 
 /// Wraps `text` to `room` points, at spaces where it can.
 priv fn wrap(mut v: ui.View<Action>, text: str, room: f32, font: ui.Font, mut out: Vec<str>) {

@@ -1,0 +1,222 @@
+/// The functions of a file and who calls whom, worked out from its text. It needs no language
+/// server, so it works in every language with a grammar.
+namespace ycode
+
+/// A function in the graph. `column` counts from its outermost caller.
+@derive(Eq, Show)
+pub struct GraphNode { pub name: str, pub kind: Kind, pub at: Pos, pub column: u64 = 0, pub row: u64 = 0 }
+
+/// The calls of one file, at one version of its text.
+pub struct Graph {
+    pub path: str
+    pub rev: u64
+    pub nodes: Vec<GraphNode> = []
+    /// Caller and callee, as indexes into `nodes`.
+    pub calls: Vec<(u64, u64)> = []
+    pub selected: u64 = 0
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+}
+
+/// `Queue.Push` and `queue::push` are called as `Push` and `push`.
+pub fn last_part(name: str) -> str {
+    let from: u64 = 0
+    for i in 0..name.len() { if name.byte(i) == '.' || name.byte(i) == ':' { from = i + 1 } }
+    name[from..].clone()
+}
+
+pub fn word_byte(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b > 127 }
+
+/// The names that `line` calls: words with a parenthesis after them, outside comments and strings.
+priv fn called_in(line: str, spans: Vec<Span>) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < line.len() {
+        if !word_byte(line.byte(i)) { i += 1; continue }
+        let from = i
+        while i < line.len() && word_byte(line.byte(i)) { i += 1 }
+        if i >= line.len() || line.byte(i) != '(' { continue }
+        let quiet = false
+        for sp in spans { if sp.start.to_u64() <= from && from < sp.end.to_u64() { quiet = sp.tok == T_COMMENT || sp.tok == T_DOC || sp.tok == T_STRING || sp.tok == T_CHARACTER } }
+        if !quiet { out.push(line[from..i].clone()) }
+    }
+    out
+}
+
+/// Reads a file's graph from its symbols and text.
+pub fn graph_of(d: Doc) -> Graph {
+    let g = Graph { path: d.path.clone(), rev: d.buffer.rev }
+    let ends: Vec<u64> = []
+    let names: Vec<str> = []
+    for s in d.symbols {
+        if !(s.kind is .Function | .Method) || s.at.line >= d.buffer.lines.len() { continue }
+        // The body, or the line alone when nothing is indented under it.
+        ends.push(match block_of(d.buffer.lines, s.at.line) { .Some(b) => b.1, .None => s.at.line })
+        names.push(last_part(s.name))
+        g.nodes.push(GraphNode { name: s.name.clone(), kind: s.kind, at: s.at })
+    }
+    for i in 0..g.nodes.len() {
+        for line in g.nodes[i].at.line..ends[i] + 1 {
+            // A function inside this one has its own calls.
+            let inner = false
+            for k in i + 1..g.nodes.len() { if g.nodes[k].at.line > ends[i] { break }; if g.nodes[k].at.line <= line && line <= ends[k] { inner = true; break } }
+            if inner { continue }
+            let text = d.buffer.lines[line].clone()
+            // Its own name isn't a call on the line that declares it.
+            let own = line == g.nodes[i].at.line
+            for name in called_in(text, if line < d.spans.len() { d.spans[line] } else { [] }) {
+                if own && name == names[i] { own = false; continue }
+                let to = names.find_index({ n => n == name })
+                if to is .Some(k) && !g.calls.contains((i, k)) { g.calls.push((i, k)) }
+            }
+        }
+    }
+    g.arrange()
+    g.selected = 0
+    for i in 0..g.nodes.len() { if g.nodes[i].at.line <= d.buffer.cursor.line { g.selected = i } }
+    g
+}
+
+/// Gives every function a column to the right of its callers', and an order in it that keeps
+/// callees near them.
+priv fn Graph.arrange(mut g: Graph) {
+    let n = g.nodes.len()
+    // As many rounds as there are functions settle any graph without a loop; the calls that close
+    // one are found by a walk and left out of the count.
+    let back: Vec<(u64, u64)> = []
+    let state: Vec<u8> = Vec.filled(n, 0)
+    for root in 0..n {
+        if state[root] != 0 { continue }
+        let stack: Vec<(u64, u64)> = [(root, 0)]
+        state[root] = 1
+        while !stack.is_empty() {
+            let top = stack.len() - 1
+            let (at, next) = stack[top]
+            if next >= g.calls.len() { state[at] = 2; stack.truncate(top); continue }
+            stack[top] = (at, next + 1)
+            let (a, b) = g.calls[next]
+            if a != at { continue }
+            if state[b] == 1 { back.push((a, b)) } else if state[b] == 0 { state[b] = 1; stack.push((b, 0)) }
+        }
+    }
+    for _ in 0..n {
+        let moved = false
+        for (a, b) in g.calls {
+            if back.contains((a, b)) || g.nodes[b].column > g.nodes[a].column { continue }
+            g.nodes[b].column = g.nodes[a].column + 1
+            moved = true
+        }
+        if !moved { break }
+    }
+    let widest: u64 = 0
+    for x in g.nodes { widest = greater(widest, x.column) }
+    for column in 0..widest + 1 {
+        // Each goes by the mean row of its callers; those without any keep the file's order.
+        let order: Vec<(f32, u64)> = []
+        for i in 0..n {
+            if g.nodes[i].column != column { continue }
+            let sum: f32 = 0.0
+            let count: f32 = 0.0
+            for (a, b) in g.calls { if b == i && g.nodes[a].column < column { sum += g.nodes[a].row.to_f32(); count += 1.0 } }
+            // Functions that neither call nor are called go last.
+            let alone = g.calls.find_index({ c => c.0 == i || c.1 == i }) is .None
+            order.push((if count > 0.0 { sum / count } else if alone { 1.0e6 + i.to_f32() } else { i.to_f32() * 0.01 }, i))
+        }
+        order.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { a.1.cmp(b.1) } }
+        for k in 0..order.len() { g.nodes[order[k].1].row = k }
+    }
+}
+
+pub const NODE_W: f32 = 190.0
+pub const NODE_H: f32 = 30.0
+priv const COLUMN: f32 = 280.0
+priv const NODE_ROW: f32 = 44.0
+
+pub fn Graph.place(g: Graph, i: u64) -> (f32, f32) { (28.0 + g.nodes[i].column.to_f32() * COLUMN - g.x, 28.0 + g.nodes[i].row.to_f32() * NODE_ROW - g.y) }
+
+pub fn Graph.size(g: Graph) -> (f32, f32) {
+    let w: f32 = 0.0
+    let h: f32 = 0.0
+    for x in g.nodes {
+        let right = 56.0 + x.column.to_f32() * COLUMN + NODE_W
+        let low = 56.0 + x.row.to_f32() * NODE_ROW + NODE_H
+        if right > w { w = right }
+        if low > h { h = low }
+    }
+    (w, h)
+}
+
+pub fn graph_view(s: State, c: Chrome, g: Graph, mut v: ui.View<Action>) {
+    let t = s.colors()
+    let w = s.editor_width()
+    let h = s.editor_height()
+    v.stack("editor", ui.Box { w: .Fill, h: fixed(h), style: v.style(ui.Style { bg: .Some(t.bg), clip_children: true }) }) { mut v =>
+        if g.nodes.is_empty() { write_center(mut v, 0.0, h * 0.5 - 14.0, w, 24.0, "No Functions", c.faint, 20.0, 0) }
+        v.canvas_static("calls", ui.Size { w, h }) { mut x =>
+            // The selected function's calls lie over the others.
+            for lit in [false, true] {
+                for (a, b) in g.calls {
+                    let out = a == g.selected
+                    let into = b == g.selected
+                    if (out || into) != lit { continue }
+                    let color = if out { c.accent } else if into { c.ok } else { c.faint.with_alpha(0.45) }
+                    let st = ui.canvas.StrokeStyle { width: if lit { 1.75 } else { 1.0 }, ink: color, caps: ui.CAP_ROUND }
+                    let (ax, ay) = g.place(a)
+                    let (bx, by) = g.place(b)
+                    let from = ui.canvas.Pt.new(ax + NODE_W, ay + NODE_H * 0.5)
+                    if g.nodes[b].column > g.nodes[a].column {
+                        let to = ui.canvas.Pt.new(bx - 2.0, by + NODE_H * 0.5)
+                        let reach = lesser_f((to.x - from.x) * 0.5, 90.0)
+                        x.cubic_bezier(from, ui.canvas.Pt.new(from.x + reach, from.y), ui.canvas.Pt.new(to.x - reach, to.y), to, st)
+                        x.line(ui.canvas.Pt.new(to.x - 6.0, to.y - 3.5), to, st)
+                        x.line(ui.canvas.Pt.new(to.x - 6.0, to.y + 3.5), to, st)
+                    } else {
+                        // A call back to an earlier column, or to itself, comes in from below.
+                        let to = ui.canvas.Pt.new(bx + NODE_W * 0.5 + 14.0, by + NODE_H + 2.0)
+                        x.cubic_bezier(from, ui.canvas.Pt.new(from.x + 34.0, from.y + 34.0), ui.canvas.Pt.new(to.x, to.y + 26.0), to, st)
+                        x.line(ui.canvas.Pt.new(to.x - 3.5, to.y + 6.0), to, st)
+                        x.line(ui.canvas.Pt.new(to.x + 3.5, to.y + 6.0), to, st)
+                    }
+                }
+            }
+        }
+        for i in 0..g.nodes.len() {
+            let (x, y) = g.place(i)
+            if x > w || y > h || x + NODE_W < 0.0 || y + NODE_H < 0.0 { continue }
+            let on = i == g.selected
+            let near = g.calls.find_index({ e => (e.0 == g.selected && e.1 == i) || (e.1 == g.selected && e.0 == i) }) is .Some(_)
+            v.col("at$i", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: if x > 0.0 { x } else { 0.0 }, top: if y > 0.0 { y } else { 0.0 } } }) { mut v =>
+                let style = v.style(ui.Style { bg: .Some(if on { c.accent } else { c.popup }), radius: 7.0, border_w: 1.0, border: .Some(if near { c.accent } else { c.popup_line }) })
+                v.row("node", ui.Box { w: fixed(NODE_W), h: fixed(NODE_H), style }) { mut v =>
+                    badge(mut v, 9.0, 8.0, 14.0, g.nodes[i].kind)
+                    let font = ink(12.5, if on { 2 } else { 0 })
+                    write(mut v, 30.0, 0.0, NODE_W - 34.0, NODE_H, fit(mut v, g.nodes[i].name, NODE_W - 72.0, font), if on { WHITE } else { c.text }, font)
+                    write_right(mut v, NODE_W - 46.0, 0.0, 38.0, NODE_H, "${g.nodes[i].at.line + 1}", if on { WHITE.with_alpha(0.75) } else { c.faint }, 10.5)
+                    v.spacer("pad", fixed(1.0), .Fill)
+                }
+                v.on_input { move e => match e.kind { .Down { clicks, .. } => .Send(.GraphPick { node: i, open: clicks >= 2 }), _ => .Pass } }
+                v.describe(0, g.nodes[i].name)
+            }
+        }
+        v.spacer("fill", .Fill, .Fill)
+    }
+    v.on_input { move e => match e.kind { .Wheel { dx, dy, .. } => .Send(.GraphScroll { dx, dy }), _ => .Pass } }
+}
+
+pub fn graph_bar(s: State, c: Chrome, g: Graph, mut v: ui.View<Action>) {
+    let w = s.editor_width()
+    v.row("jump", ui.Box { w: .Fill, h: fixed(JUMP), align: .Center, style: v.style(ui.Style { bg: .Some(s.colors().bg) }), pad: ui.Insets { right: 8.0 } }) { mut v =>
+        rule(mut v, s, 0.0, JUMP - 0.5, w, 0.5, c.line)
+        let font = ink(12.0, 1)
+        let title = "Calls in ${base_name(g.path)}"
+        let tw = v.measure_text(title, font)
+        write(mut v, 12.0, 0.0, tw + 4.0, JUMP, title, c.text, font)
+        let out: u64 = 0
+        let into: u64 = 0
+        for e in g.calls { if e.0 == g.selected { out += 1 }; if e.1 == g.selected { into += 1 } }
+        let about = if g.nodes.is_empty() { "" } else { "${g.nodes.len()} functions, ${g.calls.len()} calls.  ${g.nodes[g.selected].name}: called by $into, calls $out" }
+        write(mut v, 26.0 + tw, 0.0, w - tw - 130.0, JUMP, about, c.dim, ink(11.5, 0))
+        v.space()
+        push_button(mut v, c, "done", "Done", 54.0, false, .Command(.CallGraph))
+    }
+}

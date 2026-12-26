@@ -417,3 +417,38 @@ test "one file shows whole, and the changes lead on to the next file" {
     st.send(.Text("f"))
     assert only_of(st.state) == .None
 }
+
+test "a file's calls make a graph that a loop doesn't upset" {
+    let st = opened("fn main() {\n    helper()\n    // unused()\n}\nfn helper() {\n    deep()\n}\nfn deep() {\n    helper()\n    deep()\n}\nfn unused() {\n}")
+    let found: Vec<(str, u64)> = [("main", 0), ("helper", 4), ("deep", 7), ("unused", 11)]
+    for (name, line) in found { st.state.docs[0].symbols.push(Symbol { name: name.clone(), kind: .Function, at: Pos { line, col: 3 } }) }
+    // The comment is known by its colour.
+    st.state.docs[0].spans = Vec.filled(13, [])
+    st.state.docs[0].spans[2] = [Span { start: 4, end: 15, tok: T_COMMENT }]
+    let g = graph_of(st.state.docs[0])
+    assert g.calls == [(0, 1), (1, 2), (2, 1), (2, 2)]
+    assert g.nodes[0].column == 0 && g.nodes[1].column == 1 && g.nodes[2].column == 2
+    assert g.nodes[3].column == 0 && g.nodes[3].row == 1
+    st.send(.Command(.CallGraph))
+    st.send(.Text("x"))
+    assert !st.state.docs[0].buffer.is_dirty()
+    st.send(.Command(.Go { how: .Right, extend: false }))
+    st.send(.Command(.Newline))
+    assert st.state.graph is .None && st.state.docs[0].buffer.cursor.line == 4
+}
+
+test "a call tree opens one level at a time" {
+    let answer = (try std.json.Value.parse("{\"id\":3,\"result\":[{\"from\":{\"name\":\"work\",\"kind\":12,\"uri\":\"file:///demo/a.go\",\"selectionRange\":{\"start\":{\"line\":76,\"character\":16}}},\"fromRanges\":[{\"start\":{\"line\":82,\"character\":3}}]}]}")).ok() ?? .Null
+    let .Some(.Called { id, items }) = understand(answer, .Some(.Calls { id: 0, incoming: true })) else { assert false; return }
+    assert id == 0 && items[0].name == "work" && items[0].at == (82, 3)
+    let st = opened("one")
+    st.state.calls = .Some(Calls { incoming: true })
+    let root = CallNode { id: 0, name: "retry", detail: "", kind: .Function, path: "/demo/a.txt", at: Pos {}, item: "{}" }
+    st.send(.CallRoot(root.clone()))
+    st.send(.Called { id: 0, nodes: [CallNode { name: "work", ..root.clone() }, CallNode { name: "other", ..root.clone() }] })
+    st.send(.OpenCall(1))
+    st.send(.Called { id: 1, nodes: [CallNode { name: "New", ..root.clone() }] })
+    let .Some(k) = st.state.calls else { assert false; return }
+    assert k.nodes.len() == 4 && k.nodes[2].name == "New" && k.nodes[2].depth == 2 && k.nodes[3].name == "other"
+    assert st.state.visible_calls(k).len() == 4
+}

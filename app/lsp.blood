@@ -4,7 +4,7 @@ namespace ycode
 
 /// What a request asked, kept until its answer comes.
 @derive(Eq, Show)
-pub enum Asked { Initialize, Complete { path: str, at: Pos }, Define, Hover { path: str, at: Pos }, Refer(str), Rename }
+pub enum Asked { Initialize, Complete { path: str, at: Pos }, Define, Peek, CallRoot { path: str, at: Pos }, Calls { id: u64, incoming: bool }, Hover { path: str, at: Pos }, Refer(str), Rename }
 
 pub struct Server {
     pub lang: str
@@ -30,7 +30,11 @@ priv struct Sent { version: u64, end: (u64, u64) }
 
 /// What a message from a server means to the editor.
 @derive(Eq, Show)
-pub enum Heard { Ready { by_range: bool }, Diagnosed { path: str, list: Vec<Raw> }, Completed { path: str, at: Pos, items: Vec<Item> }, Defined { path: str, line: u64, unit: u64 }, Hovered { path: str, at: Pos, text: str }, Listed { name: str, places: Vec<Place> }, Edits(Vec<FileEdit>), Refused(str), Reply(str) }
+pub enum Heard { Ready { by_range: bool }, Diagnosed { path: str, list: Vec<Raw> }, Completed { path: str, at: Pos, items: Vec<Item> }, Defined { path: str, line: u64, unit: u64 }, Peeked { path: str, line: u64, unit: u64 }, CallRoot(CallItem), NoCalls, Called { id: u64, items: Vec<CallItem> }, Hovered { path: str, at: Pos, text: str }, Listed { name: str, places: Vec<Place> }, Edits(Vec<FileEdit>), Refused(str), Reply(str) }
+
+/// A function as the server sees it, with where to go for it, and the server's own words.
+@derive(Eq, Show)
+pub struct CallItem { pub name: str, pub kind: Kind, pub path: str, pub at: (u64, u64), pub raw: str }
 
 /// A range in a file, in UTF-16 columns.
 @derive(Eq, Show)
@@ -149,7 +153,7 @@ pub fn Server.start(lang: Lang, root: str) -> Server needs { std.sys.Process } f
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true })?
     let s = Server { lang: lang.id.clone(), name: lang.lsp[0].clone(), child, inbox: std.bytes.Bytes.new(), sent: Map.new() }
     let uri = quote(uri_of(root))
-    let caps = r#"{"textDocument":{"synchronization":{"didSave":true},"publishDiagnostics":{},"completion":{"completionItem":{"snippetSupport":false}},"definition":{},"references":{},"hover":{"contentFormat":["markdown","plaintext"]},"rename":{}},"workspace":{"workspaceEdit":{"documentChanges":true},"configuration":true,"workspaceFolders":true}}"#
+    let caps = r#"{"textDocument":{"synchronization":{"didSave":true},"publishDiagnostics":{},"completion":{"completionItem":{"snippetSupport":false}},"definition":{},"references":{},"hover":{"contentFormat":["markdown","plaintext"]},"callHierarchy":{},"rename":{}},"workspace":{"workspaceEdit":{"documentChanges":true},"configuration":true,"workspaceFolders":true}}"#
     let params = "{\"processId\":null,\"rootUri\":$uri,\"workspaceFolders\":[{\"uri\":$uri,\"name\":\"project\"}],\"capabilities\":$caps}"
     let id = s.ask(.Initialize)
     s.write("{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"initialize\",\"params\":$params}")
@@ -224,6 +228,17 @@ priv fn Server.about(mut s: Server, move what: Asked, method: str, path: str, li
 }
 
 pub fn Server.define(mut s: Server, path: str, line: u64, unit: u64) { s.about(.Define, "definition", path, line, unit, "") }
+
+pub fn Server.peek(mut s: Server, path: str, line: u64, unit: u64) { s.about(.Peek, "definition", path, line, unit, "") }
+
+pub fn Server.call_root(mut s: Server, path: str, at: Pos, unit: u64) { s.about(.CallRoot { path: path.clone(), at }, "prepareCallHierarchy", path, at.line, unit, "") }
+
+/// Asks who calls `item`, or whom it calls. `item` is as the server gave it.
+pub fn Server.calls(mut s: Server, id: u64, item: str, incoming: bool) {
+    let ask = s.ask(.Calls { id, incoming })
+    let way = if incoming { "incomingCalls" } else { "outgoingCalls" }
+    s.post("{\"jsonrpc\":\"2.0\",\"id\":$ask,\"method\":\"callHierarchy/$way\",\"params\":{\"item\":$item}}")
+}
 
 pub fn Server.hover(mut s: Server, path: str, at: Pos, unit: u64) { s.about(.Hover { path: path.clone(), at }, "hover", path, at.line, unit, "") }
 
@@ -337,7 +352,7 @@ pub fn understand(v: std.json.Value, asked: Option<Asked>) -> Option<Heard> {
         return .Some(.Ready { by_range: kind == 2 })
     }
     if v.get_view("error") is .Some(e) && what is .Rename { return .Some(.Refused(field_str(e, "message"))) }
-    let .Some(result) = v.get_view("result") else { return .None }
+    let .Some(result) = v.get_view("result") else { return if what is .CallRoot { .. } { .Some(.NoCalls) } else { .None } }
     match what {
         .Complete { path, at } => {
             let items: Vec<Item> = []
@@ -345,13 +360,28 @@ pub fn understand(v: std.json.Value, asked: Option<Asked>) -> Option<Heard> {
             for i in 0..lesser(list.len(), 2000) { if list.at_view(i) is .Some(it) { items.push(read_item(it)) } }
             .Some(.Completed { path: path.clone(), at, items })
         }
-        .Define => {
+        .Define | .Peek => {
             let first = if result.is_array() { match result.at_view(0) { .Some(x) => x.to_owned(), .None => return .None } } else { result.to_owned() }
             let linked = first.get_view("targetUri") is .Some(_)
             let .Some(path) = path_of(field_str(first, if linked { "targetUri" } else { "uri" })) else { return .None }
             let .Some(r) = first.get_view(if linked { "targetSelectionRange" } else { "range" }) else { return .None }
             let at = position(r, "start")
-            .Some(.Defined { path, line: at.0, unit: at.1 })
+            if what is .Peek { .Some(.Peeked { path, line: at.0, unit: at.1 }) } else { .Some(.Defined { path, line: at.0, unit: at.1 }) }
+        }
+        .CallRoot { .. } => {
+            if result.at_view(0) is .Some(x) && call_item(x) is .Some(item) { .Some(.CallRoot(item)) } else { .Some(.NoCalls) }
+        }
+        .Calls { id, incoming } => {
+            let items: Vec<CallItem> = []
+            for i in 0..result.len() {
+                let .Some(call) = result.at_view(i) else { continue }
+                let .Some(who) = call.get_view(if incoming { "from" } else { "to" }) else { continue }
+                let .Some(item) = call_item(who) else { continue }
+                // A caller is shown at the call itself, which is in its own file.
+                if incoming && call.get_view("fromRanges") is .Some(all) && all.at_view(0) is .Some(r) { item.at = position(r, "start") }
+                items.push(item)
+            }
+            .Some(.Called { id, items })
         }
         .Hover { path, at } => {
             let text = match result.get_view("contents") { .Some(c) => hover_text(c), .None => "" }
@@ -365,6 +395,13 @@ pub fn understand(v: std.json.Value, asked: Option<Asked>) -> Option<Heard> {
         .Rename => .Some(.Edits(edits_of(result)))
         .Initialize => .None
     }
+}
+
+priv fn call_item(v: std.json.Value) -> Option<CallItem> {
+    let .Some(path) = path_of(field_str(v, "uri")) else { return .None }
+    let .Some(r) = v.get_view("selectionRange") else { return .None }
+    let kind: Kind = match field_u64(v, "kind") { 5 => .Class, 6 | 9 => .Method, 2 => .Module, 23 => .Struct, _ => .Function }
+    .Some(CallItem { name: field_str(v, "name"), kind, path, at: position(r, "start"), raw: v.encode() })
 }
 
 priv fn place_of(uri: str, v: std.json.Value) -> Option<Place> {

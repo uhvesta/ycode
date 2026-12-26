@@ -253,7 +253,7 @@ pub fn push_button(mut v: ui.View<Action>, c: Chrome, key: str, text: str, w: f3
 }
 
 /// A pair of words, one of them chosen.
-priv fn choice(mut v: ui.View<Action>, c: Chrome, key: str, names: [str; 2], on: u64, does: fn(u64) -> Action) {
+pub fn choice(mut v: ui.View<Action>, c: Chrome, key: str, names: [str; 2], on: u64, does: fn(u64) -> Action) {
     v.row(key, ui.Box { w: fixed(136.0), h: fixed(20.0), style: v.style(ui.Style { bg: .Some(c.pill), radius: 5.0 }) }) { mut v =>
         for i in 0..2 {
             v.row_ix(i, ui.Box { w: fixed(68.0), h: .Fill, style: v.style(ui.Style { bg: if i == on { .Some(c.accent) } else { .None }, radius: 5.0 }) }) { mut v => write_center(mut v, 0.0, 0.0, 68.0, 20.0, names[i], if i == on { WHITE } else { c.text }, 11.5, 1); v.spacer("pad", fixed(1.0), .Fill) }

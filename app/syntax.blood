@@ -54,7 +54,7 @@ pub fn Syntax.learn(mut x: Syntax, symbols: Vec<Symbol>) {
     for s in symbols {
         match s.kind {
             .Struct | .Class | .Enum | .Protocol | .Type => x.known.insert(s.name.clone(), 1)
-            .Function | .Method => x.known.insert(s.name.clone(), 2)
+            .Function | .Method => x.known.insert(last_part(s.name), 2)
             _ => ()
         }
     }
@@ -177,6 +177,13 @@ priv fn Syntax.paint(mut x: Syntax, lang: Lang, t: ts.Held, lines: Vec<str>, had
             if known != m.lookup { tok = if m.lookup == 1 { T_TYPE_SYSTEM } else { T_FUNC_SYSTEM } }
         }
         // A long comment can start above these rows and end below them.
+        // `fn Queue.push` declares all of `Queue.push`; its first word alone is captured.
+        if m.symbol is .Some(.Function) {
+            while b + 1 < bytes.len() && bytes[b] == '.' && word_byte(bytes[b + 1]) {
+                b += 1
+                while b < bytes.len() && word_byte(bytes[b]) { b += 1 }
+            }
+        }
         for i in greater(a, base)..lesser(b, end) { toks[i - base] = tok }
         if m.symbol is .Some(kind) && a >= base {
             let line = line_of(starts, a)

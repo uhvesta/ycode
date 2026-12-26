@@ -468,11 +468,18 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
             d.servers[i].complete(path, at, to_utf16(d.store.state.docs[k].buffer.lines[at.line], at.col))
         }
         .Hover { path, at } => if d.server_at(path, at) is .Some(p) { d.servers[p.0].hover(path, at, p.1) }
+        .Peek { path, at } => if d.server_at(path, at) is .Some(p) { d.servers[p.0].peek(path, at.line, p.1) } else if d.by_name(path, at) is .Some(to) { d.show_peek(to.0, to.1) }
+        .CallRoot { path, at } => if d.server_at(path, at) is .Some(p) { d.servers[p.0].call_root(path, at, p.1) } else { d.no_calls("no language server is running for this file") }
+        .Calls { id, path, item, incoming } => if d.server_of(path) is .Some(i) { d.servers[i].calls(id, item, incoming) }
         .Refer { path, at, name } => if d.server_at(path, at) is .Some(p) { d.servers[p.0].refer(name, path, at.line, p.1) }
         .Rename { path, at, to } => if d.server_at(path, at) is .Some(p) { d.servers[p.0].rename(path, at.line, p.1, to) }
         .Compare(path) => d.compare(path)
         .Define { path, at } => {
-            let .Some(i) = d.server_of(path) else { return }
+            let .Some(i) = d.server_of(path) else {
+                // Without a server, a name that the project declares is still found.
+                if d.by_name(path, at) is .Some(to) { d.store.send(.Defined { path: to.0, at: to.1 }) }
+                return
+            }
             let .Some(k) = d.store.state.find_doc(path) else { return }
             d.servers[i].define(path, at.line, to_utf16(d.store.state.docs[k].buffer.lines[at.line], at.col))
         }
@@ -650,6 +657,13 @@ pub fn Driver.listen(mut d: Driver) -> bool needs { ts.Sys, std.sys.Fs, std.sys.
                 }
                 .Completed { path, at, items } => d.store.send(.Completed { path: path.clone(), at, items: items.clone() })
                 .Defined { path, line, unit } => d.store.send(.Defined { path: path.clone(), at: place(d.lines_of(path), (line, unit)) })
+                .Peeked { path, line, unit } => d.show_peek(path, place(d.lines_of(path), (line, unit)))
+                .NoCalls => d.no_calls("the language server knows of no function here, or can't list calls")
+                .CallRoot(item) => {
+                    let nodes = d.call_nodes([item.clone()])
+                    d.store.send(.CallRoot(nodes[0].clone()))
+                }
+                .Called { id, items } => d.store.send(.Called { id, nodes: d.call_nodes(items) })
                 .Hovered { path, at, text } => d.store.send(.Hovered { path: path.clone(), at, lines: d.help_lines(path, text) })
                 .Listed { name, places } => {
                     let hits: Vec<Hit> = []
@@ -701,6 +715,43 @@ pub fn Driver.listen(mut d: Driver) -> bool needs { ts.Sys, std.sys.Fs, std.sys.
         }
     }
     any
+}
+
+/// Where the project declares the word at `at`: in the same file if it can be, else anywhere.
+priv fn Driver.by_name(d: Driver, path: str, at: Pos) -> Option<(str, Pos)> {
+    let .Some(i) = d.store.state.find_doc(path) else { return .None }
+    let (from, to) = d.store.state.docs[i].buffer.word_at(at)
+    let word = d.store.state.docs[i].buffer.lines[at.line][from.col..to.col].clone()
+    if word.is_empty() { return .None }
+    let dotted = ".$word"
+    for s in d.store.state.docs[i].symbols { if s.name == word || s.name.ends_with(dotted) { return .Some((path.clone(), s.at)) } }
+    for x in d.store.state.index { if x.symbol.name == word || x.symbol.name.ends_with(dotted) { return .Some((x.path.clone(), x.symbol.at)) } }
+    .None
+}
+
+/// Sends the lines around a definition, coloured.
+priv fn Driver.show_peek(mut d: Driver, path: str, at: Pos) needs { ts.Sys, std.sys.Fs } {
+    let lines = d.lines_of(path)
+    if at.line >= lines.len() { return }
+    // What stands right above belongs to it: its comment.
+    let from = at.line
+    while from > 0 && at.line - from < 6 && !lines[from - 1].trim().is_empty() { from -= 1 }
+    let spans: Vec<Vec<Span>> = match lang_for(d.store.state.langs, path) { .Some(l) => d.syntax.read(d.store.state.langs[l], lines).0, .None => [] }
+    let out: Vec<HelpLine> = []
+    for i in from..lesser(lines.len(), at.line + 200) { out.push(HelpLine { text: lines[i].clone(), code: true, spans: if i < spans.len() { spans[i].clone() } else { [] } }) }
+    d.store.send(.Peeked { path: path.clone(), at, from, lines: out })
+}
+
+priv fn Driver.no_calls(mut d: Driver, why: str) {
+    d.store.send(.CloseCalls)
+    d.store.state.show_debug = true
+    d.store.send(.Printed("no call hierarchy: $why"))
+}
+
+priv fn Driver.call_nodes(d: Driver, items: Vec<CallItem>) -> Vec<CallNode> needs { std.sys.Fs } {
+    let out: Vec<CallNode> = []
+    for x in items { out.push(CallNode { id: 0, name: x.name.clone(), detail: "", kind: x.kind, path: x.path.clone(), at: place(d.lines_of(x.path), x.at), item: x.raw.clone() }) }
+    out
 }
 
 /// Splits hover text into prose and code, and colours the code as the file's language.
@@ -878,7 +929,7 @@ priv fn Driver.wait_for(mut d: Driver, what: str) needs { ts.Sys, std.sys.Fs, st
         let (errors, warnings) = d.store.state.issue_counts()
         let done = if what == "wait-issues" { errors + warnings > 0 } else if what == "wait-items" { d.store.state.completion is .Some(_) } else if what == "wait-help" { d.store.state.help is .Some(_) } else if what == "wait-hits" { !d.store.state.hits.is_empty() } else if what == "wait-edit" {
             d.store.state.active < d.store.state.docs.len() && d.store.state.docs[d.store.state.active].buffer.is_dirty()
-        } else if what == "wait-server" {
+        } else if what == "wait-peek" { d.store.state.peek is .Some(_) } else if what == "wait-calls" { match d.store.state.calls { .Some(k) => k.nodes.len() > 1, .None => false } } else if what == "wait-server" {
             !d.store.state.servers.is_empty()
         } else { d.running.is_empty_linear() }
         if done { return }

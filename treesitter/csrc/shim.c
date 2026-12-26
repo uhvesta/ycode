@@ -354,6 +354,8 @@ static uint8_t *read_file(const char *path, size_t *len) {
     return b;
 }
 
+static int word_byte(uint8_t c) { return c == '_' || c > 127 || (c >= '0' && c <= '9') || ((c | 32) >= 'a' && (c | 32) <= 'z'); }
+
 static void run_job(Job *j, Grammar *g, TSParser *parser, TSQueryCursor *cursor) {
     size_t len = 0;
     uint8_t *src = read_file(j->path, &len);
@@ -371,6 +373,10 @@ static void run_job(Job *j, Grammar *g, TSParser *parser, TSQueryCursor *cursor)
             TSPoint at = ts_node_start_point(node);
             uint32_t a = ts_node_start_byte(node), b = ts_node_end_byte(node);
             if (memchr(src + a, '\n', b - a)) continue;
+            // `fn Queue.push` declares all of `Queue.push`; its first word alone is captured.
+            if (strncmp(name, "decl.func", 9) == 0) {
+                while (b + 1 < len && src[b] == '.' && word_byte(src[b + 1])) for (b++; b < len && word_byte(src[b]);) b++;
+            }
             char head[48];
             int k = snprintf(head, sizeof(head), "%u %u %u ", m.captures[ci].index, at.row, at.column);
             add(j, head, (size_t)k);

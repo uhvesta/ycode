@@ -110,6 +110,16 @@ pub struct Help { pub path: str, pub at: ycode.Pos, pub lines: Vec<HelpLine> }
 @derive(Eq, Show)
 pub struct HelpLine { pub text: str, pub code: bool, pub spans: Vec<Span> = [] }
 
+/// A definition shown under the line that asked for it.
+pub struct Peek { pub path: str, pub at: ycode.Pos, pub lines: Vec<HelpLine>, pub from: u64, pub scroll: f32 = 0.0 }
+
+/// One function in a call tree. `item` is what the language server calls it by.
+@derive(Eq, Show)
+pub struct CallNode { pub id: u64, pub name: str, pub detail: str, pub kind: Kind, pub path: str, pub at: ycode.Pos, pub depth: u64 = 0, pub open: bool = false, pub read: bool = false, pub item: str = "" }
+
+/// Who calls a function, or whom it calls, as deep as the user opened it.
+pub struct Calls { pub incoming: bool, pub nodes: Vec<CallNode> = [], pub next_id: u64 = 1 }
+
 /// One row of the project tree, in the order it shows. Rows under a closed folder stay in the
 /// list and are skipped when drawing.
 @derive(Eq, Show)
@@ -131,7 +141,7 @@ pub enum Focus { Editor, Palette, Find, Filter, Search, Message }
 pub enum Frame { Window, Panel }
 
 @derive(Copy, Eq, Show)
-pub enum PaletteMode { Files, Actions, Themes, Line, Scheme, Rename }
+pub enum PaletteMode { Files, Symbols, Actions, Themes, Line, Scheme, Rename }
 
 pub struct Pick {
     pub title: str
@@ -237,6 +247,11 @@ pub struct State {
     pub review: Option<Review> = .None
     pub reviewing: bool = false
     /// Set when the clipboard's text is to be read as a patch.
+    /// The call graph, while it has the editor's place.
+    pub graph: Option<Graph> = .None
+    pub peek: Option<Peek> = .None
+    /// Callers or callees, in the Find navigator's place.
+    pub calls: Option<Calls> = .None
     pub paste_patch: bool = false
     /// What the next commit is called, and the changed files left out of it.
     pub message: str = ""
@@ -302,6 +317,20 @@ pub enum Action {
     Diagnosed { path: str, list: Vec<Diagnostic> }
     Completed { path: str, at: ycode.Pos, items: Vec<Item> }
     Defined { path: str, at: ycode.Pos }
+    Peeked { path: str, at: ycode.Pos, from: u64, lines: Vec<HelpLine> }
+    ScrollPeek(f32)
+    OpenPeek
+    ClosePeek
+    /// The function a call tree starts from.
+    CallRoot(CallNode)
+    /// The functions under node `id`.
+    Called { id: u64, nodes: Vec<CallNode> }
+    OpenCall(u64)
+    PickCall(u64)
+    CallsWay(bool)
+    CloseCalls
+    GraphPick { node: u64, open: bool }
+    GraphScroll { dx: f32, dy: f32 }
     Hovered { path: str, at: ycode.Pos, lines: Vec<HelpLine> }
     /// Every use of `name`.
     Referred { name: str, hits: Vec<Hit> }
@@ -341,6 +370,10 @@ pub enum Request {
     Complete { path: str, at: ycode.Pos }
     Define { path: str, at: ycode.Pos }
     Hover { path: str, at: ycode.Pos }
+    Peek { path: str, at: ycode.Pos }
+    /// Asks what the function there is, to start a call tree from.
+    CallRoot { path: str, at: ycode.Pos }
+    Calls { id: u64, path: str, item: str, incoming: bool }
     Refer { path: str, at: ycode.Pos, name: str }
     Rename { path: str, at: ycode.Pos, to: str }
     /// Compares an open file with the last commit.
@@ -506,6 +539,7 @@ pub fn click_of(mods: ui.Mods) -> Click {
 /// The height of a navigator's list, for all but the project tree.
 pub fn State.list_height(s: State) -> f32 {
     let rows: f32 = 12.0
+    if s.navigator == 3 && s.calls is .Some(k) { return rows + s.visible_calls(k).len().to_f32() * 36.0 }
     if s.navigator == 1 && s.reviewing && s.review is .Some(r) { return rows + r.files.len().to_f32() * 36.0 }
     if s.navigator == 1 { return rows + COMMIT + s.changes.len().to_f32() * 36.0 }
     if s.navigator == 3 {
