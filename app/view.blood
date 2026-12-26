@@ -20,6 +20,7 @@ pub fn draw(s: State, mut v: ui.View<Action>) {
             if s.show_inspector { inspector(s, c, mut v) }
         }
         if s.completion is .Some(done) { completion_list(s, c, done, mut v) }
+        if s.help is .Some(help) { quick_help(s, c, help, mut v) }
         if s.palette is .Some(p) { palette(s, c, p, mut v) }
     }
 }
@@ -254,7 +255,7 @@ priv fn editor(s: State, c: Chrome, mut v: ui.View<Action>) {
     }
     v.on_input { move e =>
         match e.kind {
-            .Down { clicks, .. } => .Send(.Editor { press: .Down { clicks, extend: e.mods.shift }, x: e.x, y: e.y })
+            .Down { clicks, .. } => .Send(.Editor { press: .Down { clicks, how: click_of(e.mods) }, x: e.x, y: e.y })
             .Move => .Send(.Editor { press: .Drag, x: e.x, y: e.y })
             .Up { .. } => .Send(.Editor { press: .Up, x: e.x, y: e.y })
             .Wheel { dx, dy, .. } => if dx.abs() > dy.abs() { .Send(.ScrollAcross(dx)) } else if e.mods.shift { .Send(.ScrollAcross(dy)) } else { .Send(.Scroll(dy)) }
@@ -361,6 +362,10 @@ priv fn paint_code(s: State, c: Chrome, d: Doc, w: f32, h: f32, mut v: ui.View<A
         if !selecting { fill(mut v, 0.0, caret.line.to_f32() * lh - d.scroll, gutter - 6.0, lh, t.line, 0.0) }
     }
     for line in d.breakpoints { fill(mut v, 5.0, line.to_f32() * lh - d.scroll + 1.5, gutter - 16.0, lh - 3.0, c.accent, 3.5) }
+    for b in d.bars {
+        let y = b.line.to_f32() * lh - d.scroll
+        if b.kind is .Removed { fill(mut v, 0.0, y - 2.0, 7.0, 4.0, c.error, 1.0) } else { fill(mut v, 0.0, y, 3.0, b.count.to_f32() * lh, if b.kind is .Added { c.ok } else { c.accent }, 0.0) }
+    }
     for line in d.bookmarks { fill(mut v, gutter - 11.0, line.to_f32() * lh - d.scroll + 4.0, 3.0, lh - 8.0, c.warning, 1.5) }
     for i in pills { pill(s, c, issues[i], d, code_w, mut v) }
     if s.focus is .Editor {
@@ -463,6 +468,7 @@ priv fn status_bar(s: State, c: Chrome, mut v: ui.View<Action>) {
             let at = d.buffer.cursor
             let col = display_col(d.buffer.lines[at.line], at.col) + 1
             let selected = if d.buffer.has_selection() { "${d.buffer.selected().len()} selected   " } else { "" }
+            if d.conflict { write(mut v, 300.0, 0.0, 330.0, STATUS, "Changed on disk. Saving keeps your version.", c.warning, ink(11.0, 1)) }
             write_right(mut v, w - 294.0, 0.0, 280.0, STATUS, "${selected}Line: ${at.line + 1}  Col: $col", c.dim, 11.0)
         }
         let server = match s.lang() {

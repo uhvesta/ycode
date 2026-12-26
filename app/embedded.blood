@@ -84,7 +84,7 @@ priv fn Embedded.route(move e: Embedded, move input: ui.Input, what: Mouse, mods
     for a in got {
         // Only the host knows the click count and the keys held.
         let sent: Action = match a {
-            .Editor { press: .Down { .. }, x, y } => match what { .Down { clicks } => .Editor { press: .Down { clicks, extend: mods.shift }, x, y }, _ => a.clone() }
+            .Editor { press: .Down { .. }, x, y } => match what { .Down { clicks } => .Editor { press: .Down { clicks, how: click_of(mods) }, x, y }, _ => a.clone() }
             _ => a.clone()
         }
         d.store.send(move sent)
@@ -148,6 +148,7 @@ pub fn Embedded.tick(move e: Embedded) -> (Embedded, bool) needs { ui.WindowHost
     let Embedded { driver, window, scene, events, drawn, told_path, told_dirty, told_at, stale } = move e
     let d = driver.wake()
     let now = std.sys.Clock.now()
+    d.watch(now)
     d.settle(now)
     let _ = d.listen()
     d.settle(now)

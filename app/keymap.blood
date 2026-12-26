@@ -18,6 +18,9 @@ pub enum Cmd {
     Themes
     GoToLine
     Definition
+    QuickHelp
+    References
+    Rename
     Back
     Forward
     CloseTab
@@ -89,7 +92,8 @@ pub fn commands() -> Vec<Command> {
         ("toggle_navigator", "Show or Hide Navigator", .ToggleNavigator), ("toggle_inspector", "Show or Hide Inspector", .ToggleInspector),
         ("toggle_debug", "Show or Hide Debug Area", .ToggleDebug), ("toggle_minimap", "Show or Hide Minimap", .ToggleMinimap),
         ("open_quickly", "Open Quickly…", .OpenQuickly), ("quick_actions", "", .QuickActions), ("themes", "Change Theme…", .Themes),
-        ("go_to_line", "Jump to Line…", .GoToLine), ("definition", "Jump to Definition", .Definition), ("back", "Go Back", .Back),
+        ("go_to_line", "Jump to Line…", .GoToLine), ("definition", "Jump to Definition", .Definition), ("quick_help", "Show Quick Help", .QuickHelp),
+        ("references", "Find References", .References), ("rename", "Rename…", .Rename), ("back", "Go Back", .Back),
         ("forward", "Go Forward", .Forward), ("close_tab", "Close Tab", .CloseTab), ("next_tab", "Show Next Tab", .NextTab),
         ("prev_tab", "Show Previous Tab", .PrevTab), ("reveal", "Reveal in Project Navigator", .Reveal), ("save", "Save", .Save), ("quit", "Quit", .Quit),
         ("breakpoint", "Toggle Breakpoint at Current Line", .Breakpoint), ("bookmark", "Toggle Bookmark at Current Line", .Bookmark),

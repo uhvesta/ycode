@@ -13,10 +13,11 @@ pub fn reduce(mut s: State, move action: Action, mut fx: tca.Effect<Action, Requ
             s.width = w
             s.height = h
         }
-        .Editor { press, x, y } => pointer(mut s, press, x, y)
+        .Editor { press, x, y } => pointer(mut s, press, x, y, mut fx)
         .Scroll(dy) => {
             scroll_by(mut s, dy)
             s.completion = .None
+            s.help = .None
         }
         .ScrollAcross(dx) => if s.active < s.docs.len() {
             let i = s.active
@@ -56,7 +57,10 @@ pub fn reduce(mut s: State, move action: Action, mut fx: tca.Effect<Action, Requ
         .FocusOn(f) => s.focus = f
         .Loaded { path, text } => loaded(mut s, path, text, mut fx)
         .Saved { path, rev } => {
-            if s.find_doc(path) is .Some(i) { s.docs[i].buffer.saved_rev = rev }
+            if s.find_doc(path) is .Some(i) {
+                s.docs[i].buffer.saved_rev = rev
+                s.docs[i].conflict = false
+            }
             fx.run_as("status", .Status)
         }
         .Highlighted { path, rev, spans, symbols } => {
@@ -81,6 +85,36 @@ pub fn reduce(mut s: State, move action: Action, mut fx: tca.Effect<Action, Requ
             open(mut s, path, .Some(at), mut fx)
         }
         .Found(hits) => s.hits = move hits
+        .Hovered { path, at, text } => if s.active < s.docs.len() && s.docs[s.active].path == path && s.docs[s.active].buffer.cursor == at { s.help = .Some(Help { path, at, text }) }
+        .Referred { name, hits } => {
+            s.search = move name
+            s.hits = move hits
+            s.show_navigator = true
+            s.navigator = 3
+        }
+        .Edited { path, edits } => if s.find_doc(path) is .Some(i) {
+            let shown = s.active
+            s.active = i
+            edit(mut s, mut fx) { mut b => b.replace_all(edits) }
+            s.active = shown
+        }
+        .Compared { path, rev, bars } => if s.find_doc(path) is .Some(i) && s.docs[i].buffer.rev == rev { s.docs[i].bars = move bars }
+        .DiskChanged { path, text } => if s.find_doc(path) is .Some(i) {
+            if s.docs[i].buffer.is_dirty() { s.docs[i].conflict = true; return }
+            let shown = s.active
+            let scroll = s.docs[i].scroll
+            s.active = i
+            edit(mut s, mut fx) { mut b => b.take_disk(text) }
+            s.docs[i].scroll = scroll
+            s.active = shown
+        }
+        .Tree(list) => {
+            let open: Vec<str> = []
+            for e in s.entries { if e.open { open.push(e.path.clone()) } }
+            s.entries = move list
+            for e in mut s.entries { e.open = e.is_dir && open.contains(e.path) }
+            fx.run_as("status", .Status)
+        }
         .Changed(list) => s.changes = move list
         .ShowReport(i) => if i < s.reports.len() {
             s.show_debug = true
@@ -120,7 +154,6 @@ priv fn scroll_by(mut s: State, dy: f32) {
     s.docs[s.active].scroll = clamp_scroll(s.docs[s.active].scroll + dy, content, s.editor_height())
 }
 
-/// Scrolls just enough to show the caret, or centres it when it is off screen.
 /// A line of a command's output with its tabs spread and its terminal colours taken out.
 pub fn printable(line: str) -> str {
     let out = std.text.Builder.new()
@@ -149,6 +182,7 @@ pub fn printable(line: str) -> str {
     out.finish()
 }
 
+/// Scrolls just enough to show the caret, or centres it when it is off screen.
 priv fn show_caret(mut s: State) {
     if s.active >= s.docs.len() { return }
     let lh = s.line_height()
@@ -177,12 +211,12 @@ priv fn show_caret(mut s: State) {
 priv fn edited(mut s: State, mut fx: tca.Effect<Action, Request>) {
     let path = s.docs[s.active].path.clone()
     fx.run_as("highlight", .Highlight(path.clone()))
+    fx.debounce("compare:$path", SYNC_AFTER, .Compare(path.clone()))
     fx.debounce("sync:$path", SYNC_AFTER, .Sync(path))
     refresh_find(mut s)
     show_caret(mut s)
 }
 
-/// Runs `change` on the active buffer, and follows it when the text moved on.
 /// Marks after an edit at line `at` took the file from `old` lines to `new`.
 pub fn moved(marks: Vec<u64>, at: u64, old: u64, new: u64) -> Vec<u64> {
     let out: Vec<u64> = []
@@ -200,8 +234,10 @@ pub fn toggled(marks: Vec<u64>, line: u64) -> Vec<u64> {
     out
 }
 
+/// Runs `change` on the active buffer, and follows it when the text moved on.
 priv fn edit(mut s: State, mut fx: tca.Effect<Action, Request>, change: (mut Buffer) -> ()) {
     if s.active >= s.docs.len() { return }
+    s.help = .None
     let rev = s.docs[s.active].buffer.rev
     let lines = s.docs[s.active].buffer.lines.len()
     let at = lesser(s.docs[s.active].buffer.cursor.line, s.docs[s.active].buffer.anchor.line)
@@ -233,6 +269,7 @@ priv fn activate(mut s: State, i: u64) {
     if i >= s.docs.len() { return }
     s.active = i
     s.focus = .Editor
+    s.help = .None
     s.completion = .None
     refresh_find(mut s)
 }
@@ -276,6 +313,7 @@ priv fn loaded(mut s: State, path: str, text: str, mut fx: tca.Effect<Action, Re
     show_caret(mut s)
     fx.run(.Highlight(path.clone()))
     fx.run(.Sync(path.clone()))
+    fx.run(.Compare(path.clone()))
 }
 
 /// Steps through history, putting where we are on the other stack.
@@ -344,10 +382,12 @@ priv fn erase(mut s: State, mut fx: tca.Effect<Action, Request>) {
 
 // ---- The pointer
 
-priv fn pointer(mut s: State, press: Press, x: f32, y: f32) {
+priv fn pointer(mut s: State, press: Press, x: f32, y: f32, mut fx: tca.Effect<Action, Request>) {
     if s.active >= s.docs.len() { return }
+    if press is .Drag && !s.dragging { return }
     s.focus = .Editor
     s.completion = .None
+    if press is .Down { .. } { s.help = .None }
     let i = s.active
     let row = (if y + s.docs[i].scroll < 0.0 { 0.0 } else { y + s.docs[i].scroll }) / s.line_height()
     let line = lesser(row.to_u64(), s.docs[i].buffer.lines.len() - 1)
@@ -365,9 +405,11 @@ priv fn pointer(mut s: State, press: Press, x: f32, y: f32) {
     let cell = ((if x > gutter { x - gutter } else { 0.0 }) / s.cell() + 0.5).to_u64() + s.docs[i].across
     let at = Pos { line, col: byte_col(s.docs[i].buffer.lines[line], cell) }
     match press {
-        .Down { clicks, extend } => {
+        .Down { clicks, how } => {
+            s.docs[i].buffer.place(at, how is .Extend)
+            if how is .Help { fx.run(.Hover { path: s.docs[i].path.clone(), at }); return }
+            if how is .Jump { fx.run(.Define { path: s.docs[i].path.clone(), at }); return }
             s.dragging = true
-            s.docs[i].buffer.place(at, extend)
             if clicks == 2 {
                 let (from, to) = s.docs[i].buffer.word_at(at)
                 s.docs[i].buffer.anchor = from
@@ -501,6 +543,12 @@ priv fn refill(mut s: State) {
                 rank(mut picks, query, Pick { title: s.themes[i].name.clone(), detail: look, kind: .Type, matched: [], score: 0, does: .Theme(i) })
             }
         }
+        .Rename => {
+            let old = if s.active < s.docs.len() { s.docs[s.active].buffer.word() } else { "" }
+            if !old.is_empty() && !query.is_empty() && query != old {
+                picks.push(Pick { title: "Rename “$old” to “$query”", detail: "Everywhere in the project", kind: .Text, matched: [], score: 0, does: .Rename(query.clone()) })
+            }
+        }
         .Line => {
             let n = (try std.text.parse_u64(query)).ok() ?? 0
             if n > 0 { picks.push(Pick { title: "Line $n", detail: "", kind: .Text, matched: [], score: 0, does: .Line(n - 1) }) }
@@ -530,6 +578,7 @@ priv fn pick(mut s: State, mut fx: tca.Effect<Action, Request>) {
         }
         .Do(cmd) => fx.send(.Command(cmd))
         .Theme(i) => s.theme = i
+        .Rename(to) => if s.active < s.docs.len() { fx.run(.Rename { path: s.docs[s.active].path.clone(), at: s.docs[s.active].buffer.cursor, to }) }
         .Line(line) => {
             if s.active >= s.docs.len() { return }
             remember(mut s)
@@ -747,6 +796,8 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
                 s.palette = .None
             } else if s.completion is .Some(_) {
                 s.completion = .None
+            } else if s.help is .Some(_) {
+                s.help = .None
             } else if s.find is .Some(_) {
                 s.find = .None
             } else if s.focus is .Filter {
@@ -808,6 +859,16 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
         .GoToLine => summon(mut s, .Line)
         .Definition => if has_doc {
             fx.run(.Define { path: s.docs[s.active].path.clone(), at: s.docs[s.active].buffer.cursor })
+        }
+        .QuickHelp => if has_doc { fx.run(.Hover { path: s.docs[s.active].path.clone(), at: s.docs[s.active].buffer.cursor }) }
+        .References => if has_doc {
+            let name = s.docs[s.active].buffer.word()
+            if !name.is_empty() { fx.run(.Refer { path: s.docs[s.active].path.clone(), at: s.docs[s.active].buffer.cursor, name }) }
+        }
+        .Rename => if has_doc && !s.docs[s.active].buffer.word().is_empty() {
+            summon(mut s, .Rename)
+            let old = s.docs[s.active].buffer.word()
+            change(mut s.palette) { mut p => p.query = old.clone() }
         }
         .Back => travel(mut s, false, mut fx)
         .Forward => travel(mut s, true, mut fx)

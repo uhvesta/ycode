@@ -81,7 +81,7 @@ pub fn prepare(o: Options) -> Driver needs { ts.Sys, std.sys.Fs, std.sys.Env, st
         entries: read_tree(root), diagnostics: Map.new(), width: o.width, height: o.height, root, console: move problems,
     }
     state.changes = read_changes(state.root)
-    let d = Driver { store: tca.Store.new(move state, reduce), syntax: Syntax.new(resources), servers: Vec.new_linear(), running: Vec.new_linear(), partial: std.bytes.Bytes.new() }
+    let d = Driver { store: tca.Store.new(move state, reduce), syntax: Syntax.new(resources), servers: Vec.new_linear(), running: Vec.new_linear(), partial: std.bytes.Bytes.new(), bases: Map.new(), stamps: Map.new() }
     d.scan()
     d
 }
@@ -93,6 +93,12 @@ pub struct Driver {
     priv servers: Vec<Server>
     /// Languages whose server could not start, so it isn't tried on every keystroke.
     priv absent: Vec<str> = []
+    /// Each open file's text in the last commit, once asked for; empty for a file not in it.
+    priv bases: Map<str, str>
+    /// The open files as they were on disk at the last look, and when that was.
+    priv stamps: Map<str, Stamp>
+    priv looked: u64 = 0
+    priv walked: u64 = 0
     /// The command that Run, Build or Test started: none or one.
     priv running: Vec<std.sys.IoChild>
     /// Output that has not ended in a newline yet.
@@ -173,18 +179,70 @@ priv fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, st
             if at.line >= d.store.state.docs[k].buffer.lines.len() { return }
             d.servers[i].complete(path, at, to_utf16(d.store.state.docs[k].buffer.lines[at.line], at.col))
         }
+        .Hover { path, at } => if d.server_at(path, at) is .Some(p) { d.servers[p.0].hover(path, at, p.1) }
+        .Refer { path, at, name } => if d.server_at(path, at) is .Some(p) { d.servers[p.0].refer(name, path, at.line, p.1) }
+        .Rename { path, at, to } => if d.server_at(path, at) is .Some(p) { d.servers[p.0].rename(path, at.line, p.1, to) }
+        .Compare(path) => d.compare(path)
         .Define { path, at } => {
             let .Some(i) = d.server_of(path) else { return }
             let .Some(k) = d.store.state.find_doc(path) else { return }
             d.servers[i].define(path, at.line, to_utf16(d.store.state.docs[k].buffer.lines[at.line], at.col))
         }
-        .Status => d.store.send(.Changed(read_changes(d.store.state.root)))
+        .Status => {
+            // A commit may have moved what the files are compared with.
+            d.bases = Map.new()
+            for i in 0..d.store.state.docs.len() { d.compare(d.store.state.docs[i].path.clone()) }
+            d.store.send(.Changed(read_changes(d.store.state.root)))
+        }
         .Start { command } => d.start(command)
         .Stop => d.stop()
         .Copy(text) => d.clip = .Some(text.clone())
         .Paste => d.want_paste = true
         .Fullscreen => ()
     }
+}
+
+/// The server for a file and the UTF-16 column of `at`, once the server knows the latest text.
+priv fn Driver.server_at(mut d: Driver, path: str, at: Pos) -> Option<(u64, u64)> needs { ts.Sys, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    d.perform(.Sync(path.clone()))
+    let .Some(i) = d.server_of(path) else { return .None }
+    let .Some(k) = d.store.state.find_doc(path) else { return .None }
+    if at.line >= d.store.state.docs[k].buffer.lines.len() { return .None }
+    .Some((i, to_utf16(d.store.state.docs[k].buffer.lines[at.line], at.col)))
+}
+
+priv fn Driver.compare(mut d: Driver, path: str) needs { std.sys.Process } {
+    let .Some(i) = d.store.state.find_doc(path) else { return }
+    if d.bases.get_view(path) is .None { d.bases.insert(path.clone(), read_base(d.store.state.root, path)) }
+    let base = match d.bases.get_view(path) { .Some(t) => t.to_owned(), .None => "" }
+    let rev = d.store.state.docs[i].buffer.rev
+    let bars = if base.is_empty() { [] } else { bars_of(Buffer.from_text(base).lines, d.store.state.docs[i].buffer.lines) }
+    d.store.send(.Compared { path: path.clone(), rev, bars })
+}
+
+/// Notices what other programs wrote: open files once a second, and the project's tree every
+/// few. A big project's tree is read less often, so looking takes about a fiftieth of the time.
+pub fn Driver.watch(mut d: Driver, now: u64) needs { std.sys.Fs, std.sys.Clock } {
+    if now < d.looked + 1_000_000_000 { return }
+    d.looked = now
+    for i in 0..d.store.state.docs.len() {
+        let path = d.store.state.docs[i].path.clone()
+        let .Some(st) = (try std.sys.Fs.stat(path)).ok() else { continue }
+        let stamp = Stamp { mtime: st.modified.ns, size: st.len }
+        let old: Option<Stamp> = match d.stamps.get_view(path) { .Some(o) => .Some(o.to_owned()), .None => .None }
+        if old is .Some(o) && o == stamp { continue }
+        d.stamps.insert(path.clone(), stamp)
+        let .Some(text) = (try std.sys.Fs.read_text(path)).ok() else { continue }
+        // Our own save changes the stamp too.
+        if Buffer.from_text(text).lines != d.store.state.docs[i].buffer.lines { d.store.send(.DiskChanged { path, text }) }
+    }
+    if now < d.walked { return }
+    let list = read_tree(d.store.state.root)
+    let took = std.sys.Clock.now().saturating_sub(now)
+    d.walked = now + greater(took * 50, 3_000_000_000)
+    let same = list.len() == d.store.state.entries.len()
+    if same { for i in 0..list.len() { if list[i].path != d.store.state.entries[i].path { same = false; break } } }
+    if !same { d.store.send(.Tree(move list)) }
 }
 
 /// The server for a file's language, started on first use.
@@ -227,16 +285,16 @@ priv fn Driver.stop(mut d: Driver) needs { std.sys.Process } {
 }
 
 /// A driver without its reducer: data that a host's handle can hold between calls.
-pub struct ParkedDriver { store: tca.Parked<State, Request>, syntax: Syntax, servers: Vec<Server>, absent: Vec<str>, running: Vec<std.sys.IoChild>, partial: std.bytes.Bytes, clip: Option<str>, want_paste: bool, saved: Vec<str> }
+pub struct ParkedDriver { store: tca.Parked<State, Request>, syntax: Syntax, servers: Vec<Server>, absent: Vec<str>, bases: Map<str, str>, stamps: Map<str, Stamp>, looked: u64, walked: u64, running: Vec<std.sys.IoChild>, partial: std.bytes.Bytes, clip: Option<str>, want_paste: bool, saved: Vec<str> }
 
 pub fn Driver.park(move d: Driver) -> ParkedDriver {
-    let Driver { store, syntax, servers, absent, running, partial, clip, want_paste, saved } = move d
-    ParkedDriver { store: store.park(), syntax, servers, absent, running, partial, clip, want_paste, saved }
+    let Driver { store, syntax, servers, absent, bases, stamps, looked, walked, running, partial, clip, want_paste, saved } = move d
+    ParkedDriver { store: store.park(), syntax, servers, absent, bases, stamps, looked, walked, running, partial, clip, want_paste, saved }
 }
 
 pub fn ParkedDriver.wake(move p: ParkedDriver) -> Driver {
-    let ParkedDriver { store, syntax, servers, absent, running, partial, clip, want_paste, saved } = move p
-    Driver { store: store.wake(reduce), syntax, servers, absent, running, partial, clip, want_paste, saved }
+    let ParkedDriver { store, syntax, servers, absent, bases, stamps, looked, walked, running, partial, clip, want_paste, saved } = move p
+    Driver { store: store.wake(reduce), syntax, servers, absent, bases, stamps, looked, walked, running, partial, clip, want_paste, saved }
 }
 
 /// Takes what was copied since the last call.
@@ -273,7 +331,7 @@ pub fn Driver.listen(mut d: Driver) -> bool needs { std.sys.Fs, std.sys.Clock, s
         for h in heard {
             any = true
             match h {
-                .Ready => d.store.send(.Server(d.servers[i].lang.clone()))
+                .Ready { .. } => d.store.send(.Server(d.servers[i].lang.clone()))
                 .Diagnosed { path, list } => {
                     let lines = d.lines_of(path)
                     let out: Vec<Diagnostic> = []
@@ -284,6 +342,25 @@ pub fn Driver.listen(mut d: Driver) -> bool needs { std.sys.Fs, std.sys.Clock, s
                 }
                 .Completed { path, at, items } => d.store.send(.Completed { path: path.clone(), at, items: items.clone() })
                 .Defined { path, line, unit } => d.store.send(.Defined { path: path.clone(), at: place(d.lines_of(path), (line, unit)) })
+                .Hovered { path, at, text } => d.store.send(.Hovered { path: path.clone(), at, text: text.clone() })
+                .Listed { name, places } => {
+                    let hits: Vec<Hit> = []
+                    let path = ""
+                    let lines: Vec<str> = []
+                    for p in places {
+                        if p.path != path {
+                            path = p.path.clone()
+                            lines = d.lines_of(path)
+                        }
+                        if p.from.0 >= lines.len() { continue }
+                        let from = place(lines, p.from)
+                        let to = place(lines, p.to)
+                        hits.push(Hit { path: path.clone(), line: from.line, text: lines[from.line].clone(), from: from.col, to: if to.line == from.line { to.col } else { lines[from.line].len() } })
+                    }
+                    d.store.send(.Referred { name: name.clone(), hits })
+                }
+                .Edits(all) => d.apply(all)
+                .Refused(why) => d.store.send(.Printed("can't rename: $why"))
                 .Reply(_) => ()
             }
         }
@@ -316,10 +393,32 @@ pub fn Driver.listen(mut d: Driver) -> bool needs { std.sys.Fs, std.sys.Clock, s
     any
 }
 
+/// Makes a rename's edits: open files change in their tabs, unsaved, and the others on disk.
+priv fn Driver.apply(mut d: Driver, all: Vec<FileEdit>) needs { std.sys.Fs } {
+    let paths: Vec<str> = []
+    for e in all { if !paths.contains(e.at.path) { paths.push(e.at.path.clone()) } }
+    for path in paths {
+        let lines = d.lines_of(path)
+        let edits: Vec<Edit> = []
+        for e in all { if e.at.path == path { edits.push(Edit { from: place(lines, e.at.from), to: place(lines, e.at.to), text: e.text.clone() }) } }
+        if d.store.state.find_doc(path) is .Some(_) { d.store.send(.Edited { path: path.clone(), edits }); continue }
+        // Only files of this project: a server may name one in a library.
+        if !path.starts_with("${d.store.state.root}/") { d.store.send(.Printed("$path is outside the project, so it wasn't changed")); continue }
+        let .Some(text) = (try std.sys.Fs.read_text(path)).ok() else { continue }
+        let b = Buffer.from_text(text)
+        b.replace_all(edits)
+        if (try std.sys.Fs.write_atomic(path, std.bytes.of_str(b.text()))) is .Err(e) { d.store.send(.Printed("can't save $path: ${e.kind}")) }
+    }
+}
+
 priv fn Driver.lines_of(d: Driver, path: str) -> Vec<str> needs { std.sys.Fs } {
     if d.store.state.find_doc(path) is .Some(i) { return d.store.state.docs[i].buffer.lines.clone() }
     Buffer.from_text((try std.sys.Fs.read_text(path)).ok() ?? "").lines
 }
+
+/// A file's time and size on disk.
+@derive(Copy, Eq)
+pub struct Stamp { mtime: i64, size: u64 }
 
 priv fn place(lines: Vec<str>, at: (u64, u64)) -> Pos {
     if at.0 >= lines.len() { return Pos { line: lines.len().saturating_sub(1), col: 0 } }
@@ -387,6 +486,7 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { ui.WindowHost, ts.Sys, std
             }
             return 0
         }
+        d.watch(now())
         d.settle(now())
         if d.listen() { active = now() }
         let host = r.window_handle(.Main)
@@ -435,7 +535,9 @@ priv fn Driver.wait_for(mut d: Driver, what: str) needs { ts.Sys, std.sys.Fs, st
         let _ = d.listen()
         d.settle_all()
         let (errors, warnings) = d.store.state.issue_counts()
-        let done = if what == "wait-issues" { errors + warnings > 0 } else if what == "wait-items" { d.store.state.completion is .Some(_) } else if what == "wait-server" {
+        let done = if what == "wait-issues" { errors + warnings > 0 } else if what == "wait-items" { d.store.state.completion is .Some(_) } else if what == "wait-help" { d.store.state.help is .Some(_) } else if what == "wait-hits" { !d.store.state.hits.is_empty() } else if what == "wait-edit" {
+            d.store.state.active < d.store.state.docs.len() && d.store.state.docs[d.store.state.active].buffer.is_dirty()
+        } else if what == "wait-server" {
             !d.store.state.servers.is_empty()
         } else { d.running.is_empty_linear() }
         if done { return }

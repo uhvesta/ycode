@@ -65,6 +65,64 @@ pub fn read_changes(root: str) -> Vec<FileChange> needs { std.sys.Process } {
     out
 }
 
+/// A file's text in the last commit, or "" if it isn't there.
+pub fn read_base(root: str, path: str) -> str needs { std.sys.Process } {
+    if !path.starts_with("$root/") { return "" }
+    let cmd = std.sys.command("git")
+    cmd.args = ["show", "HEAD:./${path[root.len() + 1..]}"]
+    cmd.cwd = root.clone()
+    cmd.timeout_ns = 3_000_000_000
+    let .Some(got) = (try std.sys.Process.run_status(cmd)).ok() else { return "" }
+    if got.status == (.Code { code: 0 }) { got.stdout } else { "" }
+}
+
+/// Compared cell by cell up to this many; a bigger rewrite shows as one change.
+priv const MOST_CELLS: u64 = 4_000_000
+
+/// Where the lines `now` differ from `base`: the longest run of lines they share, in order, is
+/// kept, and what lies between is a change.
+pub fn bars_of(base: Vec<str>, now: Vec<str>) -> Vec<Bar> {
+    let out: Vec<Bar> = []
+    let n = lesser(base.len(), now.len())
+    let head: u64 = 0
+    while head < n && base[head] == now[head] { head += 1 }
+    let tail: u64 = 0
+    while tail < n - head && base[base.len() - 1 - tail] == now[now.len() - 1 - tail] { tail += 1 }
+    let a = base.len() - head - tail
+    let b = now.len() - head - tail
+    if a == 0 && b == 0 { return out }
+    if a == 0 || b == 0 || a * b > MOST_CELLS { return [bar(head, a, b)] }
+    // best[i][j] is how many lines `base` from i and `now` from j can share.
+    let wide = b + 1
+    let best: Vec<u32> = Vec.filled((a + 1) * wide, 0)
+    let i = a
+    while i > 0 {
+        i -= 1
+        let j = b
+        while j > 0 {
+            j -= 1
+            best[i * wide + j] = if base[head + i] == now[head + j] { best[(i + 1) * wide + j + 1] + 1 } else { let x = best[(i + 1) * wide + j]; let y = best[i * wide + j + 1]; if x > y { x } else { y } }
+        }
+    }
+    let j: u64 = 0
+    while i < a || j < b {
+        if i < a && j < b && base[head + i] == now[head + j] {
+            i += 1
+            j += 1
+            continue
+        }
+        let i0 = i
+        let j0 = j
+        while (i < a || j < b) && !(i < a && j < b && base[head + i] == now[head + j]) {
+            if j == b || (i < a && best[(i + 1) * wide + j] >= best[i * wide + j + 1]) { i += 1 } else { j += 1 }
+        }
+        out.push(bar(head + j0, i - i0, j - j0))
+    }
+    out
+}
+
+priv fn bar(line: u64, removed: u64, added: u64) -> Bar { Bar { line, count: added, kind: if added == 0 { .Removed } else if removed == 0 { .Added } else { .Edited } } }
+
 /// Finds `resources/`: `$YCODE_RESOURCES`, then beside the working directory, then the install.
 pub fn find_resources() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     let home = std.sys.Env.var("HOME") ?? ""

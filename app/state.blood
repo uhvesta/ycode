@@ -32,10 +32,27 @@ pub struct Doc {
     /// Marked lines. They move with the text around them.
     pub breakpoints: Vec<u64> = []
     pub bookmarks: Vec<u64> = []
+    /// Where the text differs from the last commit.
+    pub bars: Vec<Bar> = []
+    /// Set when the file changed on disk under unsaved edits.
+    pub conflict: bool = false
 }
+
+@derive(Copy, Eq, Show)
+pub enum BarKind { Added, Edited, Removed }
+
+/// Lines `line..line + count` that differ from the last commit. Removed lines have no count and
+/// stood above `line`.
+@derive(Copy, Eq, Show)
+pub struct Bar { pub line: u64, pub count: u64, pub kind: BarKind }
+
+/// What Quick Help shows about the symbol at `at`.
+@derive(Eq, Show)
+pub struct Help { pub path: str, pub at: ycode.Pos, pub text: str }
 
 /// One row of the project tree, in the order it shows. Rows under a closed folder stay in the
 /// list and are skipped when drawing.
+@derive(Eq, Show)
 pub struct Entry { pub path: str, pub name: str, pub depth: u64, pub is_dir: bool, pub open: bool = false }
 
 /// A symbol somewhere in the project.
@@ -54,7 +71,7 @@ pub enum Focus { Editor, Palette, Find, Filter, Search }
 pub enum Frame { Window, Panel }
 
 @derive(Copy, Eq, Show)
-pub enum PaletteMode { Files, Actions, Themes, Line, Scheme }
+pub enum PaletteMode { Files, Actions, Themes, Line, Scheme, Rename }
 
 pub struct Pick {
     pub title: str
@@ -67,7 +84,7 @@ pub struct Pick {
 }
 
 @derive(Eq, Show)
-pub enum PickAction { Open { path: str, at: Option<ycode.Pos> }, Do(ycode.Cmd), Theme(u64), Line(u64) }
+pub enum PickAction { Open { path: str, at: Option<ycode.Pos> }, Do(ycode.Cmd), Theme(u64), Line(u64), Rename(str) }
 
 pub struct Palette { pub mode: PaletteMode, pub query: str = "", pub selected: u64 = 0, pub picks: Vec<Pick> = [] }
 
@@ -126,6 +143,7 @@ pub struct State {
     pub hits: Vec<Hit> = []
     pub palette: Option<Palette> = .None
     pub completion: Option<Completion> = .None
+    pub help: Option<Help> = .None
     pub find: Option<Find> = .None
     pub activity: Activity = .Idle
     /// The time of the last build, such as `9:41 AM`.
@@ -153,8 +171,12 @@ pub struct State {
 @derive(Eq, Show)
 pub struct Scan { pub path: str, pub symbols: Vec<Symbol> }
 
+/// What a click does besides putting the caret there.
 @derive(Copy, Eq, Show)
-pub enum Press { Down { clicks: u32, extend: bool }, Drag, Up }
+pub enum Click { Plain, Extend, Help, Jump }
+
+@derive(Copy, Eq, Show)
+pub enum Press { Down { clicks: u32, how: Click }, Drag, Up }
 
 @derive(Eq, Show)
 pub enum Action {
@@ -186,6 +208,16 @@ pub enum Action {
     Diagnosed { path: str, list: Vec<Diagnostic> }
     Completed { path: str, at: ycode.Pos, items: Vec<Item> }
     Defined { path: str, at: ycode.Pos }
+    Hovered { path: str, at: ycode.Pos, text: str }
+    /// Every use of `name`.
+    Referred { name: str, hits: Vec<Hit> }
+    /// Replacements in an open file, from a rename.
+    Edited { path: str, edits: Vec<ycode.Edit> }
+    Compared { path: str, rev: u64, bars: Vec<Bar> }
+    /// An open file's new text, after something else wrote it.
+    DiskChanged { path: str, text: str }
+    /// The project's files, after some came or went.
+    Tree(Vec<Entry>)
     Found(Vec<Hit>)
     Changed(Vec<FileChange>)
     /// Shows an old run's output again.
@@ -205,6 +237,11 @@ pub enum Request {
     Sync(str)
     Complete { path: str, at: ycode.Pos }
     Define { path: str, at: ycode.Pos }
+    Hover { path: str, at: ycode.Pos }
+    Refer { path: str, at: ycode.Pos, name: str }
+    Rename { path: str, at: ycode.Pos, to: str }
+    /// Compares an open file with the last commit.
+    Compare(str)
     Search(str)
     /// Asks git what has changed.
     Status
@@ -340,4 +377,9 @@ pub fn State.visible_entries(s: State) -> Vec<u64> {
         if s.entries[i].is_dir && !s.entries[i].open { closed = .Some(depth) }
     }
     out
+}
+
+/// What a click with these keys held does.
+pub fn click_of(mods: ui.Mods) -> Click {
+    if mods.opt { .Help } else if mods.cmd { .Jump } else if mods.shift { .Extend } else { .Plain }
 }

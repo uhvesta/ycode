@@ -28,7 +28,7 @@ pub fn palette(s: State, c: Chrome, p: Palette, mut v: ui.View<Action>) {
     let shown = lesser(p.picks.len(), 9)
     let first = if p.selected >= shown { p.selected - shown + 1 } else { 0 }
     let h = 56.0 + (if shown > 0 { shown.to_f32() * row + 10.0 } else { 0.0 })
-    let hint = match p.mode { .Files => "Open Quickly", .Actions => "Quick Actions", .Themes => "Change Theme", .Line => "Jump to Line", .Scheme => "Scheme" }
+    let hint = match p.mode { .Files => "Open Quickly", .Actions => "Quick Actions", .Themes => "Change Theme", .Line => "Jump to Line", .Scheme => "Scheme", .Rename => "New name" }
     v.col("palette", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: (s.width - w) * 0.5, top: s.height * 0.17 } }) { mut v =>
         let style = v.style(popup_style(c, 14.0))
         v.col("card", ui.Box { w: fixed(w), h: fixed(h), style }) { mut v =>
@@ -129,6 +129,64 @@ pub fn completion_list(s: State, c: Chrome, done: Completion, mut v: ui.View<Act
                 write(mut v, 12.0, 4.0, w - 24.0, foot, shown_text, c.dim, ink(11.5, 0))
                 v.spacer("pad", fixed(1.0), .Fill)
             }
+        }
+    }
+}
+
+/// Wraps `text` to `room` points, at spaces where it can.
+priv fn wrap(mut v: ui.View<Action>, text: str, room: f32, font: ui.Font, mut out: Vec<str>) {
+    let line = ""
+    for word in text.split(" ") {
+        let next = if line.is_empty() { word.clone() } else { "$line $word" }
+        if !line.is_empty() && v.measure_text(next, font) > room {
+            out.push(move line)
+            line = word.clone()
+        } else { line = move next }
+    }
+    out.push(move line)
+}
+
+/// What the language server says about the symbol at the caret: its declaration as code, then
+/// its documentation.
+pub fn quick_help(s: State, c: Chrome, help: Help, mut v: ui.View<Action>) {
+    let .Some(d) = s.doc() else { return }
+    let w: f32 = 520.0
+    let row: f32 = 18.0
+    let text = ink(12.5, 0)
+    let code = ink(12.0, ui.FACE_MONO)
+    let rows: Vec<(str, bool)> = []
+    let fenced = false
+    for line in help.text.split("\n") {
+        let t = line.trim_end()
+        if t.starts_with("```") { fenced = !fenced; continue }
+        if t == "---" || (t.is_empty() && (rows.is_empty() || rows[rows.len() - 1].0.is_empty())) { continue }
+        let part: Vec<str> = []
+        // Prose loses its Markdown marks.
+        wrap(mut v, if fenced { t.clone() } else { std.text.replace(std.text.replace(t, "**", ""), "`", "") }, w - 32.0, if fenced { code } else { text }, mut part)
+        for p in part { rows.push((p.clone(), fenced)) }
+    }
+    while rows.len() > 0 && rows[rows.len() - 1].0.is_empty() { let _ = rows.try_pop() }
+    let most: u64 = 16
+    let more = rows.len() > most
+    let shown = lesser(rows.len(), most)
+    if shown == 0 { return }
+    let h = shown.to_f32() * row + 24.0
+    let lh = s.line_height()
+    let (from, _) = d.buffer.word_at(help.at)
+    let x = (if s.show_navigator { NAVIGATOR } else { 0.0 }) + s.gutter() + display_col(d.buffer.lines[from.line], from.col).saturating_sub(d.across).to_f32() * s.cell() - 16.0
+    if x + w > s.width - 8.0 { x = s.width - 8.0 - w }
+    if x < 8.0 { x = 8.0 }
+    let y = s.toolbar() + TABS + JUMP + (if s.find is .Some(_) { FIND } else { 0.0 }) + (from.line.to_f32() + 1.0) * lh - d.scroll + 4.0
+    if y + h > s.height - STATUS { y = y - h - lh - 8.0 }
+    v.col("help", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: if y < 8.0 { 8.0 } else { y } } }) { mut v =>
+        let style = v.style(popup_style(c, 9.0))
+        v.col("card", ui.Box { w: fixed(w), h: fixed(h), style }) { mut v =>
+            for i in 0..shown {
+                let (line, is_code) = rows[i].clone()
+                let end = more && i + 1 == shown
+                write(mut v, 16.0, 12.0 + i.to_f32() * row, w - 24.0, row, if end { "…" } else { line }, if is_code { c.text } else { c.dim }, if is_code { code } else { text })
+            }
+            v.spacer("fill", .Fill, .Fill)
         }
     }
 }

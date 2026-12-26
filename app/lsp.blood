@@ -1,9 +1,10 @@
-/// A small language server client: full-text sync, diagnostics, completion and go to definition.
+/// A small language server client: whole-text sync, diagnostics, completion, go to definition,
+/// Quick Help, references and rename.
 namespace ycode
 
 /// What a request asked, kept until its answer comes.
 @derive(Eq, Show)
-pub enum Asked { Initialize, Complete { path: str, at: Pos }, Define }
+pub enum Asked { Initialize, Complete { path: str, at: Pos }, Define, Hover { path: str, at: Pos }, Refer(str), Rename }
 
 pub struct Server {
     pub lang: str
@@ -15,12 +16,29 @@ pub struct Server {
     /// Messages held back until the server has answered `initialize`.
     priv held: Vec<str> = []
     priv ready: bool = false
-    /// Paths opened with the server, and the last version sent of each.
-    priv versions: Map<str, u64>
+    /// Whether it wants each change as an edit of a range; the others want the whole text.
+    priv by_range: bool = false
+    /// Files changed before the server was ready: path, language id and text.
+    priv unsent: Vec<(str, str, str)> = []
+    /// What the server has of each file it was sent.
+    priv sent: Map<str, Sent>
 }
 
+/// The last version sent of a file, and where its text ended.
+@derive(Copy)
+priv struct Sent { version: u64, end: (u64, u64) }
+
 /// What a message from a server means to the editor.
-pub enum Heard { Ready, Diagnosed { path: str, list: Vec<Raw> }, Completed { path: str, at: Pos, items: Vec<Item> }, Defined { path: str, line: u64, unit: u64 }, Reply(str) }
+@derive(Eq, Show)
+pub enum Heard { Ready { by_range: bool }, Diagnosed { path: str, list: Vec<Raw> }, Completed { path: str, at: Pos, items: Vec<Item> }, Defined { path: str, line: u64, unit: u64 }, Hovered { path: str, at: Pos, text: str }, Listed { name: str, places: Vec<Place> }, Edits(Vec<FileEdit>), Refused(str), Reply(str) }
+
+/// A range in a file, in UTF-16 columns.
+@derive(Eq, Show)
+pub struct Place { pub path: str, pub from: (u64, u64), pub to: (u64, u64) }
+
+/// A replacement in one file, in UTF-16 columns.
+@derive(Eq, Show)
+pub struct FileEdit { pub at: Place, pub text: str }
 
 /// A diagnostic as sent: its columns count UTF-16 units, so they need the line's text.
 @derive(Eq, Show)
@@ -129,9 +147,9 @@ pub fn take_message(mut inbox: std.bytes.Bytes) -> Option<str> {
 pub fn Server.start(lang: Lang, root: str) -> Server needs { std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.Command { args: lang.lsp.slice(1, lang.lsp.len()), cwd: root.clone(), ..std.sys.command(lang.lsp[0]) }
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true })?
-    let s = Server { lang: lang.id.clone(), name: lang.lsp[0].clone(), child, inbox: std.bytes.Bytes.new(), versions: Map.new() }
+    let s = Server { lang: lang.id.clone(), name: lang.lsp[0].clone(), child, inbox: std.bytes.Bytes.new(), sent: Map.new() }
     let uri = quote(uri_of(root))
-    let caps = r#"{"textDocument":{"synchronization":{"didSave":true},"publishDiagnostics":{},"completion":{"completionItem":{"snippetSupport":false}},"definition":{}},"workspace":{"configuration":true,"workspaceFolders":true}}"#
+    let caps = r#"{"textDocument":{"synchronization":{"didSave":true},"publishDiagnostics":{},"completion":{"completionItem":{"snippetSupport":false}},"definition":{},"references":{},"hover":{"contentFormat":["markdown","plaintext"]},"rename":{}},"workspace":{"workspaceEdit":{"documentChanges":true},"configuration":true,"workspaceFolders":true}}"#
     let params = "{\"processId\":null,\"rootUri\":$uri,\"workspaceFolders\":[{\"uri\":$uri,\"name\":\"project\"}],\"capabilities\":$caps}"
     let id = s.ask(.Initialize)
     s.write("{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"initialize\",\"params\":$params}")
@@ -152,16 +170,39 @@ priv fn Server.write(mut s: Server, body: str) {
 
 priv fn Server.post(mut s: Server, body: str) { if s.ready { s.write(body) } else { s.held.push(body.clone()) } }
 
+/// Where `text` ends, in lines and UTF-16 columns.
+pub fn text_end(text: str) -> (u64, u64) {
+    let line: u64 = 0
+    let start: u64 = 0
+    for i in 0..text.len() {
+        if text.byte(i) == '\n' {
+            line += 1
+            start = i + 1
+        }
+    }
+    let last = text[start..].clone()
+    (line, to_utf16(last, last.len()))
+}
+
 /// Sends the document's text, opening it first if the server hasn't seen it.
 pub fn Server.sync(mut s: Server, lsp_id: str, path: str, text: str) {
+    if !s.ready {
+        s.unsent.retain { u => u.0 != path }
+        s.unsent.push((path.clone(), lsp_id.clone(), text.clone()))
+        return
+    }
     let uri = quote(uri_of(path))
     let body = quote(text)
-    let old: u64 = match s.versions.get_view(path) { .Some(n) => n + 0, .None => 0 }
-    s.versions.insert(path.clone(), old + 1)
-    if old == 0 {
-        s.post("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":$uri,\"languageId\":${quote(lsp_id)},\"version\":1,\"text\":$body}}}")
-    } else {
-        s.post("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":$uri,\"version\":${old + 1}},\"contentChanges\":[{\"text\":$body}]}}")
+    let old: Option<Sent> = match s.sent.get_view(path) { .Some(o) => .Some(o.to_owned()), .None => .None }
+    let version = match old { .Some(o) => o.version + 1, .None => 1 }
+    s.sent.insert(path.clone(), Sent { version, end: text_end(text) })
+    match old {
+        .None => s.write("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":$uri,\"languageId\":${quote(lsp_id)},\"version\":1,\"text\":$body}}}")
+        .Some(o) => {
+            // Some servers that ask for ranges, such as starpls, ignore a change without one.
+            let range = if s.by_range { "\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":${o.end.0},\"character\":${o.end.1}}}," } else { "" }
+            s.write("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":$uri,\"version\":$version},\"contentChanges\":[{$range\"text\":$body}]}}")
+        }
     }
 }
 
@@ -176,10 +217,22 @@ pub fn Server.complete(mut s: Server, path: str, at: Pos, unit: u64) {
     s.post("{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"textDocument/completion\",\"params\":{\"textDocument\":{\"uri\":${quote(uri_of(path))}},\"position\":{\"line\":${at.line},\"character\":$unit}}}")
 }
 
-pub fn Server.define(mut s: Server, path: str, line: u64, unit: u64) {
-    let id = s.ask(.Define)
-    s.post("{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"textDocument/definition\",\"params\":{\"textDocument\":{\"uri\":${quote(uri_of(path))}},\"position\":{\"line\":$line,\"character\":$unit}}}")
+/// Asks `method` about a place. `more` is further JSON members, starting with a comma.
+priv fn Server.about(mut s: Server, move what: Asked, method: str, path: str, line: u64, unit: u64, more: str) {
+    let id = s.ask(move what)
+    s.post("{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"textDocument/$method\",\"params\":{\"textDocument\":{\"uri\":${quote(uri_of(path))}},\"position\":{\"line\":$line,\"character\":$unit}$more}}")
 }
+
+pub fn Server.define(mut s: Server, path: str, line: u64, unit: u64) { s.about(.Define, "definition", path, line, unit, "") }
+
+pub fn Server.hover(mut s: Server, path: str, at: Pos, unit: u64) { s.about(.Hover { path: path.clone(), at }, "hover", path, at.line, unit, "") }
+
+/// Asks for every use of the symbol there, which the text calls `name`.
+pub fn Server.refer(mut s: Server, name: str, path: str, line: u64, unit: u64) {
+    s.about(.Refer(name.clone()), "references", path, line, unit, ",\"context\":{\"includeDeclaration\":true}")
+}
+
+pub fn Server.rename(mut s: Server, path: str, line: u64, unit: u64, to: str) { s.about(.Rename, "rename", path, line, unit, ",\"newName\":${quote(to)}") }
 
 /// Reads whatever has arrived without waiting. False once the server has gone.
 pub fn Server.poll(mut s: Server, mut heard: Vec<Heard>) -> bool {
@@ -204,12 +257,15 @@ pub fn Server.poll(mut s: Server, mut heard: Vec<Heard>) -> bool {
         }
         if understand(v, asked) is .Some(h) {
             match h {
-                .Ready => {
+                .Ready { by_range } => {
                     s.ready = true
+                    s.by_range = by_range
                     s.write("{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}")
+                    let files = std.mem.replace(mut s.unsent, [])
+                    for (path, lsp_id, text) in files { s.sync(lsp_id, path, text) }
                     for i in 0..s.held.len() { s.write(s.held[i].clone()) }
                     s.held.clear()
-                    heard.push(.Ready)
+                    heard.push(.Ready { by_range })
                 }
                 .Reply(body) => s.write(body)
                 _ => heard.push(h.clone())
@@ -219,8 +275,17 @@ pub fn Server.poll(mut s: Server, mut heard: Vec<Heard>) -> bool {
     true
 }
 
+/// Asks the server to leave, and stops it if it won't. Some, such as jdtls, start a process
+/// that only hears the asking.
 pub fn Server.stop(move s: Server) needs { std.sys.Process } {
+    if s.ready {
+        let id = s.next_id
+        s.write("{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"shutdown\"}")
+        s.write("{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}")
+    }
     let Server { child, .. } = move s
+    child.close_stdin()
+    let _ = try child.wait_within(500_000_000)
     std.sys.IoChild.abort(move child)
 }
 
@@ -260,7 +325,18 @@ pub fn understand(v: std.json.Value, asked: Option<Asked>) -> Option<Heard> {
         return .Some(.Diagnosed { path, list })
     }
     let .Some(what) = asked else { return .None }
-    if what is .Initialize { return .Some(.Ready) }
+    if what is .Initialize {
+        // A bare number, or an object that has it as `change`. 2 asks for ranges.
+        let kind: u64 = match v.get_view("result") {
+            .Some(r) => match r.get_view("capabilities") {
+                .Some(c) => match c.get_view("textDocumentSync") { .Some(t) => t.as_u64() ?? field_u64(t, "change"), .None => 0 }
+                .None => 0
+            }
+            .None => 0
+        }
+        return .Some(.Ready { by_range: kind == 2 })
+    }
+    if v.get_view("error") is .Some(e) && what is .Rename { return .Some(.Refused(field_str(e, "message"))) }
     let .Some(result) = v.get_view("result") else { return .None }
     match what {
         .Complete { path, at } => {
@@ -277,7 +353,53 @@ pub fn understand(v: std.json.Value, asked: Option<Asked>) -> Option<Heard> {
             let at = position(r, "start")
             .Some(.Defined { path, line: at.0, unit: at.1 })
         }
+        .Hover { path, at } => {
+            let text = match result.get_view("contents") { .Some(c) => hover_text(c), .None => "" }
+            if text.trim().is_empty() { .None } else { .Some(.Hovered { path: path.clone(), at, text: text.trim().clone() }) }
+        }
+        .Refer(name) => {
+            let places: Vec<Place> = []
+            for i in 0..result.len() { if result.at_view(i) is .Some(l) && place_of(field_str(l, "uri"), l) is .Some(p) { places.push(p) } }
+            .Some(.Listed { name: name.clone(), places })
+        }
+        .Rename => .Some(.Edits(edits_of(result)))
         .Initialize => .None
+    }
+}
+
+priv fn place_of(uri: str, v: std.json.Value) -> Option<Place> {
+    let .Some(path) = path_of(uri) else { return .None }
+    let .Some(r) = v.get_view("range") else { return .None }
+    .Some(Place { path, from: position(r, "start"), to: position(r, "end") })
+}
+
+/// Hover text comes as a string, as an object with a `value`, or as a list of either.
+priv fn hover_text(v: std.json.Value) -> str {
+    if v.as_str() is .Some(text) { return text }
+    if !v.is_array() { return field_str(v, "value") }
+    let parts: Vec<str> = []
+    for i in 0..v.len() { if v.at_view(i) is .Some(p) { parts.push(hover_text(p)) } }
+    std.text.join(parts, "\n\n")
+}
+
+/// Every replacement in a `WorkspaceEdit`, whichever of its two shapes it has.
+priv fn edits_of(v: std.json.Value) -> Vec<FileEdit> {
+    let out: Vec<FileEdit> = []
+    if v.get_view("documentChanges") is .Some(files) {
+        for i in 0..files.len() {
+            let .Some(f) = files.at_view(i) else { continue }
+            let uri = match f.get_view("textDocument") { .Some(d) => field_str(d, "uri"), .None => "" }
+            if f.get_view("edits") is .Some(list) { read_edits(uri, list, mut out) }
+        }
+    } else if v.get_view("changes") is .Some(files) {
+        if files is .Object { keys, values } { for i in 0..keys.len() { read_edits(keys[i], values[i], mut out) } }
+    }
+    out
+}
+
+priv fn read_edits(uri: str, list: std.json.Value, mut out: Vec<FileEdit>) {
+    for i in 0..list.len() {
+        if list.at_view(i) is .Some(e) && place_of(uri, e) is .Some(at) { out.push(FileEdit { at, text: field_str(e, "newText") }) }
     }
 }
 
