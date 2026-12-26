@@ -9,6 +9,13 @@ Lock {
       path: "pkg/abi"
     }
     LockedDep {
+      name: "tca"
+      url: "https://github.com/uhvesta/tca-blood.git"
+      version: "0.1.0"
+      commit: "413bfe8c911a24a7dd4b8b0c22a9a87cc5a679c9"
+      hash: "blake3:9a1366de220e3e62f876cf817578e711c6d5a88c5ed895d9b0a47d7e5a7399e4"
+    }
+    LockedDep {
       name: "ui"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"

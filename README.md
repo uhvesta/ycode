@@ -92,19 +92,14 @@ The editor is also a C library with a Rust crate around it: see [`embed/`](embed
 
 ## How it fits together
 
-- `tca/` is the state library, after The Composable Architecture and `tca-rs`: a `Store`, reducers that
-  take `mut State` and queue effects, and a `TestStore` that fails on any change or effect a test
-  doesn't name.
+- [`tca-blood`](https://github.com/uhvesta/tca-blood) is the state library, after The Composable
+  Architecture: a `Store`, and reducers that take `mut State` and queue effects.
 - `treesitter/` binds the tree-sitter runtime (vendored, MIT) and loads grammars at run time.
 - `app/` is the editor. `reduce.blood` holds all behaviour and does no I/O; it queues `Request`s that the
   driver in `main.blood` performs. Views only read `State`.
 
 ```bash
 blood test app/
-```
-
-```bash
-blood test tca/
 ```
 
 A snapshot runs steps, then writes one frame with no window:

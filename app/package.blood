@@ -4,7 +4,7 @@ Package {
     version: "0.1.0"
     entry: "ycode.main"
     deps: [
-        Dep { name: "tca", source: .Workspace }
+        Dep { name: "tca", source: .Git { url: "https://github.com/uhvesta/tca-blood.git", rev: "413bfe8c911a24a7dd4b8b0c22a9a87cc5a679c9" } }
         Dep { name: "ts", source: .Workspace, allow_ffi: true }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
