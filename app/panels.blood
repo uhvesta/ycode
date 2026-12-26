@@ -6,7 +6,7 @@ priv const NAV_ICONS: [Icon; 9] = [.Folder, .Branch, .Bookmark, .Search, .Warnin
 pub fn navigator(s: State, c: Chrome, mut v: ui.View<Action>) {
     let bg = v.style(ui.Style { bg: .Some(c.sidebar) })
     v.col("navigator", ui.Box { w: fixed(NAVIGATOR), h: .Fill, style: bg }) { mut v =>
-        fill(mut v, NAVIGATOR - 0.5, 0.0, 0.5, s.height, c.line, 0.0)
+        rule(mut v, s, NAVIGATOR - 0.5, 0.0, 0.5, s.height, c.line)
         if s.frame is .Window {
             v.row("top", ui.Box { w: .Fill, h: fixed(TOOLBAR), align: .Center, justify: .End, pad: ui.Insets { left: 14.0, right: 10.0 } }) { mut v =>
                 window_buttons(s, c, mut v)
@@ -16,7 +16,7 @@ pub fn navigator(s: State, c: Chrome, mut v: ui.View<Action>) {
             }
         }
         v.row("strip", ui.Box { w: .Fill, h: fixed(28.0), align: .Center, justify: .SpaceBetween, pad: ui.Insets { left: 8.0, right: 8.0 } }) { mut v =>
-            fill(mut v, 0.0, 27.5, NAVIGATOR, 0.5, c.line, 0.0)
+            rule(mut v, s, 0.0, 27.5, NAVIGATOR, 0.5, c.line)
             for i in 0..9 {
                 let on = i == s.navigator.to_u64()
                 icon_button(mut v, NAVIGATORS[i], NAV_ICONS[i], 14.0, 26.0, 22.0, if on { c.accent } else { c.dim }, c.hover, "${NAVIGATORS[i]} Navigator", .Command(.Navigator(i.to_u8())))
@@ -35,7 +35,7 @@ pub fn navigator(s: State, c: Chrome, mut v: ui.View<Action>) {
         }
         if s.navigator == 0 {
             v.row("filter", ui.Box { w: .Fill, h: fixed(34.0) }) { mut v =>
-                fill(mut v, 0.0, 0.0, NAVIGATOR, 0.5, c.line, 0.0)
+                rule(mut v, s, 0.0, 0.0, NAVIGATOR, 0.5, c.line)
                 field(mut v, c, 8.0, 6.0, NAVIGATOR - 17.0, 22.0, s.filter, "Filter", s.focus is .Filter)
                 v.col("glyph", ui.Box { w: fixed(30.0), h: .Fill, pad: ui.Insets { left: 13.0, top: 11.0 } }) { mut v => icon(mut v, "i", .Filter, 12.0, c.dim) }
             }
@@ -303,8 +303,8 @@ priv fn command_of(s: State, which: u64) -> str {
 pub fn inspector(s: State, c: Chrome, mut v: ui.View<Action>) {
     let bg = v.style(ui.Style { bg: .Some(c.panel) })
     v.stack("inspector", ui.Box { w: fixed(INSPECTOR), h: .Fill, style: bg }) { mut v =>
-        fill(mut v, 0.0, 0.0, 0.5, s.height, c.line, 0.0)
-        fill(mut v, 0.0, s.toolbar(), INSPECTOR, 0.5, c.line, 0.0)
+        rule(mut v, s, 0.0, 0.0, 0.5, s.height, c.line)
+        rule(mut v, s, 0.0, s.toolbar(), INSPECTOR, 0.5, c.line)
         if s.frame is .Window { write(mut v, 14.0, 0.0, 200.0, TOOLBAR, "File Inspector", c.text, ink(13.0, 2)) }
         let y = s.toolbar() + 10.0
         if s.doc() is .Some(d) {
@@ -332,7 +332,7 @@ pub fn inspector(s: State, c: Chrome, mut v: ui.View<Action>) {
                     y += 25.0
                 }
                 y += 6.0
-                fill(mut v, 14.0, y, INSPECTOR - 28.0, 0.5, c.line, 0.0)
+                rule(mut v, s, 14.0, y, INSPECTOR - 28.0, 0.5, c.line)
                 y += 10.0
             }
         } else {

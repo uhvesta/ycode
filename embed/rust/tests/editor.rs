@@ -67,9 +67,24 @@ fn the_pointer_selects_and_copies() {
     editor.mouse(Mouse::Pressed { clicks: 2 }, x, y, Mods::default());
     editor.mouse(Mouse::Released, x, y, Mods::default());
     editor.command("copy");
+    assert!(editor.key("ctrl+cmd+a"));
     editor.tick();
     let told = events(&mut editor);
     assert!(told.iter().any(|e| e.contains("\"event\":\"copy\"") && e.contains("title")), "{told:?}");
+    assert!(told.iter().any(|e| e.contains("\"event\":\"ask\"") && e.contains("\"line\":1") && e.contains("title")), "{told:?}");
+}
+
+#[test]
+fn a_file_another_program_writes_reloads() {
+    let (mut editor, dir) = open("disk");
+    fs::write(dir.join("notes.toml"), "title = \"agent\"\n").unwrap();
+    let until = Instant::now() + Duration::from_secs(5);
+    while editor.text_of("notes.toml").unwrap() != "title = \"agent\"\n" {
+        assert!(Instant::now() < until, "it never reloaded");
+        editor.tick();
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    assert!(events(&mut editor).iter().all(|e| !e.contains("\"dirty\":true")));
 }
 
 #[test]

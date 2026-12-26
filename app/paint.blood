@@ -11,6 +11,13 @@ pub fn fill(mut v: ui.View<Action>, x: f32, y: f32, w: f32, h: f32, color: ui.Co
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: color, radius })
 }
 
+/// A line half a point thick, or one pixel where the screen has one pixel a point: half of one
+/// would show only in parts.
+pub fn rule(mut v: ui.View<Action>, s: State, x: f32, y: f32, w: f32, h: f32, color: ui.Color) {
+    if s.scale >= 1.5 { fill(mut v, x, y, w, h, color, 0.0); return }
+    fill(mut v, x.floor(), y.floor(), if w < 1.0 { 1.0 } else { w }, if h < 1.0 { 1.0 } else { h }, color, 0.0)
+}
+
 pub fn outline(mut v: ui.View<Action>, x: f32, y: f32, w: f32, h: f32, color: ui.Color, border: ui.Color, radius: f32) {
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: color, radius, border_w: 0.5, border_color: border })
 }

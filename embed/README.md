@@ -44,6 +44,11 @@ while let Some(event) = editor.event() { /* JSON, below */ }
 | `saved` | `path` | A file was written |
 | `copy` | `text` | Put this on the clipboard |
 | `paste` | | Answer with `ycode_paste` |
+| `ask` | `path`, `line`, `end_line`, `text` | Ask About Selection (⌃⌘A): hand this code to the app's own LLM session |
+
+## With an agent
+
+The editor watches the disk, so a host needs to do nothing when an agent edits the project. Open files reload with their caret kept, and the agent's lines get change bars. A file with unsaved edits isn't touched, and the status bar says it changed.
 
 ## Rules
 

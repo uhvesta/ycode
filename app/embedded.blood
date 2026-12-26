@@ -56,7 +56,8 @@ pub fn Embedded.send(move e: Embedded, move a: Action) -> Embedded {
 pub fn Embedded.resize(move e: Embedded, w: f32, h: f32) -> Embedded needs { ui.WindowHost } {
     let Embedded { driver, window, events, drawn, told_path, told_dirty, told_at, .. } = move e
     let d = driver.wake()
-    d.store.send(.Resize { w, h })
+    // Offscreen surfaces have two pixels a point.
+    d.store.send(.Resize { w, h, scale: 2.0 })
     window.close()
     let (window, scene) = surface(mut d.store.state)
     Embedded { driver: d.park(), window, scene, events, drawn, told_path, told_dirty, told_at, stale: true }
@@ -153,6 +154,7 @@ pub fn Embedded.tick(move e: Embedded) -> (Embedded, bool) needs { ui.WindowHost
     let _ = d.listen()
     d.settle(now)
     for p in std.mem.replace(mut d.saved, []) { events.push("{\"event\":\"saved\",\"path\":${quote(p)}}") }
+    for e in std.mem.replace(mut d.asks, []) { events.push(e.clone()) }
     if d.take_clip() is .Some(text) { events.push("{\"event\":\"copy\",\"text\":${quote(text)}}") }
     if d.take_paste() { events.push("{\"event\":\"paste\"}") }
     {

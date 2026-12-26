@@ -51,8 +51,8 @@ test "find counts every match and wraps round" {
 }
 
 test "marks move with the lines around them" {
-    assert moved([2, 5], 3, 10, 12) == [2, 7]
-    assert moved([2, 5, 9], 3, 10, 7) == [2, 3, 6]
+    assert moved([2, 5], 4, 10, 12) == [2, 7]
+    assert moved([2, 5, 9], 4, 10, 7) == [2, 3, 6]
     assert toggled([1, 4], 4) == [1]
     assert toggled([4], 1) == [1, 4]
 }
@@ -197,4 +197,64 @@ test "change bars mark what differs from the commit" {
     assert bars("a\nb\nc", "a\nx\nb\nc") == [Bar { line: 1, count: 1, kind: .Added }]
     assert bars("a\nb\nc", "a\nc") == [Bar { line: 1, count: 0, kind: .Removed }]
     assert bars("a\nb\nc\nd\ne", "a\nB\nc\nd\nE\nf") == [Bar { line: 1, count: 1, kind: .Edited }, Bar { line: 4, count: 2, kind: .Edited }]
+}
+
+test "folding hides a block and rows skip it" {
+    let st = opened("fn a {\n    x\n\n    y\n}\nfn b {\n    z\n}")
+    assert block_of(st.state.docs[0].buffer.lines, 0) == .Some((0, 3))
+    assert block_of(st.state.docs[0].buffer.lines, 4) is .None
+    st.send(.Command(.Fold))
+    assert st.state.docs[0].folds == [(0, 3)] && st.state.docs[0].rows() == 5
+    assert st.state.docs[0].row_of(4) == 1 && st.state.docs[0].row_of(2) == 0 && st.state.docs[0].line_at(1) == 4
+    st.send(.Command(.Go { how: .Down, extend: false }))
+    assert st.state.docs[0].buffer.cursor.line == 4
+    st.send(.Command(.Go { how: .Up, extend: false }))
+    assert st.state.docs[0].buffer.cursor.line == 0 && st.state.docs[0].folds.len() == 1
+    // An edit above moves the fold; moving into it opens it.
+    st.send(.Command(.Go { how: .DocStart, extend: false }))
+    st.send(.Command(.Newline))
+    assert st.state.docs[0].folds == [(1, 4)]
+    st.send(.OpenAt { path: "/demo/a.txt", at: Pos { line: 3, col: 0 } })
+    assert st.state.docs[0].folds.is_empty()
+}
+
+test "nested folds count each hidden line once" {
+    let d = Doc { path: "", name: "", lang: .None, buffer: Buffer.from_text("0\n1\n2\n3\n4\n5\n6\n7"), folds: [(1, 5), (2, 3)] }
+    assert d.rows() == 4
+    assert d.row_of(6) == 2 && d.line_at(2) == 6 && d.line_at(1) == 1 && d.row_of(4) == 1
+}
+
+test "several carets type, delete and undo together" {
+    let st = opened("foo bar\nfoo\n  foo foo")
+    for _ in 0..4 { st.send(.Command(.NextOccurrence)) }
+    assert st.state.docs[0].buffer.more.len() == 3
+    st.send(.Text("a"))
+    st.send(.Text("b"))
+    assert st.state.docs[0].buffer.text() == "ab bar\nab\n  ab ab"
+    st.send(.Command(.Delete(.Left)))
+    assert st.state.docs[0].buffer.text() == "a bar\na\n  a a"
+    st.send(.Command(.Undo))
+    assert st.state.docs[0].buffer.text() == "ab bar\nab\n  ab ab"
+    st.send(.Command(.Undo))
+    st.send(.Command(.Undo))
+    assert st.state.docs[0].buffer.text() == "foo bar\nfoo\n  foo foo"
+}
+
+test "carets stack on lines and brackets close at each" {
+    let st = opened("a\nb\nc")
+    st.send(.Command(.Go { how: .LineEnd, extend: false }))
+    st.send(.Command(.CaretDown))
+    st.send(.Command(.CaretDown))
+    st.send(.Text("("))
+    st.send(.Text("x"))
+    assert st.state.docs[0].buffer.text() == "a(x)\nb(x)\nc(x)"
+    st.send(.Command(.Newline))
+    assert st.state.docs[0].buffer.lines.len() == 6
+    st.send(.Command(.Escape))
+    assert st.state.docs[0].buffer.more.is_empty()
+}
+
+test "help loses its Markdown marks" {
+    assert plain("See [`Job` docs](https://x.y/z) and **more** [1]") == "See Job docs and more [1]"
+    assert plain("a](b") == "a](b"
 }

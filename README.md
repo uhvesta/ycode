@@ -1,8 +1,8 @@
 # ycode
 
 An Xcode-style code editor for any language, written in [Blood](https://github.com/anomalyco/blood).
-Tree-sitter does the colouring and symbols, language servers do errors, completion and
-go to definition, and themes are Xcode's own `.xccolortheme` files.
+Tree-sitter does the colouring and symbols, language servers do errors, completion, definitions,
+Quick Help, references and rename, and themes are Xcode's own `.xccolortheme` files.
 
 ![Go, with an error from gopls](docs/go.png)
 
@@ -11,6 +11,8 @@ go to definition, and themes are Xcode's own `.xccolortheme` files.
 | ![Python](docs/python.png) Python, completion from pyright, Default (Light) | ![Rust](docs/rust.png) Rust, a build in the console, Dracula |
 | ![Swift](docs/swift.png) Swift, Default (Dark) | ![Blood](docs/blood.png) Blood, with the inspector |
 | ![Java](docs/java.png) Java, Solarized Light | ![TypeScript](docs/typescript.png) TypeScript, Find, Midnight |
+| ![Rename](docs/rename.png) A project-wide rename, with change bars, Dusk | ![References](docs/references.png) Find References, Default (Light) |
+| ![Folding](docs/folding.png) Folded functions | ![Carets](docs/carets.png) Four carets, Midnight |
 | ![Bazel](docs/bazel.png) Bazel, Open Quickly, Tokyo Night | ![Starlark](docs/starlark.png) Starlark, Nord |
 
 ![Project search](docs/search.png)
@@ -59,6 +61,9 @@ Xcode's, all in `resources/keymap.json`. On Linux, Control stands for ⌘.
 | ⌘0, ⌥⌘0, ⇧⌘Y | Show or hide the navigator, inspector, debug area |
 | ⌘F, ⌘G, ⇧⌘F | Find in the file, next match, find in the project |
 | ⌘L, ⌃⌘J, ⌃⌘←, ⌃⌘→ | Go to line, definition, back, forward |
+| ⌃⌘? or ⌥-click, ⇧⌃⌘F, ⌃⌘E | Quick Help, find references, rename |
+| ⌥⌘←, ⌥⌘→, ⇧⌥⌘←, ⇧⌥⌘→ | Fold, unfold, fold all functions, unfold all |
+| ⌃⇧↑, ⌃⇧↓, ⌥⌘E, ⌃⇧-click | More carets: above, below, next occurrence, anywhere |
 | ⌘/, ⌘[, ⌘], ⌥⌘[, ⌥⌘] | Comment, shift left and right, move line up and down |
 | ⌘\, ⌥⌘B | Toggle a breakpoint, a bookmark |
 | ⌘, | Change theme |
@@ -80,6 +85,8 @@ pyright, typescript-language-server, sourcekit-lsp, jdtls, starpls and `blood ls
 clangd and bash-language-server are configured but haven't.
 
 ## Inside another app
+
+![The editor in a Rust program](docs/embedded.png)
 
 The editor is also a C library with a Rust crate around it: see [`embed/`](embed/README.md).
 
@@ -109,7 +116,7 @@ A snapshot runs steps, then writes one frame with no window:
 ## Not there yet
 
 - No debugger: breakpoints are markers you can list and jump to, and nothing stops at them.
-- No code folding, multiple cursors, line wrapping or input-method composition.
-- Source control lists changed files; it can't show a diff or commit.
-- Files are re-parsed whole on each edit, and changes made outside the app aren't noticed.
+- No line wrapping or input-method composition.
+- Source control lists changed files and marks changed lines; it can't show a diff or commit.
+- Files are re-parsed whole on each edit.
 - On Linux the minimise button is grey, because the window library can't minimise.

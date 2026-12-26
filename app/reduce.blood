@@ -9,7 +9,8 @@ pub fn reduce(mut s: State, move action: Action, mut fx: tca.Effect<Action, Requ
     match move action {
         .Command(cmd) => command(mut s, cmd, mut fx)
         .Text(text) => typed(mut s, text, mut fx)
-        .Resize { w, h } => {
+        .Resize { w, h, scale } => {
+            s.scale = scale
             s.width = w
             s.height = h
         }
@@ -150,7 +151,7 @@ priv fn clamp_scroll(at: f32, content: f32, room: f32) -> f32 {
 priv fn scroll_by(mut s: State, dy: f32) {
     if s.active >= s.docs.len() { return }
     // The last line can scroll up to the middle, as in Xcode.
-    let content = s.docs[s.active].buffer.lines.len().to_f32() * s.line_height() + s.editor_height() * 0.5
+    let content = s.docs[s.active].rows().to_f32() * s.line_height() + s.editor_height() * 0.5
     s.docs[s.active].scroll = clamp_scroll(s.docs[s.active].scroll + dy, content, s.editor_height())
 }
 
@@ -187,7 +188,9 @@ priv fn show_caret(mut s: State) {
     if s.active >= s.docs.len() { return }
     let lh = s.line_height()
     let h = s.editor_height()
-    let y = s.docs[s.active].buffer.cursor.line.to_f32() * lh
+    // The caret can't be in a folded block.
+    while s.docs[s.active].hidden_by(s.docs[s.active].buffer.cursor.line) is .Some(f) { s.docs[s.active].folds.retain { x => x != f } }
+    let y = s.docs[s.active].row_of(s.docs[s.active].buffer.cursor.line).to_f32() * lh
     let top = s.docs[s.active].scroll
     let next = if y < top - h || y > top + h * 2.0 {
         y - h * 0.4
@@ -217,11 +220,16 @@ priv fn edited(mut s: State, mut fx: tca.Effect<Action, Request>) {
     show_caret(mut s)
 }
 
-/// Marks after an edit at line `at` took the file from `old` lines to `new`.
-pub fn moved(marks: Vec<u64>, at: u64, old: u64, new: u64) -> Vec<u64> {
+/// Where line `m` is after an edit below the first `kept` lines took the file from `old` lines to `new`.
+priv fn moved_line(m: u64, kept: u64, old: u64, new: u64) -> u64 {
+    if m < kept { m } else if new >= old { m + (new - old) } else { greater(m.saturating_sub(old - new), kept.saturating_sub(1)) }
+}
+
+/// Marks after an edit below the first `kept` lines took the file from `old` lines to `new`.
+pub fn moved(marks: Vec<u64>, kept: u64, old: u64, new: u64) -> Vec<u64> {
     let out: Vec<u64> = []
     for m in marks {
-        let to = if m <= at { m } else if new >= old { m + (new - old) } else { greater(m.saturating_sub(old - new), at) }
+        let to = moved_line(m, kept, old, new)
         if !out.contains(to) { out.push(to) }
     }
     out
@@ -240,14 +248,43 @@ priv fn edit(mut s: State, mut fx: tca.Effect<Action, Request>, change: (mut Buf
     s.help = .None
     let rev = s.docs[s.active].buffer.rev
     let lines = s.docs[s.active].buffer.lines.len()
-    let at = lesser(s.docs[s.active].buffer.cursor.line, s.docs[s.active].buffer.anchor.line)
+    let start = s.docs[s.active].buffer.range().0
+    let bare = !s.docs[s.active].buffer.has_selection()
     change(mut s.docs[s.active].buffer)
     let now = s.docs[s.active].buffer.lines.len()
+    // New lines at a line's very start push that line down.
+    let kept = if bare && start.col == 0 && now > lines { start.line } else { start.line + 1 }
     if now != lines {
-        s.docs[s.active].breakpoints = moved(s.docs[s.active].breakpoints, at, lines, now)
-        s.docs[s.active].bookmarks = moved(s.docs[s.active].bookmarks, at, lines, now)
+        s.docs[s.active].breakpoints = moved(s.docs[s.active].breakpoints, kept, lines, now)
+        s.docs[s.active].bookmarks = moved(s.docs[s.active].bookmarks, kept, lines, now)
+    }
+    if now != lines && !s.docs[s.active].folds.is_empty() {
+        let folds: Vec<(u64, u64)> = []
+        for f in s.docs[s.active].folds {
+            let from = moved_line(f.0, kept, lines, now)
+            let to = moved_line(f.1, kept, lines, now)
+            if from < to { folds.push((from, to)) }
+        }
+        s.docs[s.active].folds = move folds
     }
     if s.docs[s.active].buffer.rev != rev { edited(mut s, mut fx) } else { show_caret(mut s) }
+}
+
+/// Folds the block at the caret: the one its line opens, or else the nearest around it.
+priv fn fold(mut s: State) {
+    let i = s.active
+    let at = s.docs[i].buffer.cursor.line
+    let line = at + 1
+    while line > 0 {
+        line -= 1
+        let .Some(f) = block_of(s.docs[i].buffer.lines, line) else { continue }
+        if f.1 < at || s.docs[i].folds.contains(f) { continue }
+        s.docs[i].folds.push(f)
+        s.docs[i].folds.sort()
+        s.docs[i].buffer.place(Pos { line, col: s.docs[i].buffer.lines[line].len() }, false)
+        show_caret(mut s)
+        return
+    }
 }
 
 priv fn unit(s: State) -> str {
@@ -332,7 +369,7 @@ priv fn travel(mut s: State, forward: bool, mut fx: tca.Effect<Action, Request>)
 priv fn typed(mut s: State, text: str, mut fx: tca.Effect<Action, Request>) {
     match s.focus {
         .Editor => {
-            edit(mut s, mut fx) { mut b => b.type_text(text) }
+            edit(mut s, mut fx) { mut b => b.each { mut b => b.type_text(text) } }
             follow_completion(mut s, text, mut fx)
         }
         .Palette => {
@@ -390,7 +427,7 @@ priv fn pointer(mut s: State, press: Press, x: f32, y: f32, mut fx: tca.Effect<A
     if press is .Down { .. } { s.help = .None }
     let i = s.active
     let row = (if y + s.docs[i].scroll < 0.0 { 0.0 } else { y + s.docs[i].scroll }) / s.line_height()
-    let line = lesser(row.to_u64(), s.docs[i].buffer.lines.len() - 1)
+    let line = lesser(s.docs[i].line_at(row.to_u64()), s.docs[i].buffer.lines.len() - 1)
     let gutter = s.gutter()
     if press is .Down { .. } && x > s.editor_width() - MINIMAP && s.show_minimap {
         // The minimap draws two points a line.
@@ -402,11 +439,16 @@ priv fn pointer(mut s: State, press: Press, x: f32, y: f32, mut fx: tca.Effect<A
         s.docs[i].breakpoints = toggled(s.docs[i].breakpoints, line)
         return
     }
+    if press is .Down { .. } && s.docs[i].folds.find_index({ f => f.0 == line }) is .Some(k) {
+        // A click on the … after a folded line opens it.
+        let end = gutter + display_col(s.docs[i].buffer.lines[line], s.docs[i].buffer.lines[line].len()).saturating_sub(s.docs[i].across).to_f32() * s.cell()
+        if x > end { let _ = s.docs[i].folds.try_remove(k); return }
+    }
     let cell = ((if x > gutter { x - gutter } else { 0.0 }) / s.cell() + 0.5).to_u64() + s.docs[i].across
     let at = Pos { line, col: byte_col(s.docs[i].buffer.lines[line], cell) }
     match press {
         .Down { clicks, how } => {
-            s.docs[i].buffer.place(at, how is .Extend)
+            if how is .Add { s.docs[i].buffer.add_caret(at, at) } else { s.docs[i].buffer.place(at, how is .Extend) }
             if how is .Help { fx.run(.Hover { path: s.docs[i].path.clone(), at }); return }
             if how is .Jump { fx.run(.Define { path: s.docs[i].path.clone(), at }); return }
             s.dragging = true
@@ -437,7 +479,7 @@ pub const MINI_LINE: f32 = 3.0
 
 pub fn minimap_scroll(s: State) -> f32 {
     if s.active >= s.docs.len() { return 0.0 }
-    let lines = s.docs[s.active].buffer.lines.len().to_f32()
+    let lines = s.docs[s.active].rows().to_f32()
     let extra = lines * MINI_LINE + 12.0 - s.editor_height()
     let travel = lines * s.line_height() - s.editor_height() * 0.5
     if extra <= 0.0 || travel <= 0.0 { return 0.0 }
@@ -525,7 +567,7 @@ priv fn refill(mut s: State) {
         }
         .Actions => {
             for c in commands() {
-                if c.title.is_empty() { continue }
+                if c.title.is_empty() || (c.cmd is .Ask && s.frame is .Window) { continue }
                 rank(mut picks, query, Pick { title: c.title.clone(), detail: label_for(s.keymap, c.cmd), kind: .Keyword, matched: [], score: 0, does: .Do(c.cmd) })
             }
         }
@@ -754,12 +796,28 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
         .Go { how, extend } => {
             if how is .Up | .Down && !extend && list_step(mut s, how is .Down) { return }
             s.completion = .None
-            if in_editor { edit(mut s, mut fx) { mut b => b.go(how, extend, page) } }
+            if in_editor && has_doc {
+                // Moving by lines steps over what is folded.
+                let folds = s.docs[s.active].folds.clone()
+                edit(mut s, mut fx) { mut b => b.each { mut b =>
+                    b.go(how, extend, page)
+                    if how is .Up | .Down | .PageUp | .PageDown {
+                        let step: Move = if how is .Up | .PageUp { .Up } else { .Down }
+                        loop {
+                            let line = b.cursor.line
+                            let hidden = folds.find_index({ f => line > f.0 && line <= f.1 })
+                            if hidden is .None { break }
+                            b.go(step, extend, 1)
+                            if b.cursor.line == line { break }
+                        }
+                    }
+                } }
+            }
         }
         .Delete(how) => {
             if !in_editor { erase(mut s, mut fx); return }
             let step = if how is .LineStart && has_doc && s.docs[s.active].buffer.cursor.col == 0 { Move.Left } else { how }
-            edit(mut s, mut fx) { mut b => b.delete(step) }
+            edit(mut s, mut fx) { mut b => b.each { mut b => b.delete(step) } }
             if s.completion is .Some(_) { narrow(mut s) }
         }
         .Newline => {
@@ -768,7 +826,7 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
             match s.focus {
                 .Editor => {
                     let u = unit(s)
-                    edit(mut s, mut fx) { mut b => b.newline(u) }
+                    edit(mut s, mut fx) { mut b => b.each { mut b => b.newline(u) } }
                 }
                 .Find => next_hit(mut s, 1)
                 .Search => fx.run(.Search(s.search.clone()))
@@ -780,7 +838,7 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
             if !in_editor { return }
             let u = unit(s)
             edit(mut s, mut fx) { mut b =>
-                if b.has_selection() && b.range().0.line != b.range().1.line { b.indent(u, false) } else { b.insert(u) }
+                if b.has_selection() && b.range().0.line != b.range().1.line { b.indent(u, false) } else { b.each { mut b => b.insert(u) } }
             }
         }
         .Backtab | .ShiftLeft => {
@@ -802,6 +860,8 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
                 s.find = .None
             } else if s.focus is .Filter {
                 s.filter = ""
+            } else if in_editor && has_doc && !s.docs[s.active].buffer.more.is_empty() {
+                s.docs[s.active].buffer.more.clear()
             } else if in_editor && has_doc {
                 fx.run_as("complete", .Complete { path: s.docs[s.active].path.clone(), at: s.docs[s.active].buffer.cursor })
             }
@@ -817,8 +877,8 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
             s.docs[s.active].buffer.cursor = s.docs[s.active].buffer.target(Pos {}, .DocEnd, page)
         }
         .Copy | .Cut => if in_editor && has_doc && s.docs[s.active].buffer.has_selection() {
-            fx.run(.Copy(s.docs[s.active].buffer.selected()))
-            if cmd is .Cut { edit(mut s, mut fx) { mut b => b.insert("") } }
+            fx.run(.Copy(s.docs[s.active].buffer.all_selected()))
+            if cmd is .Cut { edit(mut s, mut fx) { mut b => b.each { mut b => b.insert("") } } }
         }
         .Paste => fx.run(.Paste)
         .Comment => {
@@ -861,6 +921,38 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
             fx.run(.Define { path: s.docs[s.active].path.clone(), at: s.docs[s.active].buffer.cursor })
         }
         .QuickHelp => if has_doc { fx.run(.Hover { path: s.docs[s.active].path.clone(), at: s.docs[s.active].buffer.cursor }) }
+        .Fold => if has_doc { fold(mut s) }
+        .Unfold => if has_doc {
+            let line = s.docs[s.active].buffer.cursor.line
+            s.docs[s.active].folds.retain { f => f.0 != line }
+        }
+        .FoldAll => if has_doc {
+            let i = s.active
+            for sym in s.docs[i].symbols.clone() {
+                if !(sym.kind is .Function | .Method) || sym.at.line >= s.docs[i].buffer.lines.len() { continue }
+                if block_of(s.docs[i].buffer.lines, sym.at.line) is .Some(f) && !s.docs[i].folds.contains(f) { s.docs[i].folds.push(f) }
+            }
+            s.docs[i].folds.sort()
+            // The caret goes to the line its function folded into.
+            while s.docs[i].hidden_by(s.docs[i].buffer.cursor.line) is .Some(f) { s.docs[i].buffer.place(Pos { line: f.0, col: s.docs[i].buffer.lines[f.0].len() }, false) }
+            show_caret(mut s)
+        }
+        .UnfoldAll => if has_doc {
+            s.docs[s.active].folds.clear()
+            show_caret(mut s)
+        }
+        .CaretUp | .CaretDown => if in_editor && has_doc {
+            let d = s.docs[s.active].buffer.clone()
+            let from = d.cursor
+            for m in d.more { from = if cmd is .CaretUp { if m.0 < from { m.0 } else { from } } else if from < m.0 { m.0 } else { from } }
+            let to = d.target(from, if cmd is .CaretUp { .Up } else { .Down }, 1)
+            if to.line != from.line { s.docs[s.active].buffer.add_caret(to, to) }
+            show_caret(mut s)
+        }
+        .NextOccurrence => if in_editor && has_doc {
+            s.docs[s.active].buffer.add_next()
+            show_caret(mut s)
+        }
         .References => if has_doc {
             let name = s.docs[s.active].buffer.word()
             if !name.is_empty() { fx.run(.Refer { path: s.docs[s.active].path.clone(), at: s.docs[s.active].buffer.cursor, name }) }
@@ -920,5 +1012,11 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
         .Smaller => if s.font_size > 8.0 { s.font_size -= 1.0 }
         .ActualSize => s.font_size = 13.0
         .Fullscreen => fx.run(.Fullscreen)
+        .Ask => if has_doc {
+            // The selection, or the caret's line.
+            let (from, to) = s.docs[s.active].buffer.range()
+            let text = if from == to { s.docs[s.active].buffer.lines[from.line].clone() } else { s.docs[s.active].buffer.selected() }
+            fx.run(.Ask { path: s.docs[s.active].path.clone(), from: from.line, to: to.line, text })
+        }
     }
 }

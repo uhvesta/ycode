@@ -17,6 +17,8 @@ pub struct Buffer {
     pub cursor: Pos = Pos {}
     /// The other end of the selection; equal to `cursor` when nothing is selected.
     pub anchor: Pos = Pos {}
+    /// Further carets, each with its anchor.
+    pub more: Vec<(Pos, Pos)> = []
     pub rev: u64 = 1
     pub saved_rev: u64 = 1
     priv undo: Vec<Change> = []
@@ -164,6 +166,91 @@ priv fn shifted(p: Pos, c: Change) -> Pos {
     if p.line == old.line { Pos { line: new.line, col: new.col + (p.col - old.col) } } else { Pos { line: p.line + new.line - old.line, col: p.col } }
 }
 
+/// Runs `work` at every caret, last to first, and undoes as one change. Carets that meet become
+/// one.
+pub fn Buffer.each(mut b: Buffer, work: (mut Buffer) -> ()) {
+    if b.more.is_empty() { work(mut b); return }
+    let carets = b.more.clone()
+    let _ = try carets.insert(0, (b.cursor, b.anchor))
+    // The first of these is the main caret, wherever sorting puts it.
+    let order: Vec<u64> = []
+    for i in 0..carets.len() { order.push(i) }
+    order.sort_by { x, y => carets[y].0.cmp(carets[x].0) }
+    b.more.clear()
+    let whole = b.undo.len()
+    for k in 0..order.len() {
+        let i = order[k]
+        b.cursor = b.clamp(carets[i].0)
+        b.anchor = b.clamp(carets[i].1)
+        b.goal = .None
+        let made = b.undo.len()
+        work(mut b)
+        for c in made..b.undo.len() {
+            b.undo[c].joins = c > whole
+            for j in 0..k {
+                let o = order[j]
+                carets[o] = (shifted(carets[o].0, b.undo[c]), shifted(carets[o].1, b.undo[c]))
+            }
+        }
+        carets[i] = (b.cursor, b.anchor)
+    }
+    b.cursor = b.clamp(carets[0].0)
+    b.anchor = b.clamp(carets[0].1)
+    for i in 1..carets.len() {
+        let one = (b.clamp(carets[i].0), b.clamp(carets[i].1))
+        if one.0 != b.cursor && b.more.find_index({ m => m.0 == one.0 }) is .None { b.more.push(one) }
+    }
+}
+
+/// Adds a caret; one already there goes instead.
+pub fn Buffer.add_caret(mut b: Buffer, at: Pos, anchor: Pos) {
+    let p = b.clamp(at)
+    if p == b.cursor { return }
+    if b.more.find_index({ m => m.0 == p }) is .Some(i) { let _ = b.more.try_remove(i); return }
+    b.more.push((p, b.clamp(anchor)))
+}
+
+/// Selects the word at the caret, or else the next place the selected text stands, as well.
+pub fn Buffer.add_next(mut b: Buffer) {
+    if !b.has_selection() {
+        let (from, to) = b.word_at(b.cursor)
+        b.anchor = from
+        b.cursor = to
+        return
+    }
+    let text = b.selected()
+    if text.contains("\n") { return }
+    let last = b.cursor
+    for m in b.more { if last < m.0 { last = m.0 } }
+    let all: Vec<Pos> = []
+    for i in 0..b.lines.len() {
+        let at: u64 = 0
+        while (try b.lines[i].find_from(text, at)).ok() is .Some(hit) {
+            all.push(Pos { line: i, col: hit })
+            at = hit + text.len()
+        }
+    }
+    let n = all.len()
+    let first = all.find_index({ p => !(p < last) }) ?? 0
+    for k in 0..n {
+        let from = all[(first + k) % n]
+        let to = Pos { line: from.line, col: from.col + text.len() }
+        if to == b.cursor || b.more.find_index({ m => m.0 == to }) is .Some(_) { continue }
+        b.more.push((to, from))
+        return
+    }
+}
+
+/// What every caret has selected, a line each, in order.
+pub fn Buffer.all_selected(b: Buffer) -> str {
+    let list = b.more.clone()
+    list.push((b.cursor, b.anchor))
+    list.sort()
+    let parts: Vec<str> = []
+    for c in list { parts.push(if c.0 < c.1 { b.slice(c.0, c.1) } else { b.slice(c.1, c.0) }) }
+    std.text.join(parts, "\n")
+}
+
 /// Takes the text a file has on disk, changing only the lines that differ, so the caret stays
 /// and undo goes back.
 pub fn Buffer.take_disk(mut b: Buffer, text: str) {
@@ -188,6 +275,7 @@ pub fn Buffer.insert(mut b: Buffer, text: str) {
 }
 
 pub fn Buffer.undo_last(mut b: Buffer) {
+    b.more.clear()
     loop {
         let .Some(c) = b.undo.try_pop() else { break }
         let joins = c.joins
@@ -200,6 +288,7 @@ pub fn Buffer.undo_last(mut b: Buffer) {
 }
 
 pub fn Buffer.redo_last(mut b: Buffer) {
+    b.more.clear()
     loop {
         let .Some(c) = b.redo.try_pop() else { break }
         splice(mut b, c.at, end_of(c.at, c.removed), c.inserted)
@@ -305,6 +394,7 @@ pub fn Buffer.go(mut b: Buffer, how: Move, extend: bool, page: u64) {
 }
 
 pub fn Buffer.place(mut b: Buffer, p: Pos, extend: bool) {
+    b.more.clear()
     b.cursor = b.clamp(p)
     if !extend { b.anchor = b.cursor }
     b.goal = .None

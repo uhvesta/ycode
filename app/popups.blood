@@ -37,7 +37,7 @@ pub fn palette(s: State, c: Chrome, p: Palette, mut v: ui.View<Action>) {
                 if p.query.is_empty() { write(mut v, 52.0, 0.0, w - 70.0, 56.0, hint, c.faint, font) } else { write(mut v, 52.0, 0.0, w - 70.0, 56.0, p.query, c.text, font) }
                 let tw = if p.query.is_empty() { 0.0 } else { v.measure_text(p.query, font) }
                 fill(mut v, 53.0 + tw, 15.0, 1.5, 26.0, c.accent, 0.5)
-                if shown > 0 { fill(mut v, 0.0, 55.5, w, 0.5, c.popup_line, 0.0) }
+                if shown > 0 { rule(mut v, s, 0.0, 55.5, w, 0.5, c.popup_line) }
                 icon(mut v, "i", .Search, 22.0, c.dim)
             }
             v.spacer("gap", .Fill, fixed(5.0))
@@ -84,7 +84,7 @@ pub fn completion_list(s: State, c: Chrome, done: Completion, mut v: ui.View<Act
     let h = shown.to_f32() * row + 8.0 + foot
     let top = s.toolbar() + TABS + JUMP + (if s.find is .Some(_) { FIND } else { 0.0 })
     let x = (if s.show_navigator { NAVIGATOR } else { 0.0 }) + s.gutter() + display_col(d.buffer.lines[done.from.line], done.from.col).saturating_sub(d.across).to_f32() * s.cell() - 34.0
-    let y = top + (done.from.line.to_f32() + 1.0) * lh - d.scroll + 3.0
+    let y = top + (d.row_of(done.from.line).to_f32() + 1.0) * lh - d.scroll + 3.0
     if y + h > s.height - STATUS { y = y - h - lh - 6.0 }
     let word = if d.buffer.cursor.col >= done.from.col { d.buffer.lines[done.from.line][done.from.col..d.buffer.cursor.col].clone() } else { "" }
     v.col("completion", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y } }) { mut v =>
@@ -122,7 +122,7 @@ pub fn completion_list(s: State, c: Chrome, done: Completion, mut v: ui.View<Act
                 v.describe(0, item.label)
             }
             v.row("foot", ui.Box { w: .Fill, h: fixed(foot + 4.0) }) { mut v =>
-                fill(mut v, 0.0, 3.5, w, 0.5, c.popup_line, 0.0)
+                rule(mut v, s, 0.0, 3.5, w, 0.5, c.popup_line)
                 let item = done.all[done.shown[done.selected]].clone()
                 let text = if item.detail.is_empty() { item.label } else { item.detail.split("\n")[0].clone() }
                 let shown_text = fit(mut v, text, w - 24.0, ink(11.5, 0))
@@ -146,6 +146,24 @@ priv fn wrap(mut v: ui.View<Action>, text: str, room: f32, font: ui.Font, mut ou
     out.push(move line)
 }
 
+/// Prose without its Markdown marks: a link keeps only its words.
+pub fn plain(text: str) -> str {
+    let t = std.text.replace(std.text.replace(text, "**", ""), "`", "")
+    let out = std.text.Builder.new()
+    let at: u64 = 0
+    while (try t.find_from("](", at)).ok() is .Some(mid) {
+        let open = mid
+        while open > at && t.byte(open - 1) != '[' { open -= 1 }
+        let end = (try t.find_from(")", mid)).ok()
+        if open == at || end is .None { out.push_str(t[at..mid + 2]); at = mid + 2; continue }
+        out.push_str(t[at..open - 1])
+        out.push_str(t[open..mid])
+        at = (end ?? mid) + 1
+    }
+    out.push_str(t[at..])
+    out.finish()
+}
+
 /// What the language server says about the symbol at the caret: its declaration as code, then
 /// its documentation.
 pub fn quick_help(s: State, c: Chrome, help: Help, mut v: ui.View<Action>) {
@@ -157,12 +175,12 @@ pub fn quick_help(s: State, c: Chrome, help: Help, mut v: ui.View<Action>) {
     let rows: Vec<(str, bool)> = []
     let fenced = false
     for line in help.text.split("\n") {
-        let t = line.trim_end()
+        let t = printable(line.trim_end())
         if t.starts_with("```") { fenced = !fenced; continue }
         if t == "---" || (t.is_empty() && (rows.is_empty() || rows[rows.len() - 1].0.is_empty())) { continue }
         let part: Vec<str> = []
         // Prose loses its Markdown marks.
-        wrap(mut v, if fenced { t.clone() } else { std.text.replace(std.text.replace(t, "**", ""), "`", "") }, w - 32.0, if fenced { code } else { text }, mut part)
+        if fenced { part.push(fit(mut v, t, w - 32.0, code)) } else { wrap(mut v, plain(t), w - 32.0, text, mut part) }
         for p in part { rows.push((p.clone(), fenced)) }
     }
     while rows.len() > 0 && rows[rows.len() - 1].0.is_empty() { let _ = rows.try_pop() }
@@ -176,7 +194,7 @@ pub fn quick_help(s: State, c: Chrome, help: Help, mut v: ui.View<Action>) {
     let x = (if s.show_navigator { NAVIGATOR } else { 0.0 }) + s.gutter() + display_col(d.buffer.lines[from.line], from.col).saturating_sub(d.across).to_f32() * s.cell() - 16.0
     if x + w > s.width - 8.0 { x = s.width - 8.0 - w }
     if x < 8.0 { x = 8.0 }
-    let y = s.toolbar() + TABS + JUMP + (if s.find is .Some(_) { FIND } else { 0.0 }) + (from.line.to_f32() + 1.0) * lh - d.scroll + 4.0
+    let y = s.toolbar() + TABS + JUMP + (if s.find is .Some(_) { FIND } else { 0.0 }) + (d.row_of(from.line).to_f32() + 1.0) * lh - d.scroll + 4.0
     if y + h > s.height - STATUS { y = y - h - lh - 8.0 }
     v.col("help", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: if y < 8.0 { 8.0 } else { y } } }) { mut v =>
         let style = v.style(popup_style(c, 9.0))

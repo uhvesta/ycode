@@ -107,6 +107,8 @@ pub struct Driver {
     priv want_paste: bool = false
     /// Files saved since the host last asked, for a host that embeds the editor.
     pub saved: Vec<str> = []
+    /// Code the user asked the host about, as JSON events.
+    pub asks: Vec<str> = []
 }
 
 /// Reads every file's symbols: they feed Open Quickly, and tell the project's names from a
@@ -199,6 +201,10 @@ priv fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, st
         .Copy(text) => d.clip = .Some(text.clone())
         .Paste => d.want_paste = true
         .Fullscreen => ()
+        // A window of its own has nobody to ask.
+        .Ask { path, from, to, text } => if d.store.state.frame is .Panel {
+            d.asks.push("{\"event\":\"ask\",\"path\":${quote(path)},\"line\":${from + 1},\"end_line\":${to + 1},\"text\":${quote(text)}}")
+        }
     }
 }
 
@@ -285,16 +291,16 @@ priv fn Driver.stop(mut d: Driver) needs { std.sys.Process } {
 }
 
 /// A driver without its reducer: data that a host's handle can hold between calls.
-pub struct ParkedDriver { store: tca.Parked<State, Request>, syntax: Syntax, servers: Vec<Server>, absent: Vec<str>, bases: Map<str, str>, stamps: Map<str, Stamp>, looked: u64, walked: u64, running: Vec<std.sys.IoChild>, partial: std.bytes.Bytes, clip: Option<str>, want_paste: bool, saved: Vec<str> }
+pub struct ParkedDriver { store: tca.Parked<State, Request>, syntax: Syntax, servers: Vec<Server>, absent: Vec<str>, bases: Map<str, str>, stamps: Map<str, Stamp>, looked: u64, walked: u64, running: Vec<std.sys.IoChild>, partial: std.bytes.Bytes, clip: Option<str>, want_paste: bool, saved: Vec<str>, asks: Vec<str> }
 
 pub fn Driver.park(move d: Driver) -> ParkedDriver {
-    let Driver { store, syntax, servers, absent, bases, stamps, looked, walked, running, partial, clip, want_paste, saved } = move d
-    ParkedDriver { store: store.park(), syntax, servers, absent, bases, stamps, looked, walked, running, partial, clip, want_paste, saved }
+    let Driver { store, syntax, servers, absent, bases, stamps, looked, walked, running, partial, clip, want_paste, saved, asks } = move d
+    ParkedDriver { store: store.park(), syntax, servers, absent, bases, stamps, looked, walked, running, partial, clip, want_paste, saved, asks }
 }
 
 pub fn ParkedDriver.wake(move p: ParkedDriver) -> Driver {
-    let ParkedDriver { store, syntax, servers, absent, bases, stamps, looked, walked, running, partial, clip, want_paste, saved } = move p
-    Driver { store: store.wake(reduce), syntax, servers, absent, bases, stamps, looked, walked, running, partial, clip, want_paste, saved }
+    let ParkedDriver { store, syntax, servers, absent, bases, stamps, looked, walked, running, partial, clip, want_paste, saved, asks } = move p
+    Driver { store: store.wake(reduce), syntax, servers, absent, bases, stamps, looked, walked, running, partial, clip, want_paste, saved, asks }
 }
 
 /// Takes what was copied since the last call.
@@ -347,7 +353,9 @@ pub fn Driver.listen(mut d: Driver) -> bool needs { std.sys.Fs, std.sys.Clock, s
                     let hits: Vec<Hit> = []
                     let path = ""
                     let lines: Vec<str> = []
-                    for p in places {
+                    let sorted = places.clone()
+                    sorted.sort_by { a, b => if a.path == b.path { a.from.0.cmp(b.from.0) } else { a.path.cmp(b.path) } }
+                    for p in sorted {
                         if p.path != path {
                             path = p.path.clone()
                             lines = d.lines_of(path)
@@ -394,7 +402,7 @@ pub fn Driver.listen(mut d: Driver) -> bool needs { std.sys.Fs, std.sys.Clock, s
 }
 
 /// Makes a rename's edits: open files change in their tabs, unsaved, and the others on disk.
-priv fn Driver.apply(mut d: Driver, all: Vec<FileEdit>) needs { std.sys.Fs } {
+priv fn Driver.apply(mut d: Driver, all: Vec<FileEdit>) needs { std.sys.Fs, std.sys.Process } {
     let paths: Vec<str> = []
     for e in all { if !paths.contains(e.at.path) { paths.push(e.at.path.clone()) } }
     for path in paths {
@@ -409,6 +417,7 @@ priv fn Driver.apply(mut d: Driver, all: Vec<FileEdit>) needs { std.sys.Fs } {
         b.replace_all(edits)
         if (try std.sys.Fs.write_atomic(path, std.bytes.of_str(b.text()))) is .Err(e) { d.store.send(.Printed("can't save $path: ${e.kind}")) }
     }
+    d.store.send(.Changed(read_changes(d.store.state.root)))
 }
 
 priv fn Driver.lines_of(d: Driver, path: str) -> Vec<str> needs { std.sys.Fs } {
@@ -459,7 +468,7 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { ui.WindowHost, ts.Sys, std
                 sh.window_with(.Main, d.store.state.project, ui.app.WindowSpec {
                     kind: .Standard { initial_size: size, min: .Some(ui.app.Size { w: 760.0, h: 420.0 }), toolbar: .Unified {} }, theme, capacity: 2048,
                 })
-                sh.on_change { info => .Resize { w: info.w, h: info.h } }
+                sh.on_change { info => .Resize { w: info.w, h: info.h, scale: info.scale } }
                 sh.every("driver", std.time.millis(if soon { 33 } else { 500 }), .Tick)
             },
             { _, _, mut v => draw(d.store.state, mut v) },
