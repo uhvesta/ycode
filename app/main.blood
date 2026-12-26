@@ -1741,6 +1741,13 @@ priv fn step(mut d: Driver, text: str) needs { ts.Sys, std.sys.Env, std.sys.Unix
         return
     }
     if name == "scroll" { d.store.send(.Scroll((try std.num.parse_f32(rest)).ok() ?? 0.0)); return }
+    if name == "peek_at" || name == "peek_menu" {
+        // At a word of the peek on top.
+        let where_: Option<(f32, f32)> = .None
+        if d.store.state.peek is .Some(p) { for i in 0..p.lines.len() { if where_ is .None && (try p.lines[i].text.find(rest)).ok() is .Some(at) { where_ = .Some((PEEK_CODE + (display_col(p.lines[i].text, at).to_f32() + 0.5) * d.store.state.cell(), 8.0 + i.to_f32() * d.store.state.line_height() - p.scroll)) } } }
+        if where_ is .Some((x, y)) { d.store.send(.PeekPress { x, y, how: .Some(if name == "peek_menu" { .Menu } else { .Plain }) }) } else { say("$text: no such word") }
+        return
+    }
     if name == "point" || name == "press" || name == "jump" || name == "rest" {
         // At line N of the review's new side, or a line that is gone with -N, over a word.
         let parts = rest.split(":")

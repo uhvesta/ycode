@@ -152,7 +152,9 @@ pub struct Help { pub path: str, pub at: ycode.Pos, pub lines: Vec<HelpLine> }
 pub struct HelpLine { pub text: str, pub code: bool, pub spans: Vec<Span> = [] }
 
 /// A definition shown under the line that asked for it.
-pub struct Peek { pub path: str, pub at: ycode.Pos, pub lines: Vec<HelpLine>, pub from: u64, pub scroll: f32 = 0.0 }
+pub struct Peek { pub path: str, pub at: ycode.Pos, pub lines: Vec<HelpLine>, pub from: u64, pub scroll: f32 = 0.0,
+    /// The name picked in it, and the peeks it was reached through, the first one first.
+    pub word: Option<Seen> = .None, pub under: Vec<Peek> = [] }
 
 /// One function in a call tree. `item` is what the language server calls it by.
 @derive(Eq, Show)
@@ -538,6 +540,9 @@ pub enum Action {
     ScrollPeek(f32)
     OpenPeek
     ClosePeek
+    PeekPress { x: f32, y: f32, how: Option<Click> }
+    /// Goes back to one of the peeks under the one on top.
+    PeekBack(u64)
     /// The function a call tree starts from.
     CallRoot(CallNode)
     /// The functions under node `id`.

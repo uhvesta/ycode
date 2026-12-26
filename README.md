@@ -175,6 +175,7 @@ are menus: a folder lists what is in it, and typing narrows the list.
 | ⌘-click, ⌃⌘-click | A menu for a name (definition, callers, references…), or straight to its definition; where it is declared, its uses |
 | Resting on a name | Its declaration, its documentation and where it is defined |
 | ⌃⇧⌘J, ⌃6 | Peek at a definition in place, jump to a symbol in the file |
+| In a peek | ⌘-click a name, or click it and press ⌃⇧⌘J, to peek further; ⎋ goes back one, ⇧⎋ closes them all |
 | ⌃⇧⌘H, ⌃⇧⌘G | Who calls this and what it calls, as a list or a graph |
 | ⌥⇧⌘↩ | Review changes: the working tree, a commit or a patch |
 | ⌥⌘N | New pull request, on this machine |

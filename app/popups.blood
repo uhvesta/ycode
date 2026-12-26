@@ -135,10 +135,12 @@ pub fn completion_list(s: State, c: Chrome, done: Completion, mut v: ui.View<Act
     }
 }
 
-/// The definition of what is at the caret, in a card under its line.
-pub fn peek_card(s: State, c: Chrome, p: Peek, mut v: ui.View<Action>) {
+pub const PEEK_HEAD: f32 = 28.0
+
+/// Where a peek's card is in the window: its left, top, width and height.
+pub fn State.peek_box(s: State, p: Peek) -> Option<(f32, f32, f32, f32)> {
     // Under its line, or all the rows of one that wraps.
-    let line: Option<(f32, f32)> = if s.in_review() { match s.card_at(Pos {}) { .Some(k) => .Some((k.1, k.2)), .None => .None } } else {
+    let line: Option<(f32, f32)> = if s.in_review() { match s.code_at(Pos {}) { .Some(k) => .Some((k.1, k.2)), .None => .None } } else {
         match s.doc() {
             .Some(d) => {
                 let from = s.toolbar() + TABS + JUMP + (if s.find is .Some(_) { FIND } else { 0.0 }) + d.row_of(d.buffer.cursor.line).to_f32() * s.line_height() - d.scroll
@@ -147,36 +149,71 @@ pub fn peek_card(s: State, c: Chrome, p: Peek, mut v: ui.View<Action>) {
             .None => .None
         }
     }
-    let .Some((over, under)) = line else { return }
-    let lh = s.line_height()
-    let t = s.colors()
-    let head: f32 = 28.0
-    let shown = lesser(p.lines.len(), PEEK_ROWS)
-    let h = head + shown.to_f32() * lh + 12.0
+    let .Some((over, under)) = line else { return .None }
+    let h = PEEK_HEAD + lesser(p.lines.len(), PEEK_ROWS).to_f32() * s.line_height() + 12.0
     let left = (if s.show_navigator { NAVIGATOR } else { 0.0 }) + 14.0
     let w = s.editor_width() - 28.0 - (if s.in_review() { STRIP } else if s.show_minimap { MINIMAP } else { 0.0 })
     let top = s.toolbar() + TABS + JUMP + (if s.find is .Some(_) { FIND } else { 0.0 })
     let y = under + 4.0
     if y + h > top + s.editor_height() { y = over - h - 4.0 }
+    if y < top { y = top + 4.0 }
+    .Some((left, y, w, h))
+}
+
+/// The definition of what is at the caret, in a card under its line. With several on top of each
+/// other, the last is on show and its bar has the way back.
+pub fn peek_card(s: State, c: Chrome, p: Peek, mut v: ui.View<Action>) {
+    let .Some((left, y, w, h)) = s.peek_box(p) else { return }
+    let lh = s.line_height()
+    let t = s.colors()
+    let head = PEEK_HEAD
+    let shown = lesser(p.lines.len(), PEEK_ROWS)
     // In a review, whether this is part of what changed is worth knowing.
     let fresh = s.fresh_lines(p.path)
-    if y < top { y = top + 4.0 }
     v.col("peek", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top: y } }) { mut v =>
         let look = popup_style(c, 9.0)
         look.bg = .Some(tint(t.bg, c.accent, 0.05))
         look.border = .Some(c.accent)
         look.border_w = 1.0
         v.col("card", ui.Box { w: fixed(w), h: fixed(h), style: v.style(look) }) { mut v =>
-            v.row("head", ui.Box { w: .Fill, h: fixed(head), align: .Center, gap: 6.0, style: v.style(ui.Style { bg: .Some(c.bar) }), pad: ui.Insets { right: 8.0 } }) { mut v =>
-                file_icon(mut v, 12.0, 7.5, 13.0, s.langs, lang_for(s.langs, p.path))
+            v.row("head", ui.Box { w: .Fill, h: fixed(head), align: .Center, gap: 6.0, style: v.style(ui.Style { bg: .Some(c.bar) }), pad: ui.Insets { left: 8.0, right: 8.0 } }) { mut v =>
+                let small = ink(11.5, 0)
+                let deep = p.under.len()
+                // The last few it was reached through; the first is always a step away with the others closed.
+                let from = deep.saturating_sub(3)
+                let x: f32 = 12.0
+                if deep > 0 {
+                    icon_button(mut v, "back", .Back, 11.0, 22.0, 20.0, c.dim, c.hover, tip(s, "Previous Peek", .Escape), .PeekBack(deep - 1))
+                    x = 34.0
+                    if from > 0 { v.row("more", ui.Box { w: fixed(12.0), h: .Fill }) { mut v => write(mut v, 0.0, 0.0, 14.0, head, "…", c.faint, small); v.spacer("pad", fixed(1.0), .Fill) }; x += 18.0 }
+                }
+                for i in from..deep {
+                    let name = p.under[i].title()
+                    let nw = v.measure_text(name, small)
+                    v.row_ix(i, ui.Box { w: fixed(nw + 14.0), h: fixed(20.0), style: v.style(ui.Style { hover_bg: .Some(c.hover), radius: 5.0 }) }) { mut v =>
+                        write(mut v, 2.0, 0.0, nw + 2.0, 20.0, name, c.dim, small)
+                        write(mut v, nw + 6.0, 0.0, 10.0, 20.0, "›", c.faint, small)
+                        v.spacer("pad", fixed(1.0), .Fill)
+                    }
+                    v.on_click(.PeekBack(i))
+                    v.describe(0, "Back to $name")
+                    x += nw + 20.0
+                }
                 let font = ink(12.0, 2)
-                let name = base_name(p.path)
+                let name = if deep > 0 { p.title() } else { base_name(p.path) }
                 let nw = v.measure_text(name, font)
-                write(mut v, 32.0, 0.0, nw + 4.0, head, name, c.text, font)
-                write(mut v, 42.0 + nw, 0.0, w - nw - 170.0, head, "${s.relative(p.path)}:${p.at.line + 1}${if fresh.contains(p.at.line + 1) { "  ·  new in this change" } else { "" }}", c.dim, ink(11.5, 0))
+                let rest = "${s.relative(p.path)}:${p.at.line + 1}${if fresh.contains(p.at.line + 1) { "  ·  new in this change" } else { "" }}"
+                let room = w - x - nw - 130.0
+                let said = if room > 60.0 { fit(mut v, rest, room, small) } else { "" }
+                v.row("here", ui.Box { w: fixed(nw + 34.0 + greater_f(room, 0.0)), h: .Fill }) { mut v =>
+                    file_icon(mut v, 2.0, 7.5, 13.0, s.langs, lang_for(s.langs, p.path))
+                    write(mut v, 22.0, 0.0, nw + 4.0, head, name, c.text, font)
+                    write(mut v, 32.0 + nw, 0.0, greater_f(room, 0.0), head, said, c.dim, small)
+                    v.spacer("pad", fixed(1.0), .Fill)
+                }
                 v.space()
                 push_button(mut v, c, "open", "Open", 54.0, false, .OpenPeek)
-                icon_button(mut v, "x", .Close, 9.0, 20.0, 20.0, c.dim, c.hover, tip(s, "Close", .Escape), .ClosePeek)
+                icon_button(mut v, "x", .Close, 9.0, 20.0, 20.0, c.dim, c.hover, tip(s, if deep > 0 { "Close All" } else { "Close" }, .ClosePeeks), .ClosePeek)
             }
             v.stack("code", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
                 let cell = s.cell()
@@ -188,17 +225,28 @@ pub fn peek_card(s: State, c: Chrome, p: Peek, mut v: ui.View<Action>) {
                     if fresh.contains(p.from + i + 1) { fill(mut v, 0.0, y, w, lh, tint(t.bg, c.ok, 0.13), 0.0) }
                     if p.from + i == p.at.line { fill(mut v, 0.0, y, w, lh, tint(t.bg, c.accent, 0.2), 0.0) }
                     write(mut v, 0.0, y, 42.0, lh, "${p.from + i + 1}", t.colors[T_COMMENT], small)
-                    if p.lines[i].spans.is_empty() { run(mut v, 58.0, y, lh, cell, see, 0, p.lines[i].text, t.colors[T_PLAIN], ink(s.font_size, ui.FACE_MONO)) }
+                    if p.word is .Some(k) && k.at.line == p.from + i {
+                        let a = display_col(k.text, k.at.col)
+                        fill(mut v, PEEK_CODE + a.to_f32() * cell - 2.0, y + 1.0, (display_col(k.text, k.to) - a).to_f32() * cell + 4.0, lh - 2.0, c.accent.with_alpha(0.28), 4.0)
+                    }
+                    if p.lines[i].spans.is_empty() { run(mut v, PEEK_CODE, y, lh, cell, see, 0, p.lines[i].text, t.colors[T_PLAIN], ink(s.font_size, ui.FACE_MONO)) }
                     for sp in p.lines[i].spans {
                         let from = sp.start.to_u64()
                         let tok = sp.tok.to_u64()
-                        run(mut v, 58.0, y, lh, cell, see, display_col(p.lines[i].text, from), p.lines[i].text[from..sp.end.to_u64()].clone(), t.colors[tok], ink(s.font_size, if t.bold[tok] { FACE_CODE_BOLD } else { ui.FACE_MONO }))
+                        run(mut v, PEEK_CODE, y, lh, cell, see, display_col(p.lines[i].text, from), p.lines[i].text[from..sp.end.to_u64()].clone(), t.colors[tok], ink(s.font_size, if t.bold[tok] { FACE_CODE_BOLD } else { ui.FACE_MONO }))
                     }
                 }
                 v.spacer("fill", .Fill, .Fill)
             }
+            v.on_input { move e =>
+                match e.kind {
+                    .Down { .. } => .Send(.PeekPress { x: e.x, y: e.y, how: .Some(click_of(e.mods)) })
+                    .Move if e.mods.cmd && !e.mods.opt && !e.mods.shift => .Send(.PeekPress { x: e.x, y: e.y, how: .None })
+                    .Wheel { dy, .. } => .Send(.ScrollPeek(dy))
+                    _ => .Pass
+                }
+            }
         }
-        v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.ScrollPeek(dy)), _ => .Pass } }
     }
 }
 

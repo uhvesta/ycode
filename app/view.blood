@@ -29,8 +29,8 @@ pub fn draw(s: State, mut v: ui.View<Action>) {
             if s.show_inspector { inspector(s, c, mut v) }
         }
         if s.completion is .Some(done) { completion_list(s, c, done, mut v) }
-        if s.help is .Some(help) { quick_help(s, c, help, mut v) }
         if s.peek is .Some(p) && (s.in_review() || s.graph is .None) { peek_card(s, c, p, mut v) }
+        if s.help is .Some(help) { quick_help(s, c, help, mut v) }
         if s.menu is .Some(m) && (s.in_review() || s.graph is .None) { code_menu_card(s, c, m, mut v) }
         if s.offer && !s.in_review() && s.graph is .None { offer_chip(s, c, mut v) }
         if s.crumbs is .Some(m) { crumbs_card(s, c, m, mut v) }

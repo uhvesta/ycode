@@ -86,6 +86,7 @@ pub enum Cmd {
     Breakpoints
     /// The definition, without leaving the line.
     PeekDefinition
+    ClosePeeks
     /// The file's symbols, to pick one from.
     Symbols
     CallHierarchy
@@ -172,7 +173,7 @@ pub fn commands() -> Vec<Command> {
         ("bigger", "Increase Font Size", .Bigger), ("smaller", "Decrease Font Size", .Smaller), ("actual_size", "Reset Font Size", .ActualSize),
         ("fullscreen", "Enter Full Screen", .Fullscreen), ("ask", "Ask About Selection", .Ask),
         ("pause", "Pause or Continue", .PauseOrContinue), ("step_over", "Step Over", .Debug(.Over)), ("step_into", "Step Into", .Debug(.Into)), ("step_out", "Step Out", .Debug(.Out)), ("breakpoints", "Activate or Deactivate Breakpoints", .Breakpoints),
-        ("peek", "Peek Definition", .PeekDefinition), ("symbols", "Jump to Symbol in File…", .Symbols), ("call_hierarchy", "Find Call Hierarchy", .CallHierarchy), ("call_graph", "Show Call Graph of File", .CallGraph),
+        ("peek", "Peek Definition", .PeekDefinition), ("close_peeks", "Close All Peeks", .ClosePeeks), ("symbols", "Jump to Symbol in File…", .Symbols), ("call_hierarchy", "Find Call Hierarchy", .CallHierarchy), ("call_graph", "Show Call Graph of File", .CallGraph),
         ("review", "Show or Hide Code Review", .Review), ("review_patch", "Review the Patch in This Tab", .ReviewPatch), ("review_paste", "Review a Patch from the Clipboard", .ReviewPaste),
         ("review_mode", "Review Side by Side or in One Column", .ReviewMode), ("review_hunks", "Review the Full File or Only Its Changes", .ReviewHunks), ("new_pull", "New Pull Request…", .NewPull), ("review_done", "Copy Review Comments", .ReviewDone), ("submit", "", .Submit),
         ("terminal", "Show or Hide Terminals", .Terminal), ("terminal_beside", "Show or Hide Terminals Beside the Code", .TerminalBeside), ("new_terminal", "New Terminal", .NewTerminal),

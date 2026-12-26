@@ -92,6 +92,7 @@
   ["cmd+opt+j", "filter_navigator"],
   ["ctrl+space", "complete"],
   ["escape", "escape"],
+  ["shift+escape", "close_peeks"],
   ["cmd+b", "build"],
   ["cmd+r", "run"],
   ["cmd+.", "stop"],

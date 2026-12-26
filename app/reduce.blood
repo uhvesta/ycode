@@ -23,7 +23,7 @@ priv fn fit_review(mut s: State) {
 
 priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Action, Request>) {
     match move action {
-        .Command(cmd) => { s.offer = false; if s.crumbs is .Some(_) && crumb_command(mut s, cmd, mut fx) { return }; if !pull_command_in(mut s, cmd, mut fx) && !(s.in_review() && s.focus is .Editor && s.palette is .None && s.menu is .None && review_command(mut s, cmd, mut fx)) && !remark_command(mut s, cmd, mut fx) && !term_command(mut s, cmd, mut fx) { command(mut s, cmd, mut fx) } }
+        .Command(cmd) => { s.offer = false; if s.crumbs is .Some(_) && crumb_command(mut s, cmd, mut fx) { return }; if peek_command(mut s, cmd, mut fx) { return }; if !pull_command_in(mut s, cmd, mut fx) && !(s.in_review() && s.focus is .Editor && s.palette is .None && s.menu is .None && review_command(mut s, cmd, mut fx)) && !remark_command(mut s, cmd, mut fx) && !term_command(mut s, cmd, mut fx) { command(mut s, cmd, mut fx) } }
         .Text(text) => { s.composing = .None; s.offer = false; if s.crumbs is .Some(_) { sift_crumbs(mut s, .Some(text)); return }; typed(mut s, text, mut fx) }
         .Compose { text, caret } => {
             // It replaces a selection, as typing would.
@@ -291,7 +291,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         }
         .Completed { path, at, items } => completed(mut s, path, at, move items)
         .Defined(hits) => {
-            if s.in_review() && s.about is .Some(w) {
+            if s.peeked_word() is .Some(w) { defined_here(mut s, w, hits, mut fx) } else if s.in_review() && s.about is .Some(w) {
                 let seen = w.clone()
                 defined_here(mut s, seen, hits, mut fx)
             } else if defines_itself(s, hits) {
@@ -320,7 +320,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             pick_row(mut s, mut fx)
         }
         .Found(hits) => s.hits = move hits
-        .Hovered { path, at, lines } => if s.in_review() { if s.about is .Some(w) && w.path == path && w.at == at { s.help = .Some(Help { path, at, lines }) } } else if s.active < s.docs.len() && s.docs[s.active].path == path && (s.docs[s.active].buffer.cursor == at || s.rested is .Some(r) && r == at) { s.help = .Some(Help { path, at, lines }) }
+        .Hovered { path, at, lines } => if s.peeked_word() is .Some(w) { if w.path == path && w.at == at { s.help = .Some(Help { path, at, lines }) } } else if s.in_review() { if s.about is .Some(w) && w.path == path && w.at == at { s.help = .Some(Help { path, at, lines }) } } else if s.active < s.docs.len() && s.docs[s.active].path == path && (s.docs[s.active].buffer.cursor == at || s.rested is .Some(r) && r == at) { s.help = .Some(Help { path, at, lines }) }
         .Debugging => s.debug = .Some(Session {})
         .Paused { reason, thread } => {
             change(mut s.debug) { mut k => k.paused = true; k.reason = reason.clone(); k.thread = thread; k.frames.clear(); k.variables.clear(); k.frame = 0 }
@@ -352,9 +352,11 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             let n: u64 = match s.debug { .Some(k) => k.visible().len(), .None => 0 }
             s.debug_scroll = clamp_scroll(s.debug_scroll + dy, n.to_f32() * 18.0 + 8.0, s.console_room())
         }
-        .Peeked { path, at, from, lines } => s.peek = .Some(Peek { path, at, from, lines, scroll: 0.0 })
+        .Peeked { path, at, from, lines } => push_peek(mut s, Peek { path, at, from, lines })
         .ScrollPeek(dy) => {
             let lh = s.line_height()
+            s.help = .None
+            s.menu = .None
             change(mut s.peek) { mut p => p.scroll = clamp_scroll(p.scroll + dy, p.lines.len().to_f32() * lh, PEEK_ROWS.to_f32() * lh) }
         }
         .OpenPeek => if s.peek is .Some(p) {
@@ -362,7 +364,9 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             s.peek = .None
             jump_to(mut s, path, at, mut fx)
         }
-        .ClosePeek => s.peek = .None
+        .ClosePeek => { s.peek = .None; s.help = .None }
+        .PeekPress { x, y, how } => press_peek(mut s, x, y, how, mut fx)
+        .PeekBack(n) => back_to_peek(mut s, n)
         .CallRoot(node) => {
             let way = match s.calls { .Some(k) => k.incoming, .None => return }
             let item = node.item.clone()
@@ -771,6 +775,7 @@ priv fn loaded(mut s: State, path: str, text: str, mut fx: tca.Effect<Action, Re
 priv fn jump_to(mut s: State, path: str, at: Pos, mut fx: tca.Effect<Action, Request>) {
     remember(mut s)
     s.menu = .None
+    s.peek = .None
     if land_in_review(mut s, path, at.line, mut fx) { return }
     s.landing = true
     open(mut s, path, .Some(at), mut fx)
@@ -828,7 +833,7 @@ priv fn pick_row(mut s: State, mut fx: tca.Effect<Action, Request>) {
     let .Some(m) = std.mem.replace(mut s.menu, .None) else { return }
     if m.selected >= m.rows.len() { return }
     match m.rows[m.selected].does.clone() {
-        .Run(cmd) => if !(s.in_review() && review_command(mut s, cmd, mut fx)) { command(mut s, cmd, mut fx) }
+        .Run(cmd) => if peek_command(mut s, cmd, mut fx) { return } else if !(s.in_review() && review_command(mut s, cmd, mut fx)) { command(mut s, cmd, mut fx) }
         .Go { path, at } => jump_to(mut s, path, at, mut fx)
     }
 }
@@ -1680,6 +1685,7 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
             if k.paused { fx.send(.Resumed); fx.run(.Drive(.Continue)) } else { fx.run(.Drive(.Pause)) }
         }
         .Breakpoints => s.stops_off = !s.stops_off
+        .ClosePeeks => s.peek = .None
         .PeekDefinition => if s.peek is .Some(_) { s.peek = .None } else if has_doc { fx.run(.Peek { path: s.docs[s.active].path.clone(), at: s.docs[s.active].buffer.cursor }) }
         .Symbols => if has_doc {
             summon(mut s, .Symbols)

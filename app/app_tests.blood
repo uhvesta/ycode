@@ -1473,3 +1473,38 @@ test "a name in a review can be asked about, and its definition is gone to insid
     st.send(.Defined([Hit { path: "/demo/x.txt", line: 0, text: "new call", from: 4, to: 8 }]))
     assert st.next_request(0) == .Some(Request.AskHere { seen: new.clone(), wish: .Uses })
 }
+
+test "a peek from a peek goes on top, and they close one at a time or all at once" {
+    let st = opened("one")
+    let peek: fn(mut tca.Store<State, Action, Request>, str, u64, str) = { mut st, path, n, text => st.send(.Peeked { path: path.clone(), at: Pos { line: n, col: 3 }, from: n, lines: [HelpLine { text: text.clone(), code: true }] }) }
+    let depth: fn(State) -> Option<(str, u64)> = { s => match s.peek { .Some(p) => .Some((p.path.clone(), p.under.len())), .None => .None } }
+    let x = PEEK_CODE + 3.5 * st.state.cell()
+    peek(mut st, "/demo/b.txt", 4, "fn two")
+    // With nothing picked in it, a new one takes its place.
+    peek(mut st, "/demo/c.txt", 1, "fn three")
+    assert depth(st.state) == .Some(("/demo/c.txt", 0))
+    st.send(.PeekPress { x, y: 8.0, how: .Some(.Plain) })
+    while st.next_request(0) is .Some(_) {}
+    st.send(.Command(.PeekDefinition))
+    let seen = Seen { path: "/demo/c.txt", gone: false, left: false, at: Pos { line: 1, col: 3 }, to: 8, text: "fn three" }
+    assert st.next_request(0) == .Some(Request.AskHere { seen, wish: .Peek })
+    // The same place again adds nothing.
+    peek(mut st, "/demo/c.txt", 1, "fn three")
+    assert depth(st.state) == .Some(("/demo/c.txt", 0))
+    peek(mut st, "/demo/d.txt", 2, "fn four")
+    st.send(.PeekPress { x, y: 8.0, how: .Some(.Plain) })
+    peek(mut st, "/demo/e.txt", 2, "fn five")
+    st.send(.PeekPress { x, y: 8.0, how: .Some(.Plain) })
+    peek(mut st, "/demo/f.txt", 2, "fn six")
+    assert depth(st.state) == .Some(("/demo/f.txt", 3))
+    st.send(.Command(.Escape))
+    assert depth(st.state) == .Some(("/demo/e.txt", 2))
+    st.send(.PeekBack(0))
+    assert depth(st.state) == .Some(("/demo/c.txt", 0))
+    peek(mut st, "/demo/d.txt", 2, "fn four")
+    st.send(.Command(.ClosePeeks))
+    assert depth(st.state) is .None
+    peek(mut st, "/demo/b.txt", 4, "fn two")
+    st.send(.Command(.Escape))
+    assert depth(st.state) is .None
+}

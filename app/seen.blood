@@ -27,6 +27,18 @@ priv fn Seen.is_on(w: Seen, row: DiffRow) -> bool {
     if w.gone { row.kind is .Gone && row.old == w.at.line + 1 } else { row.new == w.at.line + 1 }
 }
 
+/// The bytes of the word at a display column of a line, if one is there.
+pub fn word_in(text: str, cell: u64) -> Option<(u64, u64)> {
+    if cell >= display_col(text, text.len()) { return .None }
+    let a = byte_col(text, cell)
+    // A tab holds several columns, and the middle of one is no word's start.
+    if display_col(text, a) > cell { return .None }
+    let b = a
+    while a > 0 && is_word(text.byte(a - 1)) { a -= 1 }
+    while b < text.len() && is_word(text.byte(b)) { b += 1 }
+    if a == b { .None } else { .Some((a, b)) }
+}
+
 /// The word at a point of the review's file, if one is there.
 pub fn State.seen_at(s: State, x: f32, y: f32) -> Option<Seen> {
     let .Some(r) = s.review else { return .None }
@@ -42,14 +54,7 @@ pub fn State.seen_at(s: State, x: f32, y: f32) -> Option<Seen> {
             let from = (if r.split && !on_left { half } else { 0.0 }) + s.review_gutter()
             if x < from { return .None }
             let cell = ((x - from) / s.cell()).to_u64() + r.across
-            if cell >= display_col(row.text, row.text.len()) { return .None }
-            let a = byte_col(row.text, cell)
-            // A tab holds several columns, and the middle of one is no word's start.
-            if display_col(row.text, a) > cell { return .None }
-            let b = a
-            while a > 0 && is_word(row.text.byte(a - 1)) { a -= 1 }
-            while b < row.text.len() && is_word(row.text.byte(b)) { b += 1 }
-            if a == b { return .None }
+            let .Some((a, b)) = word_in(row.text, cell) else { return .None }
             let gone = row.kind is .Gone
             .Some(Seen { path: s.in_project(r.files[file].path), gone, left: on_left, at: Pos { line: (if gone { row.old } else { row.new }).saturating_sub(1), col: a }, to: b, text: row.text.clone() })
         }
@@ -74,9 +79,14 @@ pub fn State.seen_place(s: State, w: Seen) -> Option<(f32, f32, f32)> {
     .None
 }
 
-/// Where a card about the code belongs: beside the word asked about in a review, or else at a
-/// place in the front file.
+/// Where a card about a name belongs: at the one picked in a peek, or in the code.
 pub fn State.card_at(s: State, at: Pos) -> Option<(f32, f32, f32)> {
+    if s.peek is .Some(p) && p.word is .Some(w) { return s.peek_word_place(p, w) }
+    s.code_at(at)
+}
+
+/// The place of the word asked about in a review, or else a place in the front file.
+pub fn State.code_at(s: State, at: Pos) -> Option<(f32, f32, f32)> {
     if s.in_review() { return match s.about { .Some(w) => s.seen_place(w), .None => .None } }
     let .Some(d) = s.doc() else { return .None }
     if at.line >= d.buffer.lines.len() { return .None }

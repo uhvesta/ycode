@@ -1,0 +1,113 @@
+/// Peeks on peeks: a name in a peeked definition can be asked about like any other, and a peek
+/// from there goes on top of the one it came from.
+namespace ycode
+
+/// Where a peek's code starts, from its card's left.
+pub const PEEK_CODE: f32 = 58.0
+
+/// The name picked in the peek on top.
+pub fn State.peeked_word(s: State) -> Option<Seen> { match s.peek { .Some(p) => match p.word { .Some(w) => .Some(w.clone()), .None => .None }, .None => .None } }
+
+/// The word at a point of a peek's code.
+pub fn State.peek_word_at(s: State, p: Peek, x: f32, y: f32) -> Option<Seen> {
+    if x < PEEK_CODE || y + p.scroll < 6.0 { return .None }
+    let i = ((y + p.scroll - 6.0) / s.line_height()).to_u64()
+    if i >= p.lines.len() { return .None }
+    let text = p.lines[i].text.clone()
+    let .Some((a, b)) = word_in(text, ((x - PEEK_CODE) / s.cell()).to_u64()) else { return .None }
+    .Some(Seen { path: p.path.clone(), gone: false, left: false, at: Pos { line: p.from + i, col: a }, to: b, text })
+}
+
+/// Where in the window the word picked in a peek is: its left, and the top and bottom of its line.
+pub fn State.peek_word_place(s: State, p: Peek, w: Seen) -> Option<(f32, f32, f32)> {
+    let .Some((left, top, _, _)) = s.peek_box(p) else { return .None }
+    if w.at.line < p.from { return .None }
+    let y = top + PEEK_HEAD + 6.0 + (w.at.line - p.from).to_f32() * s.line_height() - p.scroll
+    .Some((left + PEEK_CODE + display_col(w.text, w.at.col).to_f32() * s.cell(), y, y + s.line_height()))
+}
+
+/// A click in a peek, or with no click the pointer passing with ⌘ held.
+priv fn press_peek(mut s: State, x: f32, y: f32, how: Option<Click>, mut fx: tca.Effect<Action, Request>) {
+    let word: Option<Seen> = match s.peek { .Some(p) => s.peek_word_at(p, x, y), .None => return }
+    if how is .None && s.menu is .Some(_) { return }
+    change(mut s.peek) { mut p => p.word = word.clone() }
+    let .Some(click) = how else { return }
+    s.focus = .Editor
+    s.help = .None
+    s.menu = .None
+    let .Some(seen) = word else { return }
+    match click {
+        .Menu => {
+            let rows: Vec<MenuRow> = []
+            for (title, cmd) in [("Peek Definition", Cmd.PeekDefinition), ("Jump to Definition", Cmd.Definition), ("Show Quick Help", Cmd.QuickHelp), ("Find References", Cmd.References)] {
+                rows.push(MenuRow { title: title.clone(), detail: label_for(s.keymap, cmd), does: .Run(cmd) })
+            }
+            s.menu = .Some(CodeMenu { at: seen.at, rows })
+        }
+        .Jump => fx.run(.AskHere { seen, wish: .Define })
+        .Help => fx.run(.AskHere { seen, wish: .Help })
+        _ => ()
+    }
+}
+
+/// Runs a command on the peek on top. False if it isn't about that.
+priv fn peek_command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) -> bool {
+    if s.peek is .None || !(s.focus is .Editor) || s.palette is .Some(_) || s.menu is .Some(_) || s.completion is .Some(_) { return false }
+    if cmd is .Escape {
+        if s.help is .Some(_) { s.help = .None } else { pop_peek(mut s) }
+        return true
+    }
+    if cmd is .ClosePeeks { s.peek = .None; s.help = .None; return true }
+    let wish: Inquiry = match cmd { .PeekDefinition => .Peek, .Definition => .Define, .QuickHelp => .Help, .References => .Uses, _ => return false }
+    let .Some(seen) = s.peeked_word() else {
+        if cmd is .PeekDefinition { s.peek = .None }
+        return cmd is .PeekDefinition
+    }
+    fx.run(.AskHere { seen, wish })
+    true
+}
+
+/// Shows a definition: on top of the peek that asked for it, or as the first.
+priv fn push_peek(mut s: State, move new: Peek) {
+    s.help = .None
+    s.menu = .None
+    let old = std.mem.replace(mut s.peek, .None)
+    if move old is .Some(from) {
+        if from.word is .Some(_) {
+            // A name on its own declaration leads nowhere new.
+            if from.path == new.path && from.at == new.at { s.peek = .Some(move from); return }
+            let under = std.mem.replace(mut from.under, [])
+            under.push(move from)
+            new.under = move under
+        }
+    }
+    s.peek = .Some(move new)
+}
+
+/// Closes the peek on top and shows the one it came from, if any.
+priv fn pop_peek(mut s: State) {
+    let n: u64 = match s.peek { .Some(p) => p.under.len(), .None => return }
+    if n == 0 { s.peek = .None } else { back_to_peek(mut s, n - 1) }
+}
+
+/// Closes every peek above the one at `n`, counted from the first.
+priv fn back_to_peek(mut s: State, n: u64) {
+    s.help = .None
+    s.menu = .None
+    let old = std.mem.replace(mut s.peek, .None)
+    let .Some(p) = move old else { return }
+    let under = std.mem.replace(mut p.under, [])
+    if n >= under.len() { p.under = move under; s.peek = .Some(move p); return }
+    under.truncate(n + 1)
+    let last = under.try_pop()
+    let .Some(top) = move last else { return }
+    top.under = move under
+    s.peek = .Some(move top)
+}
+
+/// What a peek is of: the name that is defined there, or else its file and line.
+pub fn Peek.title(p: Peek) -> str {
+    let i = p.at.line.saturating_sub(p.from)
+    if p.at.line >= p.from && i < p.lines.len() && word_in(p.lines[i].text, display_col(p.lines[i].text, p.at.col)) is .Some((a, b)) { return p.lines[i].text[a..b].clone() }
+    "${base_name(p.path)}:${p.at.line + 1}"
+}
