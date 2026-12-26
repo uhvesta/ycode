@@ -452,3 +452,41 @@ test "a call tree opens one level at a time" {
     assert k.nodes.len() == 4 && k.nodes[2].name == "New" && k.nodes[2].depth == 2 && k.nodes[3].name == "other"
     assert st.state.visible_calls(k).len() == 4
 }
+
+test "a paused program shows its frame, and variables open in place" {
+    let st = opened("one\ntwo\nthree")
+    st.send(.Debugging)
+    st.send(.Paused { reason: "breakpoint", thread: 1 })
+    let list: Vec<StackFrame> = [StackFrame { id: 9, name: "lib", path: "", line: 0 }, StackFrame { id: 7, name: "f", path: "/demo/a.txt", line: 2 }]
+    st.send(.Frames { list, show: 1 })
+    assert st.state.stopped_at() == .Some(("/demo/a.txt", 2)) && st.state.docs[0].buffer.cursor.line == 2
+    st.send(.Variables { id: 0, frame: 7, list: [Variable { name: "a", value: "{…}", kind: "T", under: 5 }, Variable { name: "b", value: "2", kind: "int" }] })
+    // An answer about a frame that no longer shows is dropped.
+    st.send(.Variables { id: 0, frame: 9, list: [Variable { name: "late", value: "", kind: "" }] })
+    st.send(.OpenVariable(1))
+    st.send(.Variables { id: 1, frame: 7, list: [Variable { name: "x", value: "1", kind: "int" }] })
+    let .Some(k) = st.state.debug else { assert false; return }
+    assert k.variables.len() == 3 && k.variables[1].name == "x" && k.variables[1].depth == 1 && k.visible().len() == 3
+    st.send(.Command(.Debug(.Over)))
+    assert st.state.stopped_at() is .None
+}
+
+test "breakpoints outlive their tab" {
+    let st = opened("one\ntwo\nthree")
+    st.send(.Command(.Go { how: .Down, extend: false }))
+    st.send(.Command(.Breakpoint))
+    st.send(.Command(.CloseTab))
+    let kept: Vec<(str, Vec<u64>)> = [("/demo/a.txt", [1])]
+    assert st.state.stops() == kept
+    st.send(.Loaded { path: "/demo/a.txt", text: "one\ntwo" })
+    assert st.state.docs[0].breakpoints == [1] && st.state.parked.is_empty()
+    st.send(.Command(.Breakpoints))
+    assert st.state.stops().is_empty()
+}
+
+test "names in manifests and in stack frames" {
+    assert manifest_name("[package]\nname = \"ferry\"\n") == "ferry"
+    assert manifest_name("let package = Package(\n    name: \"Trail\",\n") == "Trail"
+    assert plain_name("blood$$kiln_kiln.fire$$b56beb") == "kiln.fire"
+    assert plain_name("main.(*Loom).Weave") == "main.(*Loom).Weave"
+}

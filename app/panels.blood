@@ -350,6 +350,36 @@ priv fn process_list(s: State, c: Chrome, mut v: ui.View<Action>) {
             write(mut v, 38.0, 20.0, 190.0, 15.0, line, c.dim, ink(11.0, 0))
             icon_button(mut v, "stop", .StopSquare, 13.0, 26.0, 24.0, c.dim, c.hover, "Stop", .Command(.Stop))
         }
+        if s.debug is .Some(k) && k.paused { threads(s, c, k, mut v) }
+    }
+}
+
+/// The threads of a paused program, and the stack of the one that shows.
+priv fn threads(s: State, c: Chrome, k: Session, mut v: ui.View<Action>) {
+    v.col("threads", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        for (id, name) in k.threads {
+            let on = id == k.thread
+            v.row_at("thread", id, ui.Box { w: .Fill, h: fixed(ROW) }) { mut v =>
+                chevron(mut v, 16.0, ROW * 0.5 - 4.5, on, c.dim)
+                let title = if name.is_empty() { "Thread $id" } else { "Thread $id  $name" }
+                write(mut v, 32.0, 0.0, NAVIGATOR - 40.0, ROW, fit(mut v, title, NAVIGATOR - 46.0, ink(12.0, if on { 1 } else { 0 })), c.text, ink(12.0, if on { 1 } else { 0 }))
+                v.spacer("pad", fixed(1.0), .Fill)
+            }
+            v.on_click(.PickThread(id))
+            if !on { continue }
+            for i in 0..k.frames.len() {
+                v.row_at("frame", i, ui.Box { w: .Fill, h: fixed(ROW) }) { mut v =>
+                    let picked = i == k.frame
+                    let color = row_ink(c, mut v, picked)
+                    let known = !k.frames[i].path.is_empty()
+                    write(mut v, 34.0, 0.0, 22.0, ROW, "$i", if picked { color } else { c.dim }, ink(11.0, 0))
+                    write(mut v, 56.0, 0.0, NAVIGATOR - 70.0, ROW, fit(mut v, k.frames[i].name, NAVIGATOR - 76.0, ink(12.5, 0)), if picked || known { color } else { c.faint }, ink(12.5, 0))
+                    v.spacer("pad", fixed(1.0), .Fill)
+                }
+                v.on_click(.PickFrame(i))
+                v.describe(0, k.frames[i].name)
+            }
+        }
     }
 }
 

@@ -304,9 +304,9 @@ pub fn Server.stop(move s: Server) needs { std.sys.Process } {
     std.sys.IoChild.abort(move child)
 }
 
-priv fn field_u64(v: std.json.Value, key: str) -> u64 { match v.get_view(key) { .Some(x) => x.as_u64() ?? 0, .None => 0 } }
+pub fn field_u64(v: std.json.Value, key: str) -> u64 { match v.get_view(key) { .Some(x) => x.as_u64() ?? 0, .None => 0 } }
 
-priv fn field_str(v: std.json.Value, key: str) -> str { match v.get_view(key) { .Some(x) => x.as_str() ?? "", .None => "" } }
+pub fn field_str(v: std.json.Value, key: str) -> str { match v.get_view(key) { .Some(x) => x.as_str() ?? "", .None => "" } }
 
 priv fn position(v: std.json.Value, key: str) -> (u64, u64) {
     match v.get_view(key) { .Some(p) => (field_u64(p, "line"), field_u64(p, "character")), .None => (0, 0) }

@@ -252,6 +252,12 @@ pub struct State {
     pub peek: Option<Peek> = .None
     /// Callers or callees, in the Find navigator's place.
     pub calls: Option<Calls> = .None
+    /// The program being debugged.
+    pub debug: Option<Session> = .None
+    pub debug_scroll: f32 = 0.0
+    /// The breakpoints of files that no tab has, and whether any of them count.
+    pub parked: Vec<(str, Vec<u64>)> = []
+    pub stops_off: bool = false
     pub paste_patch: bool = false
     /// What the next commit is called, and the changed files left out of it.
     pub message: str = ""
@@ -317,6 +323,17 @@ pub enum Action {
     Diagnosed { path: str, list: Vec<Diagnostic> }
     Completed { path: str, at: ycode.Pos, items: Vec<Item> }
     Defined { path: str, at: ycode.Pos }
+    Debugging
+    Paused { reason: str, thread: u64 }
+    Resumed
+    Threads(Vec<(u64, str)>)
+    /// The stack, and the frame to show first.
+    Frames { list: Vec<StackFrame>, show: u64 }
+    Variables { id: u64, frame: u64, list: Vec<Variable> }
+    PickThread(u64)
+    PickFrame(u64)
+    OpenVariable(u64)
+    ScrollVariables(f32)
     Peeked { path: str, at: ycode.Pos, from: u64, lines: Vec<HelpLine> }
     ScrollPeek(f32)
     OpenPeek
@@ -390,6 +407,12 @@ pub enum Request {
     WholeFile(u64)
     Commit { paths: Vec<str>, message: str }
     Start { command: str }
+    /// Builds and debugs the project with the tools of language `lang`.
+    Debug(u64)
+    Drive(Step)
+    StackOf(u64)
+    FrameVariables(u64)
+    Fields { id: u64, under: u64, frame: u64 }
     Stop
     Copy(str)
     Paste
@@ -568,4 +591,45 @@ pub fn is_test(s: Symbol) -> bool {
     let want = "test"
     for i in 0..4 { if (s.name.byte(i) | 32) != want.byte(i) { return false } }
     true
+}
+
+/// The breakpoints that count, by file.
+pub fn State.stops(s: State) -> Vec<(str, Vec<u64>)> {
+    let out: Vec<(str, Vec<u64>)> = []
+    if s.stops_off { return out }
+    for d in s.docs { if !d.breakpoints.is_empty() { out.push((d.path.clone(), d.breakpoints.clone())) } }
+    for p in s.parked { if s.find_doc(p.0) is .None { out.push(p.clone()) } }
+    out
+}
+
+/// Where the program being debugged is, while it is paused: the file and line of the frame that shows.
+pub fn State.stopped_at(s: State) -> Option<(str, u64)> {
+    let .Some(k) = s.debug else { return .None }
+    if !k.paused || k.frame >= k.frames.len() || k.frames[k.frame].path.is_empty() { return .None }
+    .Some((k.frames[k.frame].path.clone(), k.frames[k.frame].line))
+}
+
+/// The folder of the program's `main`: the open file's, or the project's first.
+pub fn State.main_folder(s: State, lang: u64) -> str {
+    if s.doc() is .Some(d) && d.lang == .Some(lang) && d.symbols.find_index({ x => x.name == "main" }) is .Some(_) { return folder_of(d.path) }
+    let best = ""
+    for x in s.index {
+        if x.symbol.name != "main" || lang_for(s.langs, x.path) != .Some(lang) { continue }
+        if best.is_empty() || x.path.len() < best.len() { best = x.path.clone() }
+    }
+    if best.is_empty() { s.root.clone() } else { folder_of(best) }
+}
+
+pub fn folder_of(path: str) -> str { match (try path.rfind("/")).ok() { .Some(i) => path[0..i].clone(), .None => "." } }
+
+/// The rows of the variables that show: those with every one above them open.
+pub fn Session.visible(k: Session) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let closed: Option<u64> = .None
+    for i in 0..k.variables.len() {
+        if closed is .Some(at) { if k.variables[i].depth > at { continue }; closed = .None }
+        out.push(i)
+        if !k.variables[i].open { closed = .Some(k.variables[i].depth) }
+    }
+    out
 }

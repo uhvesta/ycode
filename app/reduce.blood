@@ -150,6 +150,37 @@ pub fn reduce(mut s: State, move action: Action, mut fx: tca.Effect<Action, Requ
         }
         .Found(hits) => s.hits = move hits
         .Hovered { path, at, lines } => if s.active < s.docs.len() && s.docs[s.active].path == path && s.docs[s.active].buffer.cursor == at { s.help = .Some(Help { path, at, lines }) }
+        .Debugging => s.debug = .Some(Session {})
+        .Paused { reason, thread } => {
+            change(mut s.debug) { mut k => k.paused = true; k.reason = reason.clone(); k.thread = thread; k.frames.clear(); k.variables.clear(); k.frame = 0 }
+            s.show_debug = true
+        }
+        .Resumed => change(mut s.debug) { mut k => k.paused = false; k.frames.clear(); k.variables.clear(); k.threads.clear() }
+        .Threads(list) => change(mut s.debug) { mut k => k.threads = list.clone() }
+        .Frames { list, show } => {
+            change(mut s.debug) { mut k => if k.paused { k.frames = list.clone() } }
+            show_frame(mut s, show, mut fx)
+        }
+        .Variables { id, frame, list } => change(mut s.debug) { mut k => k.take(id, frame, list) }
+        .PickThread(id) => {
+            change(mut s.debug) { mut k => k.thread = id }
+            fx.run(.StackOf(id))
+        }
+        .PickFrame(i) => show_frame(mut s, i, mut fx)
+        .OpenVariable(id) => {
+            let ask: Option<Request> = .None
+            change(mut s.debug) { mut k =>
+                let .Some(i) = k.variables.find_index({ x => x.id == id }) else { return }
+                if k.variables[i].under == 0 || k.frame >= k.frames.len() { return }
+                k.variables[i].open = !k.variables[i].open
+                if k.variables[i].open && !k.variables[i].read { ask = .Some(.Fields { id, under: k.variables[i].under, frame: k.frames[k.frame].id }) }
+            }
+            if ask is .Some(r) { fx.run(r.clone()) }
+        }
+        .ScrollVariables(dy) => {
+            let n: u64 = match s.debug { .Some(k) => k.visible().len(), .None => 0 }
+            s.debug_scroll = clamp_scroll(s.debug_scroll + dy, n.to_f32() * 18.0 + 8.0, DEBUG - 58.0)
+        }
         .Peeked { path, at, from, lines } => s.peek = .Some(Peek { path, at, from, lines, scroll: 0.0 })
         .ScrollPeek(dy) => {
             let lh = s.line_height()
@@ -269,6 +300,7 @@ pub fn reduce(mut s: State, move action: Action, mut fx: tca.Effect<Action, Requ
             s.console_scroll = clamp_scroll(1.0e9, s.console.len().to_f32() * 17.0 + 12.0, DEBUG - 28.0)
         }
         .Ended { ok, at } => {
+            s.debug = .None
             if s.activity is .Stopped { return }
             s.activity = if ok { .Succeeded } else { .Failed }
             let _ = try s.reports.insert(0, Report { command: s.command.clone(), ok, at: at.clone(), output: s.console.clone() })
@@ -461,6 +493,11 @@ priv fn close(mut s: State, i: u64, mut fx: tca.Effect<Action, Request>) {
     if i < s.docs.len() && s.docs[i].buffer.is_dirty() {
         fx.run(.Save { path: s.docs[i].path.clone(), text: s.docs[i].buffer.text(), rev: s.docs[i].buffer.rev })
     }
+    if i < s.docs.len() {
+        let path = s.docs[i].path.clone()
+        s.parked.retain { p => p.0 != path }
+        if !s.docs[i].breakpoints.is_empty() { s.parked.push((path, s.docs[i].breakpoints.clone())) }
+    }
     if s.docs.try_remove(i) is .None { return }
     if s.active > i || s.active >= s.docs.len() { s.active = s.active.saturating_sub(1) }
     s.completion = .None
@@ -488,6 +525,12 @@ pub fn open(mut s: State, path: str, at: Option<Pos>, mut fx: tca.Effect<Action,
 priv fn loaded(mut s: State, path: str, text: str, mut fx: tca.Effect<Action, Request>) {
     if s.find_doc(path) is .None {
         s.docs.push(Doc { path: path.clone(), name: base_name(path), lang: lang_for(s.langs, path), buffer: Buffer.from_text(text) })
+        // Its breakpoints come back with it, but for those past its end.
+        let last = s.docs.len() - 1
+        if s.parked.find_index({ p => p.0 == path }) is .Some(i) {
+            for line in s.parked[i].1.clone() { if line < s.docs[last].buffer.lines.len() { s.docs[last].breakpoints.push(line) } }
+            s.parked.retain { p => p.0 != path }
+        }
     }
     activate(mut s, s.find_doc(path) ?? 0)
     if s.pending is .Some(p) && p.0 == path { s.docs[s.active].buffer.place(p.1, false) }
@@ -924,6 +967,61 @@ priv fn start(mut s: State, activity: Activity, line: str, mut fx: tca.Effect<Ac
     fx.run(.Start { command: line.clone() })
 }
 
+/// Runs the project: under a debugger if there are breakpoints for it to stop at.
+priv fn run_or_debug(mut s: State, l: u64, mut fx: tca.Effect<Action, Request>) {
+    let line = s.langs[l].run.clone()
+    let stops = !s.stops().is_empty()
+    if !stops || s.langs[l].debug is .None {
+        start(mut s, .Running, line, mut fx)
+        if stops { s.console.push("No debugger is set up for ${s.langs[l].name}, so this won't stop at breakpoints.") }
+        return
+    }
+    s.activity = .Running
+    s.show_debug = true
+    s.navigator = 6
+    s.debug = .None
+    s.console.clear()
+    s.console_scroll = 0.0
+    s.command = "Debug ${s.project}"
+    fx.run(.Debug(l))
+}
+
+/// Shows a frame's line, and asks for its variables.
+priv fn show_frame(mut s: State, i: u64, mut fx: tca.Effect<Action, Request>) {
+    let to: Option<StackFrame> = .None
+    change(mut s.debug) { mut k =>
+        if i >= k.frames.len() { return }
+        k.frame = i
+        k.variables.clear()
+        to = .Some(k.frames[i].clone())
+    }
+    if to is .Some(f) {
+        s.debug_scroll = 0.0
+        if !f.path.is_empty() { open(mut s, f.path, .Some(Pos { line: f.line, col: 0 }), mut fx) }
+        fx.run(.FrameVariables(f.id))
+    }
+}
+
+/// Puts the variables read under node `id` in their place, if `frame` still shows.
+pub fn Session.take(mut k: Session, id: u64, frame: u64, list: Vec<Variable>) {
+    if k.frame >= k.frames.len() || k.frames[k.frame].id != frame { return }
+    let at = k.variables.len()
+    let depth: u64 = 0
+    if id > 0 {
+        let .Some(i) = k.variables.find_index({ x => x.id == id }) else { return }
+        k.variables[i].read = true
+        at = i + 1
+        depth = k.variables[i].depth + 1
+    }
+    let rest: Vec<Variable> = k.variables.slice(at, k.variables.len())
+    k.variables.truncate(at)
+    for x in list {
+        k.variables.push(Variable { id: k.next_id, depth, ..x.clone() })
+        k.next_id += 1
+    }
+    for x in rest { k.variables.push(x.clone()) }
+}
+
 /// The language whose tools build the project: the active file's, or the one with the most files.
 priv fn tools(s: State) -> Option<u64> {
     if s.active < s.docs.len() && s.docs[s.active].lang is .Some(l) && !s.langs[l].build.is_empty() { return .Some(l) }
@@ -1130,6 +1228,11 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
         .Definition => if has_doc {
             fx.run(.Define { path: s.docs[s.active].path.clone(), at: s.docs[s.active].buffer.cursor })
         }
+        .Debug(how) => if s.debug is .Some(k) && k.paused { fx.send(.Resumed); fx.run(.Drive(how)) }
+        .PauseOrContinue => if s.debug is .Some(k) {
+            if k.paused { fx.send(.Resumed); fx.run(.Drive(.Continue)) } else { fx.run(.Drive(.Pause)) }
+        }
+        .Breakpoints => s.stops_off = !s.stops_off
         .PeekDefinition => if s.peek is .Some(_) { s.peek = .None } else if has_doc { fx.run(.Peek { path: s.docs[s.active].path.clone(), at: s.docs[s.active].buffer.cursor }) }
         .Symbols => if has_doc {
             summon(mut s, .Symbols)
@@ -1230,10 +1333,11 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
         .Build | .Run | .Test => {
             let .Some(l) = tools(s) else { return }
             if has_doc && s.docs[s.active].buffer.is_dirty() { save(mut s, mut fx) }
-            if cmd is .Build { start(mut s, .Building, s.langs[l].build.clone(), mut fx) } else if cmd is .Run { start(mut s, .Running, s.langs[l].run.clone(), mut fx) } else { start(mut s, .Testing, s.langs[l].check.clone(), mut fx) }
+            if cmd is .Build { start(mut s, .Building, s.langs[l].build.clone(), mut fx) } else if cmd is .Run { run_or_debug(mut s, l, mut fx) } else { start(mut s, .Testing, s.langs[l].check.clone(), mut fx) }
         }
         .Stop => if s.activity is .Building | .Running | .Testing {
             s.activity = .Stopped
+            s.debug = .None
             fx.run(.Stop)
         }
         .ClearConsole => s.console.clear()

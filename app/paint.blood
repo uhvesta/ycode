@@ -95,7 +95,13 @@ pub fn folder_icon(mut v: ui.View<Action>, x: f32, y: f32, size: f32, color: ui.
 @derive(Copy, Eq, Show)
 pub enum Icon {
     Folder, Branch, Bookmark, Search, Warning, Diamond, Spray, Tag, List, SidebarLeft, SidebarRight, SidebarBottom, Play, StopSquare, Plus, Back, Forward,
-    ChevronRight, ChevronDown, Close, Filter, Trash, Lines, Up, Down, Branches
+    ChevronRight, ChevronDown, Close, Filter, Trash, Lines, Up, Down, Branches, Pause, StepOver, StepInto, StepOut
+}
+
+/// A small filled triangle, as beside a row that opens.
+pub fn chevron(mut v: ui.View<Action>, x: f32, y: f32, open: bool, color: ui.Color) {
+    // Drawn as text, so that a list of rows needs no canvas for each.
+    write(mut v, x, y - 4.0, 12.0, 17.0, if open { "▾" } else { "▸" }, color, ink(11.0, 0))
 }
 
 pub fn icon(mut v: ui.View<Action>, key: str, which: Icon, size: f32, color: ui.Color) {
@@ -198,6 +204,27 @@ priv fn draw_icon(mut c: ui.canvas.Ctx, which: Icon, k: f32, color: ui.Color, st
         }
         .Back => poly(mut c, k, st, [(10.0, 3.4), (5.4, 8.0), (10.0, 12.6)], false)
         .Forward | .ChevronRight => poly(mut c, k, st, [(6.0, 3.4), (10.6, 8.0), (6.0, 12.6)], false)
+        .Pause => {
+            for x in [4.4f32, 9.4] {
+                tri(mut c, k, color, (x, 3.2), (x + 2.4, 3.2), (x + 2.4, 12.8))
+                tri(mut c, k, color, (x, 3.2), (x + 2.4, 12.8), (x, 12.8))
+            }
+        }
+        .StepOver => {
+            c.arc(ui.canvas.Pt.new(7.6 * k, 9.0 * k), 5.2 * k, 3.4, 6.0, st)
+            poly(mut c, k, st, [(9.6, 7.6), (12.9, 7.9), (13.2, 4.6)], false)
+            poly(mut c, k, st, [(5.6, 12.6), (9.6, 12.6)], false)
+        }
+        .StepInto => {
+            poly(mut c, k, st, [(8.0, 1.8), (8.0, 9.4)], false)
+            poly(mut c, k, st, [(4.9, 6.5), (8.0, 9.6), (11.1, 6.5)], false)
+            poly(mut c, k, st, [(5.0, 13.2), (11.0, 13.2)], false)
+        }
+        .StepOut => {
+            poly(mut c, k, st, [(8.0, 9.8), (8.0, 2.2)], false)
+            poly(mut c, k, st, [(4.9, 5.1), (8.0, 2.0), (11.1, 5.1)], false)
+            poly(mut c, k, st, [(5.0, 13.2), (11.0, 13.2)], false)
+        }
         .Branches => {
             frame(mut c, k, st, 1.6, 5.8, 4.4, 4.4, 1.2)
             frame(mut c, k, st, 10.0, 1.8, 4.4, 4.4, 1.2)

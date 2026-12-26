@@ -40,7 +40,7 @@ priv fn activity_text(s: State) -> (str, ui.Color, str) {
     let c = Chrome.of(s.colors().dark)
     let when = if s.activity_at.is_empty() { "" } else { "Today at ${s.activity_at}" }
     match s.activity {
-        .Idle => if s.unread > 0 { ("Indexing ${s.unread} Files…", c.accent, "") } else { ("Ready", c.dim, when) }, .Indexing => ("Indexing…", c.accent, ""), .Building => ("Building…", c.accent, ""), .Running => ("Running ${s.project}", c.accent, "")
+        .Idle => if s.unread > 0 { ("Indexing ${s.unread} Files…", c.accent, "") } else { ("Ready", c.dim, when) }, .Indexing => ("Indexing…", c.accent, ""), .Building => ("Building…", c.accent, ""), .Running => if s.debug is .Some(k) && k.paused { ("Paused at ${k.reason}", c.ok, "") } else { ("Running ${s.project}", c.accent, "") }
         .Testing => ("Testing…", c.accent, ""), .Succeeded => ("Succeeded", c.ok, when), .Failed => ("Failed", c.error, when), .Stopped => ("Stopped", c.dim, "")
     }
 }
@@ -84,7 +84,7 @@ priv fn toolbar(s: State, c: Chrome, mut v: ui.View<Action>) {
                 right -= 38.0
             }
             if !when.is_empty() { write(mut v, ax + 18.0 + hw + bw, 12.0, 180.0, 28.0, "|  $when", c.dim, f12) }
-            if busy {
+            if busy && !(s.debug is .Some(k) && k.paused) {
                 fill(mut v, ax + 8.0, 37.0, aw - 16.0, 2.0, c.pill, 1.0)
                 fill(mut v, ax + 8.0, 37.0, (aw - 16.0) * 0.42, 2.0, c.accent, 1.0)
             }
@@ -332,6 +332,19 @@ priv fn paint_code(s: State, c: Chrome, d: Doc, w: f32, h: f32, mut v: ui.View<A
     }
     let picked: Vec<(Pos, Pos)> = if selecting { [(from, to)] } else { [] }
     for m in d.buffer.more { if m.0 < m.1 { picked.push((m.0, m.1)) } else if m.1 < m.0 { picked.push((m.1, m.0)) } }
+    if s.stopped_at() is .Some(at) && at.0 == d.path && at.1 < d.buffer.lines.len() && d.hidden_by(at.1) is .None {
+        let y = top(d, at.1, lh)
+        fill(mut v, 0.0, y, w, lh, tint(t.bg, c.ok, 0.24), 0.0)
+        let why = match s.debug { .Some(k) => "Thread ${k.thread}: ${k.reason}", .None => "" }
+        let font = ink(11.0, 1)
+        let long = v.measure_text(why, font)
+        // Only where the line leaves room for it.
+        let end = left + (display_col(d.buffer.lines[at.1], d.buffer.lines[at.1].len()).to_f32() + 2.0) * cell
+        if end + long + 24.0 < code_w {
+            fill(mut v, code_w - long - 20.0, y, long + 20.0, lh, tint(t.bg, c.ok, 0.5), 0.0)
+            write(mut v, code_w - long - 10.0, y, long + 6.0, lh, why, WHITE, font)
+        }
+    }
     for (from, to) in picked {
         for line in greater(from.line, first)..lesser(to.line + 1, last) {
             if d.hidden_by(line) is .Some(_) { continue }
@@ -401,7 +414,7 @@ priv fn paint_code(s: State, c: Chrome, d: Doc, w: f32, h: f32, mut v: ui.View<A
         fill(mut v, 0.0, 0.0, gutter - 6.0, h, t.bg, 0.0)
         if !selecting { fill(mut v, 0.0, top(d, caret.line, lh), gutter - 6.0, lh, t.line, 0.0) }
     }
-    for line in d.breakpoints { if d.hidden_by(line) is .None { fill(mut v, 5.0, top(d, line, lh) + 1.5, gutter - 16.0, lh - 3.0, c.accent, 3.5) } }
+    for line in d.breakpoints { if d.hidden_by(line) is .None { fill(mut v, 5.0, top(d, line, lh) + 1.5, gutter - 16.0, lh - 3.0, if s.stops_off { c.accent.with_alpha(0.35) } else { c.accent }, 3.5) } }
     for b in d.bars {
         if b.count > 0 && d.hidden_by(b.line) is .Some(f) && b.line + b.count <= f.1 + 1 { continue }
         let y = top(d, b.line, lh)
@@ -531,10 +544,72 @@ priv fn status_bar(s: State, c: Chrome, mut v: ui.View<Action>) {
     }
 }
 
+/// The debug area while a program is debugged: the steps, then variables beside the console.
+priv fn debugger(s: State, c: Chrome, k: Session, mut v: ui.View<Action>) {
+    let t = s.colors()
+    let w = s.editor_width()
+    let half = (w * 0.5).round()
+    let font = ink(12.0, ui.FACE_MONO)
+    v.col("debugger", ui.Box { w: .Fill, h: fixed(DEBUG), style: v.style(ui.Style { bg: .Some(t.bg), clip_children: true }) }) { mut v =>
+        v.row("steps", ui.Box { w: .Fill, h: fixed(30.0), align: .Center, gap: 4.0, style: v.style(ui.Style { bg: .Some(c.bar) }), pad: ui.Insets { left: 8.0 } }) { mut v =>
+            rule(mut v, s, 0.0, 0.0, w, 0.5, c.line)
+            rule(mut v, s, 0.0, 29.5, w, 0.5, c.line)
+            let at = if !k.paused { "${s.project} is running" } else if k.frame < k.frames.len() { "${s.project}  ›  Thread ${k.thread}  ›  ${k.frame} ${k.frames[k.frame].name}" } else { "${s.project}  ›  Thread ${k.thread}" }
+            write(mut v, 180.0, 0.0, w - 200.0, 30.0, fit(mut v, at, w - 210.0, ink(12.0, 0)), c.dim, ink(12.0, 0))
+            let ready = if k.paused { c.text } else { c.faint }
+            icon_button(mut v, "stops", .Tag, 14.0, 28.0, 22.0, if s.stops_off { c.faint } else { c.accent }, c.hover, if s.stops_off { "Activate Breakpoints" } else { "Deactivate Breakpoints" }, .Command(.Breakpoints))
+            icon_button(mut v, "go", if k.paused { .Play } else { .Pause }, 12.0, 28.0, 22.0, c.text, c.hover, if k.paused { "Continue" } else { "Pause" }, .Command(.PauseOrContinue))
+            icon_button(mut v, "over", .StepOver, 15.0, 28.0, 22.0, ready, c.hover, "Step Over", .Command(.Debug(.Over)))
+            icon_button(mut v, "into", .StepInto, 14.0, 28.0, 22.0, ready, c.hover, "Step Into", .Command(.Debug(.Into)))
+            icon_button(mut v, "out", .StepOut, 14.0, 28.0, 22.0, ready, c.hover, "Step Out", .Command(.Debug(.Out)))
+        }
+        v.row("panes", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.stack("variables", ui.Box { w: fixed(half), h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                let rows = k.visible()
+                for r in 0..rows.len() {
+                    let y = 4.0 + r.to_f32() * 18.0 - s.debug_scroll
+                    if y < -18.0 || y > DEBUG { continue }
+                    let x = k.variables[rows[r]].clone()
+                    let left = 24.0 + x.depth.to_f32() * 14.0
+                    v.col("at${x.id}", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: if y > 0.0 { y } else { 0.0 } } }) { mut v =>
+                        v.row("row", ui.Box { w: .Fill, h: fixed(18.0), style: v.style(ui.Style { hover_bg: .Some(c.hover) }) }) { mut v =>
+                            if x.under > 0 { chevron(mut v, left - 13.0, 4.0, x.open, c.dim) }
+                            let nw = v.measure_text(x.name, font)
+                            write(mut v, left, 0.0, nw + 4.0, 18.0, x.name, t.colors[T_VAR], font)
+                            let kind = if x.kind.is_empty() { "" } else { " (${fit(mut v, x.kind, 150.0, ink(11.0, 0))})" }
+                            let kw = v.measure_text(kind, ink(11.0, 0))
+                            write(mut v, left + nw, 0.0, kw + 4.0, 18.0, kind, c.faint, ink(11.0, 0))
+                            let room = half - left - nw - kw - 24.0
+                            if room > 20.0 { write(mut v, left + nw + kw + 8.0, 0.0, room, 18.0, fit(mut v, std.text.replace(x.value, "\n", " "), room, font), t.colors[T_PLAIN], font) }
+                            v.spacer("pad", fixed(1.0), .Fill)
+                        }
+                        v.on_click(.OpenVariable(x.id))
+                        v.describe(0, x.name)
+                    }
+                }
+                if rows.is_empty() { write(mut v, 24.0, 6.0, half - 30.0, 18.0, if k.paused { "No variables here" } else { "Variables show when the program is paused" }, c.faint, ink(12.0, 0)) }
+                fill(mut v, half - 0.5, 0.0, 0.5, DEBUG, c.line, 0.0)
+                v.spacer("fill", .Fill, .Fill)
+            }
+            v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.ScrollVariables(dy)), _ => .Pass } }
+            v.stack("console", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                for i in 0..s.console.len() {
+                    let y = 6.0 + i.to_f32() * 17.0 - s.console_scroll
+                    if y < -17.0 || y > DEBUG { continue }
+                    write(mut v, 10.0, y, w - half - 14.0, 17.0, s.console[i], if s.console[i].starts_with("$$ ") { t.colors[T_COMMENT] } else { t.colors[T_PLAIN] }, font)
+                }
+                v.spacer("fill", .Fill, .Fill)
+            }
+            v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.ScrollConsole(dy)), _ => .Pass } }
+        }
+    }
+}
+
 priv fn debug_area(s: State, c: Chrome, mut v: ui.View<Action>) {
     let t = s.colors()
     let w = s.editor_width()
     let bg = v.style(ui.Style { bg: .Some(t.bg), clip_children: true })
+    if s.debug is .Some(k) { debugger(s, c, k, mut v); return }
     v.stack("console", ui.Box { w: .Fill, h: fixed(DEBUG), style: bg }) { mut v =>
         rule(mut v, s, 0.0, 0.0, w, 0.5, c.line)
         let font = ink(12.0, ui.FACE_MONO)

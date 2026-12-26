@@ -22,7 +22,7 @@ pub struct Embedded {
 @derive(Copy, Eq)
 pub enum Mouse { Move, Down { clicks: u32 }, Up }
 
-pub fn Embedded.open(o: Options) -> Embedded needs { ui.WindowHost, ts.Sys, std.sys.Fs, std.sys.Env, std.sys.Process } fails { NotReady } {
+pub fn Embedded.open(o: Options) -> Embedded needs { ui.WindowHost, ts.Sys, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Net } fails { NotReady } {
     let d = prepare(o)?
     d.store.state.frame = .Panel
     let (window, scene) = surface(mut d.store.state)
@@ -145,7 +145,7 @@ pub fn Embedded.text(move e: Embedded, path: str) -> (Embedded, Option<str>) {
 }
 
 /// Does the work that is due and draws if anything changed. True when there is a new frame.
-pub fn Embedded.tick(move e: Embedded) -> (Embedded, bool) needs { ui.WindowHost, ts.Sys, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+pub fn Embedded.tick(move e: Embedded) -> (Embedded, bool) needs { ui.WindowHost, ts.Sys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net } {
     let Embedded { driver, window, scene, events, drawn, told_path, told_dirty, told_at, stale } = move e
     let d = driver.wake()
     let now = std.sys.Clock.now()
@@ -196,7 +196,7 @@ pub fn Embedded.next_event(e: Embedded) -> Option<str> { e.events.get_cloned(0) 
 
 pub fn Embedded.drop_event(mut e: Embedded) { let _ = e.events.try_remove(0) }
 
-pub fn Embedded.close(move e: Embedded) needs { ui.WindowHost, ts.Sys, std.sys.Process } {
+pub fn Embedded.close(move e: Embedded) needs { ui.WindowHost, ts.Sys, std.sys.Process, std.sys.Net } {
     let Embedded { driver, window, .. } = move e
     window.close()
     driver.wake().shut_down()
