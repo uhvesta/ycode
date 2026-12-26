@@ -22,7 +22,7 @@ cask "ycode" do
   homepage "https://github.com/uhvesta/ycode"
 
   depends_on arch: :arm64
-  depends_on :macos
+  depends_on macos: ">= :sequoia"
 
   app "ycode.app"
   binary "#{appdir}/ycode.app/Contents/MacOS/ycode"

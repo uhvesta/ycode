@@ -159,8 +159,8 @@ A snapshot runs steps, then writes one frame with no window:
 
 ## How light it is
 
-On a Linux machine with a software renderer: no measurable CPU at rest, 2 ms from start to a window
-ready to open, 0.1 ms for wrapping per key typed. `--bench FILE` measures yours. Language servers are
+On a Linux machine with a software renderer: no measurable CPU at rest, and ready to open a window
+2 ms after starting. Reading and preparing languages happens on other threads. `--bench FILE` measures yours. Language servers are
 separate programs, with their own memory.
 
 ## Not there yet
