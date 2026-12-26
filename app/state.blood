@@ -287,13 +287,13 @@ pub fn State.line_height(s: State) -> f32 { (s.font_size * 1.4).round() }
 
 pub fn State.cell(s: State) -> f32 { s.font_size * s.advance }
 
-/// The gutter, which holds the line numbers.
 /// How many columns of code fit beside the gutter and the minimap.
 pub fn State.columns(s: State) -> u64 {
     let room = s.editor_width() - s.gutter() - (if s.show_minimap { MINIMAP } else { 0.0 })
     if room > s.cell() { (room / s.cell()).to_u64() } else { 1 }
 }
 
+/// The gutter, which holds the line numbers.
 pub fn State.gutter(s: State) -> f32 {
     let lines: u64 = if s.active < s.docs.len() { s.docs[s.active].buffer.lines.len() } else { 0 }
     let digits: f32 = if lines >= 10000 { 5.0 } else if lines >= 1000 { 4.0 } else { 3.0 }
