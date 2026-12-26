@@ -12,5 +12,5 @@ for a in "$@"; do
     *) args+=("$a") ;;
   esac
 done
-if [ "$mac$link" = 11 ]; then args+=(-fuse-ld=lld "$(dirname "$0")/mac-availability.c"); fi
+if [ "$mac$link" = 11 ]; then args+=(-fuse-ld=lld); fi
 exec "${CLANG:-clang-19}" "${args[@]}"

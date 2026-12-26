@@ -27,11 +27,12 @@ case $(uname -sm) in
   *) echo "This needs Linux, or a Mac with Apple silicon." >&2; exit 1 ;;
 esac
 
+export MACOSX_DEPLOYMENT_TARGET=26.0
 app=$PWD/dist/ycode.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 (cd app && blood build --release --target macos-arm64 -o "$app/Contents/MacOS/ycode-bin")
-compile --target=arm64-apple-macosx15.0 -O1 -Wall -Werror -o "$app/Contents/MacOS/ycode" packaging/mac/start.c
+compile --target=arm64-apple-macosx26.0 -O1 -Wall -Werror -o "$app/Contents/MacOS/ycode" packaging/mac/start.c
 cp -R resources/. packaging/mac/icon.icns "$app/Contents/Resources/"
 rm -f "$app"/Contents/Resources/grammars/*.so
 install -d "$app/Contents/Resources/bin"
@@ -51,4 +52,4 @@ sign "$app"
 zip=$PWD/dist/ycode-$version-macos_arm64.zip
 rm -f "$zip"
 pack "$app" "$zip"
-echo "$zip"
+echo "$zip, for macOS $minimum"
