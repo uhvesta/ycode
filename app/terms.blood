@@ -458,8 +458,8 @@ pub fn low_panel(s: State, c: Chrome, mut v: ui.View<Action>) {
         v.row("bar", ui.Box { w: .Fill, h: fixed(TERM_BAR), align: .Center, style: v.style(ui.Style { bg: .Some(s.colors().bg), clip_children: true }), pad: ui.Insets { left: 8.0, right: 8.0 }, gap: 2.0 }) { mut v =>
             rule(mut v, s, 0.0, 0.0, w, 0.5, c.line)
             let (errors, warnings) = s.issue_counts()
-            let kinds: Vec<(Tab, str, str)> = [(.Problems, "Problems", "⇧⌘M"), (.Output, if s.debug is .Some(_) { "Debug Console" } else { "Output" }, "⇧⌘U"), (.Terminal, "Terminal", "⌃`"), (.Comments, "Comments", "")]
-            for (kind, title, _) in kinds {
+            let kinds: Vec<(Tab, str, Cmd)> = [(.Problems, "Problems", .Problems), (.Output, if s.debug is .Some(_) { "Debug Console" } else { "Output" }, .Output), (.Terminal, "Terminal", .Terminal), (.Comments, "Comments", .Comments)]
+            for (kind, title, cmd) in kinds {
                 let on = kind == tab
                 let font = ink(12.0, if on { 1 } else { 0 })
                 let count = if kind is .Problems && errors + warnings > 0 { "${errors + warnings}" } else if kind is .Comments && !s.remarks.is_empty() { "${s.remarks.len()}" } else { "" }
@@ -476,12 +476,12 @@ pub fn low_panel(s: State, c: Chrome, mut v: ui.View<Action>) {
                     v.spacer("pad", fixed(1.0), .Fill)
                 }
                 v.on_click(.ShowTab(kind))
-                v.describe(0, title)
+                v.describe(0, tip(s, title, cmd))
             }
             v.space()
-            if tab is .Terminal { term_tools(s, c, false, mut v) } else if tab is .Output { icon_button(mut v, "clear", .Trash, 13.0, 26.0, 22.0, c.dim, c.hover, "Clear Output", .ClearOutput) } else if tab is .Comments && !s.remarks.is_empty() { icon_button(mut v, "copy", .Copy, 13.0, 26.0, 22.0, c.dim, c.hover, "Copy All Comments", .Command(.CopyRemarks)) }
-            icon_button(mut v, "full", if s.low_full { .ChevronDown } else { .ChevronUp }, 12.0, 26.0, 22.0, c.dim, c.hover, if s.low_full { "Restore Panel Size" } else { "Maximize Panel" }, .FullPanel)
-            icon_button(mut v, "hide", .Close, 11.0, 26.0, 22.0, c.dim, c.hover, "Hide Panel; Terminals Keep Running", .HideTerms(false))
+            if tab is .Terminal { term_tools(s, c, false, mut v) } else if tab is .Output { icon_button(mut v, "clear", .Trash, 13.0, 26.0, 22.0, c.dim, c.hover, tip(s, "Clear Output", .ClearConsole), .ClearOutput) } else if tab is .Comments && !s.remarks.is_empty() { icon_button(mut v, "copy", .Copy, 13.0, 26.0, 22.0, c.dim, c.hover, tip(s, "Copy All Comments", .CopyRemarks), .Command(.CopyRemarks)) }
+            icon_button(mut v, "full", if s.low_full { .ChevronDown } else { .ChevronUp }, 12.0, 26.0, 22.0, c.dim, c.hover, tip(s, if s.low_full { "Restore Panel Size" } else { "Maximize Panel" }, .FullPanel), .FullPanel)
+            icon_button(mut v, "hide", .Close, 11.0, 26.0, 22.0, c.dim, c.hover, tip(s, "Hide Panel; Terminals Keep Running", .TogglePanel), .HideTerms(false))
         }
         edge(s, false, mut v)
         match tab {
@@ -512,11 +512,11 @@ priv fn edge(s: State, side: bool, mut v: ui.View<Action>) {
 
 /// What can be done with terminals: another, one next to this, the other place, and the end.
 priv fn term_tools(s: State, c: Chrome, side: bool, mut v: ui.View<Action>) {
-    icon_button(mut v, "new", .Plus, 13.0, 26.0, 22.0, c.dim, c.hover, "New Terminal (⌃⇧`)", .NewTerm(side))
-    icon_button(mut v, "more", .ChevronDown, 9.0, 16.0, 22.0, c.dim, c.hover, "Over SSH, or One From Before", .Command(.Terminals))
-    icon_button(mut v, "split", if side { .SplitDown } else { .Split }, 14.0, 26.0, 22.0, c.dim, c.hover, "Split Terminal (⌘\\)", .SplitTerm(side))
-    icon_button(mut v, "move", if side { .SidebarBottom } else { .SidebarRight }, 14.0, 26.0, 22.0, c.dim, c.hover, if side { "Move to the Bottom" } else { "Move Beside the Code" }, .MoveTerm(side))
-    if s.front_term(side) is .Some(i) { icon_button(mut v, "end", .Trash, 13.0, 26.0, 22.0, c.dim, c.hover, "Kill Terminal (⌘W)", .CloseTerm(s.terms[i].name.clone())) }
+    icon_button(mut v, "new", .Plus, 13.0, 26.0, 22.0, c.dim, c.hover, tip(s, "New Terminal", .NewTerminal), .NewTerm(side))
+    icon_button(mut v, "more", .ChevronDown, 9.0, 16.0, 22.0, c.dim, c.hover, tip(s, "Over SSH, or One From Before", .Terminals), .Command(.Terminals))
+    icon_button(mut v, "split", if side { .SplitDown } else { .Split }, 14.0, 26.0, 22.0, c.dim, c.hover, tip(s, "Split Terminal", .Breakpoint), .SplitTerm(side))
+    icon_button(mut v, "move", if side { .SidebarBottom } else { .SidebarRight }, 14.0, 26.0, 22.0, c.dim, c.hover, tip(s, if side { "Move to the Bottom" } else { "Move Beside the Code" }, .MoveTerminal), .MoveTerm(side))
+    if s.front_term(side) is .Some(i) { icon_button(mut v, "end", .Trash, 13.0, 26.0, 22.0, c.dim, c.hover, tip(s, "Kill Terminal", .CloseTab), .CloseTerm(s.terms[i].name.clone())) }
 }
 
 /// The terminals that share the place on show.
@@ -572,7 +572,7 @@ priv fn term_list(s: State, c: Chrome, mut v: ui.View<Action>) {
                 write(mut v, left + 17.0, 0.0, room, 23.0, fit(mut v, term_label(s, i), room - 4.0, font), if on { c.text } else { c.dim }, font)
                 v.spacer("pad", fixed(1.0), .Fill)
                 v.space()
-                if on { icon_button(mut v, "x", .Trash, 11.0, 20.0, 18.0, c.dim, c.hover, "Kill Terminal", .CloseTerm(name.clone())) }
+                if on { icon_button(mut v, "x", .Trash, 11.0, 20.0, 18.0, c.dim, c.hover, tip(s, "Kill Terminal", .CloseTab), .CloseTerm(name.clone())) }
             }
             v.on_click(.PickTerm(name))
             v.describe(0, term_label(s, i))
@@ -606,7 +606,7 @@ pub fn terminals_beside(s: State, c: Chrome, mut v: ui.View<Action>) {
             }
             v.space()
             term_tools(s, c, true, mut v)
-            icon_button(mut v, "hide", .Close, 11.0, 24.0, 22.0, c.dim, c.hover, "Hide; They Keep Running", .HideTerms(true))
+            icon_button(mut v, "hide", .Close, 11.0, 24.0, 22.0, c.dim, c.hover, tip(s, "Hide; They Keep Running", .TerminalBeside), .HideTerms(true))
         }
         edge(s, true, mut v)
         panes(s, c, true, mut v)

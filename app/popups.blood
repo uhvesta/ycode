@@ -164,7 +164,7 @@ pub fn peek_card(s: State, c: Chrome, p: Peek, mut v: ui.View<Action>) {
                 write(mut v, 42.0 + nw, 0.0, w - nw - 170.0, head, "${s.relative(p.path)}:${p.at.line + 1}", c.dim, ink(11.5, 0))
                 v.space()
                 push_button(mut v, c, "open", "Open", 54.0, false, .OpenPeek)
-                icon_button(mut v, "x", .Close, 9.0, 20.0, 20.0, c.dim, c.hover, "Close", .ClosePeek)
+                icon_button(mut v, "x", .Close, 9.0, 20.0, 20.0, c.dim, c.hover, tip(s, "Close", .Escape), .ClosePeek)
             }
             v.stack("code", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
                 let cell = s.cell()
@@ -287,7 +287,7 @@ pub fn quick_help(s: State, c: Chrome, help: Help, mut v: ui.View<Action>) {
 }
 
 /// Where in the window a place in the front file is: its left, and the top and bottom of its row.
-priv fn anchor_of(s: State, d: Doc, at: Pos) -> (f32, f32, f32) {
+pub fn anchor_of(s: State, d: Doc, at: Pos) -> (f32, f32, f32) {
     let spot = d.spot(at.line, display_col(d.buffer.lines[at.line], at.col))
     let top = s.toolbar() + TABS + JUMP + (if s.find is .Some(_) { FIND } else { 0.0 })
     let y = top + spot.0.to_f32() * s.line_height() - d.scroll
@@ -329,6 +329,31 @@ pub fn code_menu_card(s: State, c: Chrome, m: CodeMenu, mut v: ui.View<Action>) 
                 v.on_click(.PickRow(i))
                 v.describe(0, m.rows[i].title)
             }
+        }
+    }
+}
+
+/// What a button is called, with the keys that do the same if there are any.
+pub fn tip(s: State, name: str, cmd: Cmd) -> str {
+    let keys = label_for(s.keymap, cmd)
+    if keys.is_empty() { name.clone() } else { "$name ($keys)" }
+}
+
+/// The name of the button that the pointer rests on, under it or else above it.
+pub fn tip_card(s: State, c: Chrome, t: Tip, mut v: ui.View<Action>) {
+    let font = ink(12.0, 0)
+    let w = v.measure_text(t.text, font) + 18.0
+    let h: f32 = 24.0
+    let x = t.x + (t.w - w) * 0.5
+    if x + w > s.width - 6.0 { x = s.width - 6.0 - w }
+    if x < 6.0 { x = 6.0 }
+    let y = t.y + t.h + 5.0
+    if y + h > s.height - 4.0 { y = t.y - h - 5.0 }
+    v.col("tip", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y } }) { mut v =>
+        let style = v.style(ui.Style { blocks_input: false, ..popup_style(c, 5.0) })
+        v.col("card", ui.Box { w: fixed(w), h: fixed(h), style }) { mut v =>
+            write(mut v, 9.0, 0.0, w, h, t.text, c.text, font)
+            v.spacer("pad", fixed(1.0), .Fill)
         }
     }
 }

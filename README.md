@@ -92,9 +92,9 @@ show as a link with their description, and italics as a medium weight.
 
 ## Comments
 
-⌥⌘M comments on the selected lines of any file, or on the block you clicked in a Markdown page. The
-comment stays under its lines as the text moves, and is kept outside the project until you delete it.
-The Comments tab lists them all, and ⌥⇧⌘C copies them with their code, to paste to an LLM. An agent
+Select some text, in any file or on a Markdown page, and press the Comment button that comes up beside
+it, or ⌥⌘M. What you selected stays marked. The comment stays under its lines as the text moves, and
+is kept outside the project until you delete it. The Comments tab lists them all, and ⌥⇧⌘C copies them with their code, to paste to an LLM. An agent
 can read them, and answer beside the code, with `ycode comments`.
 
 ![Comments in the code](docs/comments.png)
@@ -131,6 +131,9 @@ has `hold` too, its terminals outlive the connection; without it, a dropped conn
 
 Xcode's, all in `resources/keymap.json`. On Linux, Control stands for ⌘.
 
+Rest the pointer on a button to see what it does and its keys. The parts of the path above the editor
+are menus: a folder lists what is in it, and typing narrows the list.
+
 | Keys | |
 |---|---|
 | ⇧⌘O, ⌘T | Open Quickly: files and symbols |
@@ -140,7 +143,7 @@ Xcode's, all in `resources/keymap.json`. On Linux, Control stands for ⌘.
 | ⌘⇧T, ⌥⇧⌘M, ⌥⇧⌘T | New terminal, move it below or beside, open one over SSH or resume one |
 | ⌘J, ⌘\ in a terminal | Show or hide the bottom panel, split a terminal |
 | ⇧⌘M, ⇧⌘U | Problems, output |
-| ⌥⌘M, ⌥⇧⌘C, ⇧⌘V | Comment on lines, copy all comments, show Markdown as it reads |
+| ⌥⌘M, ⌥⇧⌘C, ⇧⌘V | Comment on what is selected, copy all comments, show Markdown as it reads |
 | ⌘1 to ⌘9 | Navigators: project, source control, bookmarks, find, issues, tests, debug, breakpoints, reports |
 | ⌘0, ⌥⌘0, ⇧⌘Y | Show or hide the navigator, inspector, debug area |
 | ⌘F, ⌘G, ⇧⌘F | Find in the file, next match, find in the project |

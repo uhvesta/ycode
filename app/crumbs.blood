@@ -1,0 +1,138 @@
+/// The menus under the parts of the path above the editor. A folder's has what is in it, and going into
+/// one of those stays in the menu; the file's symbols have theirs.
+namespace ycode
+
+@derive(Eq, Show)
+pub enum CrumbTo { Into(str), Open(str), At { kind: Kind, at: ycode.Pos } }
+
+@derive(Eq, Show)
+pub struct Crumbs { pub x: f32, pub folder: Option<str>, pub needle: str = "", pub rows: Vec<(str, CrumbTo)> = [], pub selected: u64 = 0, pub scroll: f32 = 0.0 }
+
+pub const CRUMB_ROW: f32 = 24.0
+/// How many rows show at once.
+pub const CRUMB_ROWS: u64 = 14
+
+/// Opens the menu, or closes it if it is that one.
+pub fn open_crumbs(mut s: State, folder: Option<str>, x: f32) {
+    if s.crumbs is .Some(m) && m.x == x { s.crumbs = .None; return }
+    s.focus = .Editor
+    s.menu = .None
+    s.palette = .None
+    s.peek = .None
+    s.help = .None
+    s.completion = .None
+    s.crumbs = .Some(Crumbs { x, folder: folder.clone() })
+    fill_crumbs(mut s)
+    // The one that is open now is where to start.
+    let .Some(d) = s.doc() else { return }
+    let here = d.path.clone()
+    let line = d.buffer.cursor.line
+    change(mut s.crumbs) { mut m =>
+        for i in 0..m.rows.len() { match m.rows[i].1 { .Into(p) => if here.starts_with("$p/") { m.selected = i }, .Open(p) => if p == here { m.selected = i }, .At { at, .. } => if at.line <= line { m.selected = i } } }
+        show_crumb(mut m)
+    }
+}
+
+/// Scrolls to what is selected.
+priv fn show_crumb(mut m: Crumbs) {
+    let y = m.selected.to_f32() * CRUMB_ROW
+    let h = CRUMB_ROWS.to_f32() * CRUMB_ROW
+    if y < m.scroll { m.scroll = y } else if y + CRUMB_ROW > m.scroll + h { m.scroll = y + CRUMB_ROW - h }
+}
+
+priv fn fill_crumbs(mut s: State) {
+    let .Some(m) = s.crumbs else { return }
+    let want = std.text.lower(m.needle)
+    let rows: Vec<(str, CrumbTo)> = []
+    match m.folder {
+        .Some(folder) => {
+            let head = "$folder/"
+            let n = head.len()
+            for e in s.entries {
+                if e.path.len() != n + e.name.len() || !e.path.starts_with(head) || !(want.is_empty() || std.text.lower(e.name).contains(want)) { continue }
+                rows.push((e.name.clone(), if e.is_dir { .Into(e.path.clone()) } else { .Open(e.path.clone()) }))
+            }
+        }
+        .None => if s.doc() is .Some(d) { for x in d.symbols { if want.is_empty() || std.text.lower(x.name).contains(want) { rows.push((x.name.clone(), .At { kind: x.kind, at: x.at })) } } }
+    }
+    change(mut s.crumbs) { mut m => m.rows = rows.clone(); m.selected = 0; m.scroll = 0.0 }
+}
+
+/// Adds to what the names must have in them, or takes the last letter away.
+pub fn sift_crumbs(mut s: State, more: Option<str>) {
+    change(mut s.crumbs) { mut m => m.needle = match more { .Some(text) => "${m.needle}$text", .None => drop_last(m.needle) } }
+    fill_crumbs(mut s)
+}
+
+priv fn enter_crumb(mut s: State, folder: str) {
+    change(mut s.crumbs) { mut m => m.folder = .Some(folder.clone()); m.needle = "" }
+    fill_crumbs(mut s)
+}
+
+pub fn pick_crumb(mut s: State, i: u64, mut fx: tca.Effect<Action, Request>) {
+    let .Some(m) = s.crumbs else { return }
+    if i >= m.rows.len() { return }
+    let to = m.rows[i].1.clone()
+    match to {
+        .Into(p) => enter_crumb(mut s, p)
+        .Open(p) => { remember(mut s); open(mut s, p, .None, mut fx) }
+        .At { at, .. } => {
+            let .Some(d) = s.doc() else { return }
+            let path = d.path.clone()
+            s.crumbs = .None
+            if s.on_page() { change(mut s.docs[s.active].page) { mut p => p.seek = .Some(at.line) } } else { jump_to(mut s, path, at, mut fx) }
+        }
+    }
+}
+
+/// Runs a command while a menu is open. False if it is one that closes it and goes on.
+pub fn crumb_command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) -> bool {
+    let .Some(m) = s.crumbs else { return false }
+    let n = m.rows.len()
+    match cmd {
+        .Go { how: .Down, .. } => change(mut s.crumbs) { mut m => if n > 0 { m.selected = (m.selected + 1) % n; show_crumb(mut m) } }
+        .Go { how: .Up, .. } => change(mut s.crumbs) { mut m => if n > 0 { m.selected = (m.selected + n - 1) % n; show_crumb(mut m) } }
+        .Go { how: .Right, .. } => if m.selected < n { let to = m.rows[m.selected].1.clone(); if to is .Into(p) { enter_crumb(mut s, p) } }
+        .Go { how: .Left, .. } => if m.folder is .Some(f) && f != s.root { enter_crumb(mut s, folder_of(f)) }
+        .Newline => pick_crumb(mut s, m.selected, mut fx)
+        .Delete(_) => sift_crumbs(mut s, .None)
+        .Escape => s.crumbs = .None
+        _ => { s.crumbs = .None; return false }
+    }
+    true
+}
+
+pub fn crumbs_card(s: State, c: Chrome, m: Crumbs, mut v: ui.View<Action>) {
+    let w: f32 = 280.0
+    let shown = lesser(greater(m.rows.len(), 1), CRUMB_ROWS)
+    let h = shown.to_f32() * CRUMB_ROW + 38.0
+    let x = (if s.show_navigator { NAVIGATOR } else { 0.0 }) + m.x
+    if x + w > s.width - 8.0 { x = s.width - 8.0 - w }
+    v.col("crumbs", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: s.toolbar() + TABS + JUMP } }) { mut v =>
+        v.col("card", ui.Box { w: fixed(w), h: fixed(h), style: v.style(popup_style(c, 9.0)), pad: ui.Insets { top: 32.0 } }) { mut v =>
+            let hint = match m.folder { .Some(f) => if f == s.root { s.project.clone() } else { s.relative(f) }, .None => "Symbols" }
+            let font = ink(11.5, if m.needle.is_empty() { 1 } else { 0 })
+            write(mut v, 14.0, 4.0, w - 24.0, 24.0, if m.needle.is_empty() { fit(mut v, hint, w - 30.0, font) } else { m.needle.clone() }, if m.needle.is_empty() { c.dim } else { c.text }, font)
+            if !m.needle.is_empty() { fill(mut v, 15.0 + v.measure_text(m.needle, font), 9.0, 1.0, 14.0, c.accent, 0.0) }
+            if m.rows.is_empty() { write(mut v, 14.0, 32.0, w - 24.0, CRUMB_ROW, "Nothing Here", c.faint, ink(13.0, 0)) }
+            let first = lesser((m.scroll / CRUMB_ROW + 0.5).to_u64(), m.rows.len().saturating_sub(shown))
+            for i in first..lesser(first + shown, m.rows.len()) {
+                let on = i == m.selected
+                v.row_ix(i, ui.Box { w: .Fill, h: fixed(CRUMB_ROW), style: v.style(ui.Style { hover_bg: if on { .None } else { .Some(c.hover) } }) }) { mut v =>
+                    if on { fill(mut v, 5.0, 0.0, w - 10.0, CRUMB_ROW, c.row, 6.0) }
+                    match m.rows[i].1 {
+                        .Into(_) => { folder_icon(mut v, 14.0, 6.5, 12.0, c.folder); write(mut v, w - 24.0, 0.0, 12.0, CRUMB_ROW, "›", if on { WHITE } else { c.faint }, ink(14.0, 0)) }
+                        .Open(p) => file_icon(mut v, 14.0, 5.0, 14.0, s.langs, lang_for(s.langs, p))
+                        .At { kind, .. } => badge(mut v, 14.0, 5.0, 14.0, kind)
+                    }
+                    write(mut v, 36.0, 0.0, w - 60.0, CRUMB_ROW, fit(mut v, m.rows[i].0, w - 68.0, ink(13.0, 0)), if on { WHITE } else { c.text }, ink(13.0, 0))
+                    v.spacer("pad", fixed(1.0), .Fill)
+                }
+                v.on_click(.PickCrumb(i))
+                v.describe(0, m.rows[i].0)
+            }
+            v.spacer("fill", .Fill, .Fill)
+        }
+        v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.ScrollCrumbs(dy)), _ => .Pass } }
+    }
+}

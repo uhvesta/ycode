@@ -32,14 +32,17 @@ pub fn draw(s: State, mut v: ui.View<Action>) {
         if s.help is .Some(help) { quick_help(s, c, help, mut v) }
         if s.peek is .Some(p) && !s.in_review() && s.graph is .None { peek_card(s, c, p, mut v) }
         if s.menu is .Some(m) && !s.in_review() && s.graph is .None { code_menu_card(s, c, m, mut v) }
+        if s.offer && !s.in_review() && s.graph is .None { offer_chip(s, c, mut v) }
+        if s.crumbs is .Some(m) { crumbs_card(s, c, m, mut v) }
         if !s.notice.is_empty() { notice(s, c, mut v) }
         if s.palette is .Some(p) { palette(s, c, p, mut v) }
+        if s.tip is .Some(t) { tip_card(s, c, t, mut v) }
     }
 }
 
 /// The shape of the pointer at a place in the window.
 pub fn State.pointer_at(s: State, x: f32, y: f32) -> ui.PointerCursor {
-    if s.palette is .Some(_) || s.completion is .Some(_) || s.menu is .Some(_) || s.peek is .Some(_) { return .Default }
+    if s.palette is .Some(_) || s.completion is .Some(_) || s.menu is .Some(_) || s.peek is .Some(_) || s.crumbs is .Some(_) { return .Default }
     let left = if s.show_navigator { NAVIGATOR } else { 0.0 }
     let right = left + s.editor_width()
     // What is being dragged keeps its shape wherever the hand goes.
@@ -60,7 +63,7 @@ pub fn State.pointer_at(s: State, x: f32, y: f32) -> ui.PointerCursor {
     let code = panel - s.editor_height()
     if s.find is .Some(_) && y >= code - FIND && y < code { return if x >= left + 54.0 && x < right - 206.0 { .Text } else { .Default } }
     if y < code || s.doc() is .None { return .Default }
-    if s.on_page() { return .Default }
+    if s.on_page() { return s.page_pointer(x - left, y - s.toolbar() - TABS - JUMP) }
     // A name that ⌘ would follow is a link.
     if s.aim is .Some(_) { return .Pointer }
     if x >= left + s.gutter() && x < right - (if s.show_minimap { MINIMAP } else { 0.0 }) { .Text } else { .Default }
@@ -133,7 +136,7 @@ priv fn toolbar(s: State, c: Chrome, mut v: ui.View<Action>) {
         }
         if !s.show_navigator {
             window_buttons(s, c, mut v)
-            icon_button(mut v, "nav", .SidebarLeft, 17.0, 30.0, 26.0, c.dim, c.hover, "Show Navigator", .Command(.ToggleNavigator))
+            icon_button(mut v, "nav", .SidebarLeft, 17.0, 30.0, 26.0, c.dim, c.hover, tip(s, "Show Navigator", .ToggleNavigator), .Command(.ToggleNavigator))
             run_button(s, c, mut v)
         }
         // The scheme sits after whatever is left of it, at a fixed place.
@@ -155,16 +158,16 @@ priv fn toolbar(s: State, c: Chrome, mut v: ui.View<Action>) {
         v.on_click(.PickScheme)
         v.describe(0, "Scheme")
         v.space()
-        icon_button(mut v, "add", .Plus, 15.0, 30.0, 26.0, c.dim, c.hover, "Open Quickly", .Command(.OpenQuickly))
-        icon_button(mut v, "inspect", .SidebarRight, 17.0, 32.0, 26.0, if s.show_inspector { c.accent } else { c.dim }, c.hover, "Show or Hide Inspector", .Command(.ToggleInspector))
+        icon_button(mut v, "add", .Plus, 15.0, 30.0, 26.0, c.dim, c.hover, tip(s, "Open Quickly", .OpenQuickly), .Command(.OpenQuickly))
+        icon_button(mut v, "inspect", .SidebarRight, 17.0, 32.0, 26.0, if s.show_inspector { c.accent } else { c.dim }, c.hover, tip(s, "Show or Hide Inspector", .ToggleInspector), .Command(.ToggleInspector))
     }
 }
 
 priv fn run_button(s: State, c: Chrome, mut v: ui.View<Action>) {
     if s.activity is .Building | .Running | .Testing {
-        icon_button(mut v, "stop", .StopSquare, 15.0, 30.0, 26.0, c.dim, c.hover, "Stop", .Command(.Stop))
+        icon_button(mut v, "stop", .StopSquare, 15.0, 30.0, 26.0, c.dim, c.hover, tip(s, "Stop", .Stop), .Command(.Stop))
     }
-    icon_button(mut v, "run", .Play, 16.0, 30.0, 26.0, c.dim, c.hover, "Run", .Command(.Run))
+    icon_button(mut v, "run", .Play, 16.0, 30.0, 26.0, c.dim, c.hover, tip(s, "Run", .Run), .Command(.Run))
 }
 
 /// Close, minimise and full screen, where the system doesn't draw them. The window library can't
@@ -207,7 +210,7 @@ priv fn tab_bar(s: State, c: Chrome, mut v: ui.View<Action>) {
                 file_icon(mut v, x, 8.5, 13.0, s.langs, s.docs[i].lang)
                 write(mut v, x + 18.0, 0.0, tw + 6.0, TABS, name, if s.docs[i].is_passing() { if on { c.dim } else { c.faint } } else if on { c.text } else { c.dim }, font)
                 if s.docs[i].buffer.is_dirty() { fill(mut v, each - 18.0, 12.0, 6.0, 6.0, c.dim, 3.0) }
-                if on { icon_button(mut v, "x", .Close, 9.0, 16.0, 16.0, c.dim, c.hover, "Close Tab", .CloseTab(i)) }
+                if on { icon_button(mut v, "x", .Close, 9.0, 16.0, 16.0, c.dim, c.hover, tip(s, "Close Tab", .CloseTab), .CloseTab(i)) }
             }
             v.on_click(.SelectTab(i))
             v.describe(0, s.docs[i].name)
@@ -222,7 +225,7 @@ priv fn tab_bar(s: State, c: Chrome, mut v: ui.View<Action>) {
                 let x = (each - v.measure_text(name, font) - 18.0) * 0.5
                 write(mut v, x - 2.0, 0.0, 16.0, TABS, "±", if r.notes.is_empty() { c.dim } else { c.accent }, ink(14.0, 2))
                 write(mut v, x + 18.0, 0.0, each, TABS, name, if on { c.text } else { c.dim }, font)
-                if on { icon_button(mut v, "x", .Close, 9.0, 16.0, 16.0, c.dim, c.hover, "Close Tab", .Command(.CloseTab)) }
+                if on { icon_button(mut v, "x", .Close, 9.0, 16.0, 16.0, c.dim, c.hover, tip(s, "Close Tab", .CloseTab), .Command(.CloseTab)) }
             }
             v.on_click(if on { .Tick } else { .Command(.Review) })
             v.describe(0, "Code Review")
@@ -243,31 +246,54 @@ priv fn jump_bar(s: State, c: Chrome, mut v: ui.View<Action>) {
     let bg = v.style(ui.Style { bg: .Some(s.colors().bg), clip_children: true })
     v.row("jump", ui.Box { w: .Fill, h: fixed(JUMP), align: .Center, style: bg, pad: ui.Insets { left: 6.0, right: 8.0 } }) { mut v =>
         rule(mut v, s, 0.0, JUMP - 0.5, s.editor_width(), 0.5, c.line)
+        // Each part of the path: from where to where it is, and the folder it shows.
+        let crumbs: Vec<(f32, f32, Option<str>)> = []
         if s.doc() is .Some(d) {
             let x: f32 = 66.0
+            let to = x
             fill(mut v, x, 8.0, 12.0, 12.0, c.accent, 3.0)
             write_center(mut v, x - 4.0, 8.0, 20.0, 12.0, "A", WHITE, 8.0, 3)
             x = crumb(c, mut v, x + 17.0, s.project, false)
+            crumbs.push((to, x, .Some(s.root.clone())))
+            let folder = s.root.clone()
             let parts = s.relative(d.path).split("/")
             for i in 0..parts.len() {
+                to = x
+                // The file shows what it is among.
+                if i + 1 < parts.len() { folder = "$folder/${parts[i]}" }
                 if i + 1 == parts.len() { file_icon(mut v, x, 8.0, 12.0, s.langs, d.lang) } else { folder_icon(mut v, x, 7.5, 11.0, c.folder) }
                 x = crumb(c, mut v, x + 17.0, parts[i], false)
+                crumbs.push((to, x, .Some(folder.clone())))
             }
             let named = State.enclosing(d)
             for k in 0..named.len() {
                 let sym = d.symbols[named[k]].clone()
                 badge(mut v, x, 8.0, 12.0, sym.kind)
+                to = x
                 x = crumb(c, mut v, x + 17.0, sym.name, k + 1 == named.len())
+                crumbs.push((to, x, .None))
             }
-            if named.is_empty() { x = crumb(c, mut v, x, "No Selection", true) }
+            if named.is_empty() { to = x; x = crumb(c, mut v, x, "No Selection", true); crumbs.push((to, x, .None)) }
         }
-        icon_button(mut v, "back", .Back, 12.0, 24.0, 20.0, if s.back.is_empty() { c.faint } else { c.dim }, c.hover, "Go Back", .Command(.Back))
-        icon_button(mut v, "forward", .Forward, 12.0, 24.0, 20.0, if s.forward.is_empty() { c.faint } else { c.dim }, c.hover, "Go Forward", .Command(.Forward))
+        icon_button(mut v, "back", .Back, 12.0, 24.0, 20.0, if s.back.is_empty() { c.faint } else { c.dim }, c.hover, tip(s, "Go Back", .Back), .Command(.Back))
+        icon_button(mut v, "forward", .Forward, 12.0, 24.0, 20.0, if s.forward.is_empty() { c.faint } else { c.dim }, c.hover, tip(s, "Go Forward", .Forward), .Command(.Forward))
+        // Each lies over what is painted of it.
+        let at: f32 = 54.0
+        let room = s.editor_width() - 126.0
+        for i in 0..crumbs.len() {
+            let (from, to, folder) = crumbs[i].clone()
+            let (from, to) = (from - 4.0, to - 12.0)
+            if to > room { break }
+            v.spacer("s$i", fixed(from - at), .Fill)
+            v.row("c$i", ui.Box { w: fixed(to - from), h: fixed(20.0), style: v.style(ui.Style { hover_bg: .Some(c.text.with_alpha(0.09)), radius: 5.0 }) }) { mut v => v.spacer("pad", fixed(1.0), .Fill) }
+            v.on_click(.Crumb { folder, x: from })
+            at = to
+        }
         v.space()
-        if s.doc() is .Some(d) && d.lang is .Some(l) && s.langs[l].prose { icon_button(mut v, "page", .Eye, 14.0, 26.0, 20.0, if d.page is .Some(_) { c.accent } else { c.dim }, c.hover, if d.page is .Some(_) { "Show the Source" } else { "Show as It Reads (⇧⌘V)" }, .Command(.Page)) }
-        icon_button(mut v, "symbols", .List, 13.0, 26.0, 20.0, c.dim, c.hover, "Symbols in This File", .Command(.Symbols))
-        icon_button(mut v, "graph", .Branches, 13.0, 26.0, 20.0, c.dim, c.hover, "Call Graph of This File", .Command(.CallGraph))
-        icon_button(mut v, "minimap", .Lines, 13.0, 26.0, 20.0, if s.show_minimap { c.accent } else { c.dim }, c.hover, "Show or Hide Minimap", .Command(.ToggleMinimap))
+        if s.doc() is .Some(d) && d.lang is .Some(l) && s.langs[l].prose { icon_button(mut v, "page", .Eye, 14.0, 26.0, 20.0, if d.page is .Some(_) { c.accent } else { c.dim }, c.hover, tip(s, if d.page is .Some(_) { "Show the Source" } else { "Show as It Reads" }, .Page), .Command(.Page)) }
+        icon_button(mut v, "symbols", .List, 13.0, 26.0, 20.0, c.dim, c.hover, tip(s, "Symbols in This File", .Symbols), .Command(.Symbols))
+        icon_button(mut v, "graph", .Branches, 13.0, 26.0, 20.0, c.dim, c.hover, tip(s, "Call Graph of This File", .CallGraph), .Command(.CallGraph))
+        icon_button(mut v, "minimap", .Lines, 13.0, 26.0, 20.0, if s.show_minimap { c.accent } else { c.dim }, c.hover, tip(s, "Show or Hide Minimap", .ToggleMinimap), .Command(.ToggleMinimap))
     }
 }
 
@@ -301,8 +327,8 @@ priv fn find_bar(s: State, c: Chrome, f: Find, mut v: ui.View<Action>) {
         write_right(mut v, w - 196.0, 0.0, 80.0, FIND, count, c.dim, 11.5)
         icon(mut v, "glyph", .Search, 12.0, c.dim)
         v.space()
-        icon_button(mut v, "prev", .Back, 12.0, 28.0, 22.0, c.dim, c.hover, "Find Previous", .Command(.FindPrev))
-        icon_button(mut v, "next", .Forward, 12.0, 28.0, 22.0, c.dim, c.hover, "Find Next", .Command(.FindNext))
+        icon_button(mut v, "prev", .Back, 12.0, 28.0, 22.0, c.dim, c.hover, tip(s, "Find Previous", .FindPrev), .Command(.FindPrev))
+        icon_button(mut v, "next", .Forward, 12.0, 28.0, 22.0, c.dim, c.hover, tip(s, "Find Next", .FindNext), .Command(.FindNext))
         let done = v.style(ui.Style { bg: .Some(c.pill), radius: 5.0 })
         v.row("done", ui.Box { w: fixed(44.0), h: fixed(20.0), style: done }) { mut v => write_center(mut v, 0.0, 0.0, 44.0, 20.0, "Done", c.text, 11.5, 0) }
         v.on_click(.Command(.Escape))
@@ -431,6 +457,11 @@ priv fn paint_code(s: State, c: Chrome, d: Doc, w: f32, h: f32, mut v: ui.View<A
                 fill(mut v, left + x0.to_f32() * cell, y + part.to_f32() * lh, end - left - x0.to_f32() * cell, lh, t.selection, 0.0)
             }
         }
+    }
+    for (line, a, b) in s.remarked(d) {
+        if line < first || line >= last || d.hidden_by(line) is .Some(_) { continue }
+        let text = d.buffer.lines[line].clone()
+        for (part, x0, x1) in d.pieces(line, display_col(text, a), display_col(text, b)) { fill(mut v, left + x0.to_f32() * cell, top(d, line, lh) + part.to_f32() * lh + 1.0, (x1 - x0).to_f32() * cell, lh - 2.0, tint(t.bg, ui.Color.srgb(255, 214, 10, 1.0), 0.26), 2.0) }
     }
     if s.find is .Some(f) {
         for i in 0..f.hits.len() {
@@ -699,7 +730,7 @@ priv fn status_bar(s: State, c: Chrome, mut v: ui.View<Action>) {
             fill(mut v, 44.0, 10.0, 6.0, 6.0, if live { c.ok } else { c.faint }, 3.0)
             write(mut v, 55.0, 0.0, 240.0, STATUS, server, c.dim, ink(11.0, 0))
         }
-        icon_button(mut v, "debug", .SidebarBottom, 14.0, 28.0, 20.0, if s.low_tab() is .None { c.dim } else { c.accent }, c.hover, "Show or Hide Panel (⌘J)", .Command(.TogglePanel))
+        icon_button(mut v, "debug", .SidebarBottom, 14.0, 28.0, 20.0, if s.low_tab() is .None { c.dim } else { c.accent }, c.hover, tip(s, "Show or Hide Panel", .TogglePanel), .Command(.TogglePanel))
     }
 }
 
@@ -716,11 +747,11 @@ priv fn debugger(s: State, c: Chrome, k: Session, mut v: ui.View<Action>) {
             let at = if !k.paused { "${s.project} is running" } else if k.frame < k.frames.len() { "${s.project}  ›  Thread ${k.thread}  ›  ${k.frame} ${k.frames[k.frame].name}" } else { "${s.project}  ›  Thread ${k.thread}" }
             write(mut v, 180.0, 0.0, w - 200.0, 30.0, fit(mut v, at, w - 210.0, ink(12.0, 0)), c.dim, ink(12.0, 0))
             let ready = if k.paused { c.text } else { c.faint }
-            icon_button(mut v, "stops", .Tag, 14.0, 28.0, 22.0, if s.stops_off { c.faint } else { c.accent }, c.hover, if s.stops_off { "Activate Breakpoints" } else { "Deactivate Breakpoints" }, .Command(.Breakpoints))
-            icon_button(mut v, "go", if k.paused { .Play } else { .Pause }, 12.0, 28.0, 22.0, c.text, c.hover, if k.paused { "Continue" } else { "Pause" }, .Command(.PauseOrContinue))
-            icon_button(mut v, "over", .StepOver, 15.0, 28.0, 22.0, ready, c.hover, "Step Over", .Command(.Debug(.Over)))
-            icon_button(mut v, "into", .StepInto, 14.0, 28.0, 22.0, ready, c.hover, "Step Into", .Command(.Debug(.Into)))
-            icon_button(mut v, "out", .StepOut, 14.0, 28.0, 22.0, ready, c.hover, "Step Out", .Command(.Debug(.Out)))
+            icon_button(mut v, "stops", .Tag, 14.0, 28.0, 22.0, if s.stops_off { c.faint } else { c.accent }, c.hover, tip(s, if s.stops_off { "Activate Breakpoints" } else { "Deactivate Breakpoints" }, .Breakpoints), .Command(.Breakpoints))
+            icon_button(mut v, "go", if k.paused { .Play } else { .Pause }, 12.0, 28.0, 22.0, c.text, c.hover, tip(s, if k.paused { "Continue" } else { "Pause" }, .PauseOrContinue), .Command(.PauseOrContinue))
+            icon_button(mut v, "over", .StepOver, 15.0, 28.0, 22.0, ready, c.hover, tip(s, "Step Over", .Debug(.Over)), .Command(.Debug(.Over)))
+            icon_button(mut v, "into", .StepInto, 14.0, 28.0, 22.0, ready, c.hover, tip(s, "Step Into", .Debug(.Into)), .Command(.Debug(.Into)))
+            icon_button(mut v, "out", .StepOut, 14.0, 28.0, 22.0, ready, c.hover, tip(s, "Step Out", .Debug(.Out)), .Command(.Debug(.Out)))
         }
         v.row("panes", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             v.stack("variables", ui.Box { w: fixed(half), h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>

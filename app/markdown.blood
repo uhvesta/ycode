@@ -110,25 +110,37 @@ priv fn closing(line: str, from: u64, mark: str) -> Option<u64> { match (try lin
 
 // ---- The page
 
-/// Which part of a page was pressed last: the lines `from..to` of its source. `scroll` is in points,
-/// but `seek` says that the block with a certain line should be at the top.
+/// How a page is looked at. `scroll` is in points, but `seek` says that the block with a certain line
+/// should be at the top. What is selected goes from `a` to `b`, or back: each is a block and a place in
+/// its text, which stay the same whatever the width of the page.
 @derive(Copy, Eq, Show)
-pub struct Page { pub scroll: f32 = 0.0, pub seek: Option<u64> = .None, pub from: u64 = 0, pub to: u64 = 0 }
+pub struct Page { pub scroll: f32 = 0.0, pub seek: Option<u64> = .None, pub a: (u64, u64) = page_top(), pub b: (u64, u64) = page_top() }
 
-/// Words on a page. A `hue` under 32 is one of the theme's colours for code.
+fn page_top() -> (u64, u64) { (0, 0) }
+
+/// What is selected, the first end first, if anything is.
+pub fn Page.picked(p: Page) -> Option<((u64, u64), (u64, u64))> {
+    if p.a == p.b { return .None }
+    if p.a.0 < p.b.0 || p.a.0 == p.b.0 && p.a.1 < p.b.1 { .Some((p.a, p.b)) } else { .Some((p.b, p.a)) }
+}
+
+/// Words on a page, which are at `at` in their block's text, or [[NOWORDS]]. A `hue` under 32 is one of the theme's colours for code.
 @derive(Eq, Show)
-pub struct Words { pub x: f32, pub y: f32, pub w: f32, pub text: str, pub size: f32, pub face: u8, pub hue: u8, pub link: u32 }
+pub struct Words { pub x: f32, pub y: f32, pub w: f32, pub text: str, pub size: f32, pub face: u8, pub hue: u8, pub link: u32, pub at: u32 = NOWORDS }
+/// Where an item's mark is: it is no part of the text.
+pub const NOWORDS: u32 = 4_000_000_000
 @derive(Copy, Eq, Show)
 pub struct Plate { pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub what: Backing }
 @derive(Copy, Eq, Show)
 pub enum Backing { Block, Bar, Rule, Chip, Box, Ticked, Stroke }
 
-/// A heading, a paragraph, a table and so on, `h` points tall, from lines `from..to` of the source.
+/// A heading, a paragraph, a table and so on, `h` points tall, from lines `from..to` of the source. Its `text` is
+/// what selecting it selects. Code has the line that it starts at, and what is `tight` has no empty line after it.
 @derive(Eq, Show)
-pub struct Slab { pub h: f32, pub from: u64, pub to: u64, pub words: Vec<Words> = [], pub plates: Vec<Plate> = [] }
+pub struct Slab { pub h: f32, pub from: u64, pub to: u64, pub words: Vec<Words> = [], pub plates: Vec<Plate> = [], pub text: Vec<u8> = [], pub code: Option<u64> = .None, pub tight: bool = false }
 
-/// A page set in type, and what it was made of.
-pub struct Setting { path: str = "", rev: u64 = 0, width: f32 = 0.0, painted: u64 = 0, slabs: Vec<Slab> = [], links: Vec<str> = [], tries: u8 = 0 }
+/// A page set in type, and what it was made of. The blocks from `first` on were last drawn at `tops`.
+pub struct Setting { gauge: Gauge = Gauge {}, left: f32 = 0.0, scroll: f32 = 0.0, most: f32 = 0.0, first: u64 = 0, tops: Vec<f32> = [], path: str = "", rev: u64 = 0, width: f32 = 0.0, painted: u64 = 0, slabs: Vec<Slab> = [], links: Vec<str> = [], tries: u8 = 0 }
 
 const HUE_TEXT: u8 = 40
 const HUE_DIM: u8 = 41
@@ -137,34 +149,58 @@ const HUE_LINK: u8 = 42
 @derive(Copy)
 priv struct Look { size: f32, face: u8 = 0, hue: u8 = HUE_TEXT, link: u32 = 0, chip: bool = false, struck: bool = false }
 
-/// How wide each character is, for a page that is a point high. The view only guesses at a text it
-/// hasn't measured yet and takes few at a time, too few for all the words of a long page.
-pub struct Gauge { faces: Vec<Vec<f32>> }
+/// How wide each character is in each size on the page: a font spaces its letters by size, so one size
+/// says little of another. The view only guesses at a text it hasn't measured yet and takes few at a
+/// time, too few for all the words of a long page.
+pub struct Gauge { rows: Vec<GaugeRow> = [], odd: Map<u64, f32> = Map.new() }
+pub struct GaugeRow { size: f32, face: u8, w: Vec<f32> }
 
-priv const GAUGED: [u8; 4] = [0, 1, 3, ui.FACE_MONO]
-
-pub fn Gauge.new(mut v: ui.View<Action>) -> Gauge {
-    let faces: Vec<Vec<f32>> = []
-    for face in GAUGED {
-        let row: Vec<f32> = []
-        if face == ui.FACE_MONO { row = Vec.filled(95, v.measure_text("M", ink(100.0, face)) / 100.0) } else { for b in 32..127 { row.push(v.measure_text(std.text.from_utf8_lossy([b.to_u8()]), ink(100.0, face)) / 100.0) } }
-        faces.push(row)
-    }
-    Gauge { faces }
+priv fn Gauge.row(mut g: Gauge, mut v: ui.View<Action>, size: f32, face: u8) -> u64 {
+    if g.rows.find_index({ r => r.size == size && r.face == face }) is .Some(k) { return k }
+    g.rows.push(GaugeRow { size, face, w: Vec.filled<f32>(95, if face == ui.FACE_MONO { v.measure_text("M", ink(size, face)) } else { -1.0 }) })
+    g.rows.len() - 1
 }
 
-pub fn Gauge.of(g: Gauge, mut v: ui.View<Action>, text: str, size: f32, face: u8) -> f32 {
-    let k: u64 = match face { 0 => 0, 1 => 1, 3 => 2, _ => 3 }
+/// What a character past ASCII is filed under.
+priv fn odd_key(text: str, from: u64, to: u64, size: f32, face: u8) -> u64 {
+    let key = face.to_u64() * 256 + (size * 2.0).to_u64()
+    for i in from..to { key = key * 256 + text.byte(i).to_u64() }
+    key
+}
+
+priv fn char_end(text: str, i: u64) -> u64 {
+    let end = i + 1
+    while end < text.len() && text.byte(end) >= 128 && text.byte(end) < 192 { end += 1 }
+    end
+}
+
+pub fn Gauge.of(mut g: Gauge, mut v: ui.View<Action>, text: str, size: f32, face: u8) -> f32 {
+    let k = g.row(mut v, size, face)
     let sum: f32 = 0.0
     let i: u64 = 0
     while i < text.len() {
+        let end = char_end(text, i)
         let b = text.byte(i)
-        let end = i + 1
-        while end < text.len() && text.byte(end) >= 128 && text.byte(end) < 192 { end += 1 }
-        sum += if b >= 32 && b < 127 { g.faces[k][b.to_u64() - 32] } else { v.measure_text(text[i..end], ink(100.0, face)) / 100.0 }
+        if b >= 32 && b < 127 {
+            let at = b.to_u64() - 32
+            if g.rows[k].w[at] < 0.0 { g.rows[k].w[at] = v.measure_text(text[i..end], ink(size, face)) }
+            sum += g.rows[k].w[at]
+        } else {
+            let key = odd_key(text, i, end, size, face)
+            let w = g.odd.get(key) ?? -1.0
+            if w < 0.0 { w = v.measure_text(text[i..end], ink(size, face)); let _ = g.odd.insert(key, w) }
+            sum += w
+        }
         i = end
     }
-    sum * size
+    sum
+}
+
+/// How wide a character of what is on the page is.
+priv fn Gauge.known(g: Gauge, text: str, i: u64, end: u64, size: f32, face: u8) -> f32 {
+    let b = text.byte(i)
+    if b < 32 || b >= 127 { return g.odd.get(odd_key(text, i, end, size, face)) ?? size * 0.5 }
+    match g.rows.find_index({ r => r.size == size && r.face == face }) { .Some(k) => g.rows[k].w[b.to_u64() - 32], .None => size * 0.5 }
 }
 
 /// A word, whether a gap comes before it, and whether it starts a line.
@@ -185,7 +221,7 @@ priv fn add_words(mut bits: Vec<Bit>, text: str, look: Look, mut gap: bool) {
 }
 
 /// Sets words in lines of `w` points from `x` and `y` on, and returns where the last line ends.
-priv fn flow(g: Gauge, mut v: ui.View<Action>, mut out: Slab, bits: Vec<Bit>, x: f32, y: f32, w: f32) -> f32 {
+priv fn flow(mut g: Gauge, mut v: ui.View<Action>, mut out: Slab, bits: Vec<Bit>, x: f32, y: f32, w: f32) -> f32 {
     let at = x
     let top = y
     let tall: f32 = 0.0
@@ -193,8 +229,12 @@ priv fn flow(g: Gauge, mut v: ui.View<Action>, mut out: Slab, bits: Vec<Bit>, x:
     tall = tall.round()
     // Whether the last words can take more, which is when these are like them and on the same line.
     let last: Option<Look> = .None
+    let any = false
     for b in bits {
         let text = b.text.clone()
+        if !any { any = true } else if b.fresh { out.text.push('\n') } else if b.gap { out.text.push(' ') }
+        let from = out.text.len().to_u32()
+        for q in 0..text.len() { out.text.push(text.byte(q)) }
         if b.fresh { at = x; top += tall; last = .None }
         if last is .Some(l) && !b.look.chip && l.face == b.look.face && l.hue == b.look.hue && l.link == b.look.link && l.struck == b.look.struck {
             let k = out.words.len() - 1
@@ -215,14 +255,15 @@ priv fn flow(g: Gauge, mut v: ui.View<Action>, mut out: Slab, bits: Vec<Bit>, x:
         while wide > w && text.len() > 1 {
             let cut = byte_col(text, greater((display_col(text, text.len()).to_f32() * w / wide).to_u64(), 1))
             if cut == 0 || cut >= text.len() { break }
-            out.words.push(Words { x: at, y: top + (tall - b.look.size * 1.6) * 0.5, w, text: text[0..cut].clone(), size: b.look.size, face: b.look.face, hue: b.look.hue, link: b.look.link })
+            out.words.push(Words { x: at, y: top + (tall - b.look.size * 1.6) * 0.5, w, text: text[0..cut].clone(), size: b.look.size, face: b.look.face, hue: b.look.hue, link: b.look.link, at: from })
+            from += cut.to_u32()
             text = text[cut..].clone()
             wide = g.of(mut v, text, b.look.size, b.look.face)
             top += tall
         }
         if b.look.chip { out.plates.push(Plate { x: at + space - 2.5, y: top + 2.0, w: wide + 5.0, h: tall - 4.0, what: .Chip }) }
         if b.look.struck { out.plates.push(Plate { x: at + space, y: top + tall * 0.52, w: wide, h: 1.0, what: .Stroke }) }
-        out.words.push(Words { x: at + space, y: top + (tall - b.look.size * 1.6) * 0.5, w: wide, text, size: b.look.size, face: b.look.face, hue: b.look.hue, link: b.look.link })
+        out.words.push(Words { x: at + space, y: top + (tall - b.look.size * 1.6) * 0.5, w: wide, text, size: b.look.size, face: b.look.face, hue: b.look.hue, link: b.look.link, at: from })
         last = if b.look.chip { .None } else { .Some(b.look) }
         at += space + wide + (if b.look.chip { 2.5 } else { 0.0 })
     }
@@ -281,7 +322,7 @@ priv fn greater_u8(a: u8, b: u8) -> u8 { if a > b { a } else { b } }
 priv struct Level { quote: bool, number: Option<u64> = .None, tight: bool = false }
 
 /// Sets a file in type, `w` points wide.
-pub fn set_page(d: Doc, w: f32, size: f32, g: Gauge, mut v: ui.View<Action>) -> (Vec<Slab>, Vec<str>) {
+pub fn set_page(d: Doc, w: f32, size: f32, mut g: Gauge, mut v: ui.View<Action>) -> (Vec<Slab>, Vec<str>) {
     let slabs: Vec<Slab> = []
     let links: Vec<str> = []
     let text = std.text.Builder.new()
@@ -330,11 +371,11 @@ pub fn set_page(d: Doc, w: f32, size: f32, g: Gauge, mut v: ui.View<Action>) -> 
                         .Heading { level, text } => {
                             let sizes: [f32; 6] = [1.9, 1.5, 1.24, 1.08, 1.0, 0.94]
                             lead = if slabs.is_empty() { 0.0 } else { 14.0 }
-                            let end = flow(g, mut v, mut slab, inline_bits(batch.text[text.start..text.end], Look { size: (size * sizes[level - 1] * 2.0).round() / 2.0, face: 3, ..base }, false, mut inlines, mut links), x, lead, room)
+                            let end = flow(mut g, mut v, mut slab, inline_bits(batch.text[text.start..text.end], Look { size: (size * sizes[level - 1] * 2.0).round() / 2.0, face: 3, ..base }, false, mut inlines, mut links), x, lead, room)
                             if level < 3 { slab.plates.push(Plate { x, y: end + 5.0, w: room, h: 1.0, what: .Rule }); end += 7.0 }
                             slab.h = end
                         }
-                        .Para { text, .. } => slab.h = flow(g, mut v, mut slab, inline_bits(batch.text[text.start..text.end], base, false, mut inlines, mut links), x, 0.0, room)
+                        .Para { text, .. } => slab.h = flow(mut g, mut v, mut slab, inline_bits(batch.text[text.start..text.end], base, false, mut inlines, mut links), x, 0.0, room)
                         .Rule => { slab.plates.push(Plate { x, y: 8.0, w: room, h: 2.0, what: .Rule }); slab.h = 18.0 }
                         .Code { text, .. } => {
                             let small = (size * 0.9 * 2.0).round() / 2.0
@@ -343,7 +384,8 @@ pub fn set_page(d: Doc, w: f32, size: f32, g: Gauge, mut v: ui.View<Action>) -> 
                             let n = lines.len()
                             if n > 0 && lines[n - 1].is_empty() { n -= 1 }
                             let first = if n > 0 { line_of(starts, batch.source_span(text).start) } else { from }
-                            for k in 0..n { code_line(g, mut v, mut slab, d, first + k, lines[k], x + 14.0, 10.0 + k.to_f32() * lh, lh, small, room - 20.0) }
+                            slab.code = .Some(first)
+                            for k in 0..n { code_line(mut g, mut v, mut slab, d, first + k, lines[k], x + 14.0, 10.0 + k.to_f32() * lh, lh, small, room - 20.0) }
                             slab.h = n.to_f32() * lh + 20.0
                             slab.plates.push(Plate { x, y: 0.0, w: room, h: slab.h, what: .Block })
                         }
@@ -354,9 +396,9 @@ pub fn set_page(d: Doc, w: f32, size: f32, g: Gauge, mut v: ui.View<Action>) -> 
                             let gap = false
                             add_words(mut bits, bare, Look { hue: HUE_DIM, ..base }, mut gap)
                             if bits.is_empty() { continue }
-                            slab.h = flow(g, mut v, mut slab, bits, x, 0.0, room)
+                            slab.h = flow(mut g, mut v, mut slab, bits, x, 0.0, room)
                         }
-                        .Table { text, layout } => slab.h = set_table(g, mut v, mut slab, batch.text[text.start..text.end], batch.columns[layout.start..layout.end], layout.body, base, x, room, mut inlines, mut links)
+                        .Table { text, layout } => slab.h = set_table(mut g, mut v, mut slab, batch.text[text.start..text.end], batch.columns[layout.start..layout.end], layout.body, base, x, room, mut inlines, mut links)
                         _ => ()
                     }
                     if !mark.is_empty() {
@@ -369,6 +411,7 @@ pub fn set_page(d: Doc, w: f32, size: f32, g: Gauge, mut v: ui.View<Action>) -> 
                         task = .None
                     }
                     slab.h += gap
+                    slab.tight = tight
                     for b in bars { slab.plates.push(Plate { x: b, y: 0.0, w: 3.0, h: slab.h - (if i + 1 < batch.events.len && batch.events[i + 1] is .EndQuote { .. } { gap } else { 0.0 }), what: .Bar }) }
                     slabs.push(move slab)
                 }
@@ -379,8 +422,11 @@ pub fn set_page(d: Doc, w: f32, size: f32, g: Gauge, mut v: ui.View<Action>) -> 
 }
 
 /// One line of code, in the colours it has in the source.
-priv fn code_line(g: Gauge, mut v: ui.View<Action>, mut out: Slab, d: Doc, line: u64, text: str, x: f32, y: f32, lh: f32, size: f32, room: f32) {
+priv fn code_line(mut g: Gauge, mut v: ui.View<Action>, mut out: Slab, d: Doc, line: u64, text: str, x: f32, y: f32, lh: f32, size: f32, room: f32) {
     let cell = g.of(mut v, "M", size, ui.FACE_MONO)
+    if y > 10.0 { out.text.push('\n') }
+    let base = out.text.len()
+    for q in 0..text.len() { out.text.push(text.byte(q)) }
     let source = if line < d.buffer.lines.len() { d.buffer.lines[line].clone() } else { "" }
     let whole = line < d.spans.len() && source.ends_with(text) && !d.spans[line].is_empty() && d.spans[line][d.spans[line].len() - 1].end.to_u64() == source.len()
     let lead = source.len().saturating_sub(text.len())
@@ -388,14 +434,24 @@ priv fn code_line(g: Gauge, mut v: ui.View<Action>, mut out: Slab, d: Doc, line:
     for sp in spans {
         let a = greater(sp.start.to_u64(), lead)
         if sp.end.to_u64() <= a { continue }
-        let part = source[a..sp.end.to_u64()].clone()
-        let left = (display_col(source, a) - display_col(source, lead)).to_f32() * cell
-        if part.trim().is_empty() || left > room { continue }
-        out.words.push(Words { x: x + left, y: y + (lh - size * 1.6) * 0.5, w: display_col(part, part.len()).to_f32() * cell, text: std.text.replace(part, "\t", "    "), size, face: ui.FACE_MONO, hue: sp.tok, link: 0 })
+        // Tabs are left out, so that words are what they are in the text.
+        let i = a
+        let end = sp.end.to_u64()
+        while i < end {
+            if source.byte(i) == '\t' || source.byte(i) == ' ' { i += 1; continue }
+            let to = i
+            while to < end && source.byte(to) != '\t' { to += 1 }
+            let left = (display_col(source, i) - display_col(source, lead)).to_f32() * cell
+            if left > room { break }
+            let part = source[i..to].clone()
+            let _ = g.of(mut v, part, size, ui.FACE_MONO)
+            out.words.push(Words { x: x + left, y: y + (lh - size * 1.6) * 0.5, w: display_col(part, part.len()).to_f32() * cell, text: part, size, face: ui.FACE_MONO, hue: sp.tok, link: 0, at: (base + i - lead).to_u32() })
+            i = to
+        }
     }
 }
 
-priv fn set_table(g: Gauge, mut v: ui.View<Action>, mut out: Slab, text: [u8], heads: [md.TableColumn], body: u64, base: Look, x: f32, room: f32, mut inlines: md.Inlines, mut links: Vec<str>) -> f32 {
+priv fn set_table(mut g: Gauge, mut v: ui.View<Action>, mut out: Slab, text: [u8], heads: [md.TableColumn], body: u64, base: Look, x: f32, room: f32, mut inlines: md.Inlines, mut links: Vec<str>) -> f32 {
     let n = heads.len
     let rows: Vec<Vec<Vec<Bit>>> = []
     let first: Vec<Vec<Bit>> = []
@@ -440,7 +496,8 @@ priv fn set_table(g: Gauge, mut v: ui.View<Action>, mut out: Slab, text: [u8], h
         for k in 0..n {
             let had = out.words.len()
             let plates = out.plates.len()
-            let end = flow(g, mut v, mut out, rows[r][k], left + 12.0, y + 5.0, widths[k] - 23.0)
+            if k > 0 { out.text.push('\t') } else if r > 0 { out.text.push('\n') }
+            let end = flow(mut g, mut v, mut out, rows[r][k], left + 12.0, y + 5.0, widths[k] - 23.0)
             if end - y + 5.0 > tall { tall = end - y + 5.0 }
             let used: f32 = 0.0
             for q in had..out.words.len() { let e = out.words[q].x + out.words[q].w - left - 12.0; if e > used { used = e } }
@@ -474,6 +531,234 @@ priv fn without_tags(text: str) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
+// ---- Selecting
+
+/// A place in `text` that is no further than `at` and between characters.
+priv fn whole_at(text: str, at: u64) -> u64 {
+    let i = lesser(at, text.len())
+    while i > 0 && i < text.len() && text.byte(i) >= 128 && text.byte(i) < 192 { i -= 1 }
+    i
+}
+
+/// How far into some words a place in their block is, in points.
+priv fn Words.reach(a: Words, g: Gauge, at: u64) -> f32 {
+    let to = whole_at(a.text, at.saturating_sub(a.at.to_u64()))
+    if to == a.text.len() { return a.w }
+    let sum: f32 = 0.0
+    let i: u64 = 0
+    while i < to { let end = char_end(a.text, i); sum += g.known(a.text, i, end, a.size, a.face); i = end }
+    sum
+}
+
+/// What lies behind the text from one place in a block to another, line by line.
+pub fn Slab.boxes(b: Slab, g: Gauge, from: u64, to: u64) -> Vec<ui.Rect> {
+    let out: Vec<ui.Rect> = []
+    if from >= to { return out }
+    for k in 0..b.words.len() {
+        if b.words[k].at == NOWORDS { continue }
+        let at = b.words[k].at.to_u64()
+        let end = at + b.words[k].text.len()
+        if at >= to || end <= from { continue }
+        let x0 = if from > at { b.words[k].reach(g, from) } else { 0.0 }
+        let x1 = if to < end { b.words[k].reach(g, to) } else { b.words[k].w }
+        // Up to the next words on the line, if they are selected as well.
+        if k + 1 < b.words.len() && b.words[k + 1].at != NOWORDS && b.words[k + 1].at.to_u64() < to && (b.words[k + 1].y - b.words[k].y).abs() < 8.0 && b.words[k + 1].x > b.words[k].x { x1 = b.words[k + 1].x - b.words[k].x }
+        out.push(ui.Rect.new(b.words[k].x + x0, b.words[k].y, x1 - x0, b.words[k].size * 1.6))
+    }
+    out
+}
+
+/// The place in a block's text nearest to a point: on the nearest line first.
+pub fn Slab.near(b: Slab, g: Gauge, x: f32, y: f32) -> u64 {
+    let best: Option<u64> = .None
+    let far: (f32, f32) = (0.0, 0.0)
+    for k in 0..b.words.len() {
+        if b.words[k].at == NOWORDS { continue }
+        let tall = b.words[k].size * 1.6
+        let dy = if y < b.words[k].y { b.words[k].y - y } else if y > b.words[k].y + tall { y - b.words[k].y - tall } else { 0.0 }
+        let dx = if x < b.words[k].x { b.words[k].x - x } else if x > b.words[k].x + b.words[k].w { x - b.words[k].x - b.words[k].w } else { 0.0 }
+        if best is .None || dy < far.0 || dy == far.0 && dx < far.1 { best = .Some(k); far = (dy, dx) }
+    }
+    let .Some(k) = best else { return 0 }
+    let a = b.words[k].clone()
+    let at = a.x
+    let i: u64 = 0
+    while i < a.text.len() {
+        let end = char_end(a.text, i)
+        let w = g.known(a.text, i, end, a.size, a.face)
+        if x < at + w * 0.5 { break }
+        at += w
+        i = end
+    }
+    a.at.to_u64() + i
+}
+
+/// Which part of a block a comment is about.
+pub fn Slab.quoted(b: Slab, r: Remark) -> Option<(u64, u64)> {
+    if r.quote.is_empty() || b.from > r.line || greater(b.to, b.from + 1) + r.count <= r.line + 1 { return .None }
+    let text = std.text.from_utf8_lossy(b.text.view_of())
+    if text.is_empty() { return .None }
+    if nearest(text, r.quote, r.col) is .Some(at) { return .Some((at, at + r.quote.len())) }
+    // One of several blocks: all of it, its end or its beginning.
+    if r.quote.contains("\n$text\n") { return .Some((0, text.len())) }
+    let found: Option<(u64, u64)> = .None
+    for i in 0..r.quote.len() {
+        if r.quote.byte(i) != '\n' { continue }
+        if i > 0 && text.ends_with(r.quote[0..i]) { return .Some((text.len() - i, text.len())) }
+        if i + 1 < r.quote.len() && text.starts_with(r.quote[i + 1..r.quote.len()]) { found = .Some((0, r.quote.len() - i - 1)) }
+    }
+    found
+}
+
+/// Where `part` is in `text`: of several places, the nearest to `near`.
+pub fn nearest(text: str, part: str, near: u64) -> Option<u64> {
+    let best: Option<u64> = .None
+    let from: u64 = 0
+    while from + part.len() <= text.len() {
+        let .Some(k) = (try text[from..text.len()].find(part)).ok() else { break }
+        let at = from + k
+        if best is .Some(b) && at > near && at - near >= near.saturating_sub(b) + b.saturating_sub(near) { break }
+        best = .Some(at)
+        from = char_end(text, at)
+    }
+    best
+}
+
+priv fn Setting.spot(set: Setting, g: Gauge, x: f32, y: f32) -> (u64, u64) {
+    if set.tops.is_empty() { return (0, 0) }
+    let k: u64 = 0
+    for i in 0..set.tops.len() { if set.tops[i] <= y { k = i } }
+    (set.first + k, set.slabs[set.first + k].near(g, x - set.left, y - set.tops[k]))
+}
+
+/// The words right under a point.
+priv fn Setting.under(set: Setting, x: f32, y: f32) -> Option<Words> {
+    for i in 0..set.tops.len() {
+        if set.first + i >= set.slabs.len() { break }
+        for a in set.slabs[set.first + i].words {
+            let (dx, dy) = (x - set.left - a.x, y - set.tops[i] - a.y)
+            if a.at != NOWORDS && dx >= 0.0 && dx < a.w && dy >= 0.0 && dy < a.size * 1.6 { return .Some(a.clone()) }
+        }
+    }
+    .None
+}
+
+/// The shape of the pointer on the page.
+pub fn State.page_pointer(s: State, x: f32, y: f32) -> ui.PointerCursor {
+    if s.page_box == 0 { return .Default }
+    let set = std.hot.box_take<Setting>(s.page_box)
+    let hit = set.under(x, y)
+    std.hot.box_put(s.page_box, move set)
+    match hit { .Some(a) => if a.link > 0 { .Pointer } else { .Text }, .None => .Default }
+}
+
+/// Selects by the pointer. A press on a link that selects nothing follows it.
+pub fn press_page(mut s: State, press: Press, x: f32, y: f32, mut fx: tca.Effect<Action, Request>) {
+    if s.page_box == 0 || press is .Drag && !s.dragging { return }
+    let set = std.hot.box_take<Setting>(s.page_box)
+    let spot = set.spot(set.gauge, x, y)
+    let link = match set.under(x, y) { .Some(a) if a.link > 0 => set.links[a.link.to_u64() - 1].clone(), _ => "" }
+    let text: Vec<u8> = if spot.0 < set.slabs.len() { set.slabs[spot.0].text.clone() } else { [] }
+    let code = spot.0 < set.slabs.len() && set.slabs[spot.0].code is .Some(_)
+    let (scroll, most) = (set.scroll, set.most)
+    std.hot.box_put(s.page_box, move set)
+    let h = s.editor_height()
+    let i = s.active
+    match press {
+        .Down { clicks, how } => {
+            if s.draft is .Some(d) && d.on.text.trim().is_empty() { finish_remark(mut s, false) }
+            s.focus = .Editor
+            s.offer = false
+            s.crumbs = .None
+            s.dragging = true
+            let (from, to) = (spot.1, spot.1)
+            if clicks == 2 {
+                while from > 0 && word_byte(text[from - 1]) { from -= 1 }
+                while to < text.len() && word_byte(text[to]) { to += 1 }
+            } else if clicks > 2 {
+                while from > 0 && !(code && text[from - 1] == '\n') { from -= 1 }
+                while to < text.len() && !(code && text[to] == '\n') { to += 1 }
+            }
+            change(mut s.docs[i].page) { mut p =>
+                p.scroll = scroll
+                p.seek = .None
+                if !(how is .Extend) { p.a = (spot.0, from) }
+                p.b = (spot.0, to)
+            }
+        }
+        .Drag => change(mut s.docs[i].page) { mut p =>
+            p.b = spot
+            // Past an edge there is more to select.
+            if y < 0.0 { p.scroll = clamp_scroll(p.scroll + y * 0.5, most, 0.0) } else if y > h { p.scroll = clamp_scroll(p.scroll + (y - h) * 0.5, most, 0.0) }
+        }
+        .Up => {
+            s.dragging = false
+            s.offer = s.docs[i].page is .Some(p) && p.picked() is .Some(_)
+            if !s.offer && !link.is_empty() { follow_link(mut s, link, mut fx) }
+        }
+    }
+}
+
+/// What is selected on the page.
+pub fn State.page_text(s: State) -> str {
+    let out = std.bytes.Bytes.new()
+    if s.page_box == 0 || !s.on_page() { return "" }
+    let .Some(p) = s.docs[s.active].page else { return "" }
+    let .Some((a, b)) = p.picked() else { return "" }
+    let set = std.hot.box_take<Setting>(s.page_box)
+    for i in a.0..lesser(b.0 + 1, set.slabs.len()) {
+        let n = set.slabs[i].text.len()
+        let to = if i == b.0 { lesser(b.1, n) } else { n }
+        let from = if i == a.0 { lesser(a.1, to) } else { 0 }
+        if i > a.0 { out.push_byte('\n'); if !(set.slabs[i - 1].tight && set.slabs[i].tight) { out.push_byte('\n') } }
+        out.push_bytes(set.slabs[i].text.view_of()[from..to])
+    }
+    std.hot.box_put(s.page_box, move set)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The lines of the source that what is selected on the page is from, first and last.
+pub fn page_lines(s: State, p: Page) -> (u64, u64) {
+    let .Some((a, b)) = p.picked() else { return (0, 0) }
+    if s.page_box == 0 { return (0, 0) }
+    let set = std.hot.box_take<Setting>(s.page_box)
+    let ends: (u64, u64) = (0, 0)
+    if b.0 < set.slabs.len() {
+        if b.1 == 0 && b.0 > a.0 { b = (b.0 - 1, set.slabs[b.0 - 1].text.len()) }
+        ends = (match set.slabs[a.0].code { .Some(line) => line + breaks(set.slabs[a.0].text, a.1), .None => set.slabs[a.0].from },
+            match set.slabs[b.0].code { .Some(line) => line + breaks(set.slabs[b.0].text, b.1), .None => greater(set.slabs[b.0].to, set.slabs[b.0].from + 1) - 1 })
+    }
+    std.hot.box_put(s.page_box, move set)
+    ends
+}
+
+priv fn breaks(text: Vec<u8>, to: u64) -> u64 { let n: u64 = 0; for i in 0..lesser(to, text.len()) { if text[i] == '\n' { n += 1 } }; n }
+
+/// Selects the whole page.
+pub fn pick_page(mut s: State) {
+    if s.page_box == 0 { return }
+    let set = std.hot.box_take<Setting>(s.page_box)
+    let n = set.slabs.len()
+    let end: (u64, u64) = if n > 0 { (n - 1, set.slabs[n - 1].text.len()) } else { (0, 0) }
+    std.hot.box_put(s.page_box, move set)
+    change(mut s.docs[s.active].page) { mut p => p.a = (0, 0); p.b = end }
+}
+
+/// Where the selection on the page ends, in its place in the window: across, and the line's top and foot.
+pub fn State.page_end(s: State) -> Option<(f32, f32, f32)> {
+    if s.page_box == 0 || !s.on_page() { return .None }
+    let .Some(p) = s.docs[s.active].page else { return .None }
+    let .Some((_, b)) = p.picked() else { return .None }
+    let set = std.hot.box_take<Setting>(s.page_box)
+    let out: Option<(f32, f32, f32)> = .None
+    if b.0 >= set.first && b.0 < set.first + set.tops.len() && b.0 < set.slabs.len() {
+        let top = set.tops[b.0 - set.first]
+        for q in set.slabs[b.0].boxes(set.gauge, 0, b.1) { out = .Some((set.left + q.x + q.w, top + q.y, top + q.y + q.h)) }
+    }
+    std.hot.box_put(s.page_box, move set)
+    out
+}
+
 /// Whether the file on show is a page now.
 pub fn State.on_page(s: State) -> bool { s.active < s.docs.len() && s.docs[s.active].page is .Some(_) && !s.in_review() && s.graph is .None }
 
@@ -485,9 +770,15 @@ pub fn toggle_page(mut s: State) {
     if !s.langs[l].prose { return }
     if s.focus is .Find { s.focus = .Editor }
     s.find = .None
-    if s.docs[i].page is .Some(_) { s.docs[i].page = .None; return }
+    if s.docs[i].page is .Some(p) {
+        s.docs[i].page = .None
+        s.offer = false
+        // What was selected is what to look at.
+        if p.picked() is .Some(_) { leave_page(mut s, page_lines(s, p).0) }
+        return
+    }
     let line = s.docs[i].line_at((s.docs[i].scroll / s.line_height()).to_u64())
-    s.docs[i].page = .Some(Page { seek: if line > 0 { .Some(line) } else { .None }, from: 1_000_000_000 })
+    s.docs[i].page = .Some(Page { seek: if line > 0 { .Some(line) } else { .None } })
 }
 
 /// Scrolls the page by the keys. The view knows where it ends.
@@ -557,9 +848,9 @@ pub fn page_view(s: State, c: Chrome, d: Doc, p: Page, mut v: ui.View<Action>) {
     if set.path != d.path || set.rev != d.buffer.rev || set.width != w * size || set.painted != d.painted { set.tries = 0 }
     // The first few times go by widths that the view had yet to measure.
     if set.tries < 5 {
-        let g = Gauge.new(mut v)
-        let (slabs, links) = set_page(d, w, size, g, mut v)
-        set = Setting { path: d.path.clone(), rev: d.buffer.rev, width: w * size, painted: d.painted, slabs, links, tries: set.tries + 1 }
+        let g = Gauge {}
+        let (slabs, links) = set_page(d, w, size, mut g, mut v)
+        set = Setting { path: d.path.clone(), rev: d.buffer.rev, width: w * size, painted: d.painted, slabs, links, tries: set.tries + 1, gauge: g }
     }
     // A comment goes under the block that its line is in, and one between blocks under the one before.
     let cards = s.cards()
@@ -583,19 +874,26 @@ pub fn page_view(s: State, c: Chrome, d: Doc, p: Page, mut v: ui.View<Action>) {
     let scroll = match sought { .Some(y) => y, .None => p.scroll }
     if scroll > most { scroll = most }
     if scroll < 0.0 { scroll = 0.0 }
-    let spots: Vec<(f32, u64, u64)> = []
-    let hot: Vec<(ui.Rect, str)> = []
-    // What can be pressed is found out here, since the view skips what is inside when it asks who
-    // takes a press.
+    // Where things are is also what a press goes by.
+    set.left = x
+    set.scroll = scroll
+    set.most = most
+    set.tops = []
     let edge = 28.0 - scroll
     for i in 0..set.slabs.len() {
         let top = edge
         edge += set.slabs[i].h + under[i]
         if edge < -20.0 { continue }
         if top > h { break }
-        spots.push((edge, set.slabs[i].from, set.slabs[i].to))
-        for a in set.slabs[i].words { if a.link > 0 { hot.push((ui.Rect.new(x + a.x, top + a.y, a.w, a.size * 1.6), set.links[a.link.to_u64() - 1].clone())) } }
+        if set.tops.is_empty() { set.first = i }
+        set.tops.push(top)
     }
+    let picked = p.picked()
+    // Not a colour that anything else on the page has.
+    let marker = tint(t.bg, ui.Color.srgb(255, 214, 10, 1.0), 0.26)
+    let about: Vec<Remark> = []
+    for r in s.remarks { if r.path == d.path && !r.quote.is_empty() { about.push(r.clone()) } }
+    if s.draft is .Some(k) && k.on.path == d.path && !k.on.quote.is_empty() { about.push(k.on.clone()) }
     v.stack("editor", ui.Box { w: .Fill, h: fixed(h), style: v.style(ui.Style { bg: .Some(t.bg), clip_children: true }) }) { mut v =>
         let y = 28.0 - scroll
         for i in 0..set.slabs.len() {
@@ -603,12 +901,15 @@ pub fn page_view(s: State, c: Chrome, d: Doc, p: Page, mut v: ui.View<Action>) {
             y += set.slabs[i].h + under[i]
             if y < -20.0 { continue }
             if top > h { break }
-            if set.slabs[i].from == p.from { fill(mut v, x - 16.0, top, 3.0, set.slabs[i].h - 8.0, c.accent, 1.5) }
             for a in set.slabs[i].plates { plate(mut v, s, c, x, top, a) }
+            for r in about { if set.slabs[i].quoted(r) is .Some((from, to)) { for b in set.slabs[i].boxes(set.gauge, from, to) { fill(mut v, x + b.x, top + b.y, b.w, b.h, marker, 2.0) } } }
+            if picked is .Some((a, b)) && i >= a.0 && i <= b.0 {
+                for q in set.slabs[i].boxes(set.gauge, if i == a.0 { a.1 } else { 0 }, if i == b.0 { b.1 } else { set.slabs[i].text.len() }) { fill(mut v, x + q.x, top + q.y, q.w, q.h, t.selection, 0.0) }
+            }
             for a in set.slabs[i].words {
                 if top + a.y > h || top + a.y + a.size * 1.6 < 0.0 { continue }
                 let color = if a.hue < 32 { t.colors[a.hue.to_u64()] } else if a.hue == HUE_LINK { c.accent } else if a.hue == HUE_DIM { c.dim } else { c.text }
-                write(mut v, x + a.x, top + a.y, a.w + 12.0, a.size * 1.6, a.text, color, ink(a.size, a.face))
+                write(mut v, x + a.x, top + a.y, a.w * 1.1 + 24.0, a.size * 1.6, a.text, color, ink(a.size, a.face))
             }
             for (at, which, below) in hung { if at == i { paint_card(s, c, which, x, top + set.slabs[i].h + below - 4.0, card_room(w), mut v) } }
         }
@@ -618,21 +919,16 @@ pub fn page_view(s: State, c: Chrome, d: Doc, p: Page, mut v: ui.View<Action>) {
         y = 28.0 - scroll
         for i in 0..set.slabs.len() {
             for (at, which, below) in hung { if at == i { card_buttons(s, c, which, x, y + set.slabs[i].h + below - 4.0, card_room(w), h, mut v) } }
-            // A block that was pressed offers to be commented on.
-            if set.slabs[i].from == p.from && y > 0.0 && y < h && s.draft is .None {
-                v.col("say", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x - 44.0, top: y } }) { mut v => icon_button(mut v, "b", .Plus, 12.0, 22.0, 22.0, c.accent, c.hover, "Comment on This", .Command(.Remark)) }
-            }
             y += set.slabs[i].h + under[i]
         }
     }
     if s.page_box != 0 { std.hot.box_put(s.page_box, move set) }
+    let dragging = s.dragging
     v.on_input { move e => match e.kind {
         .Wheel { dy, .. } => .Send(.ScrollPage { from: scroll, dy, most })
-        .Down { clicks, .. } => {
-            for (r, link) in hot { if e.x >= r.x && e.x < r.x + r.w && e.y >= r.y && e.y < r.y + r.h { return .Send(.FollowLink(link.clone())) } }
-            for (end, from, to) in spots { if e.y < end { return .Send(.PressPage { from, to, twice: clicks > 1, scroll }) } }
-            .Send(.PressPage { from: 1_000_000_000, to: 0, twice: false, scroll })
-        }
+        .Down { clicks, .. } => .Send(.PressPage { press: .Down { clicks, how: click_of(e.mods) }, x: e.x, y: e.y })
+        .Move => if dragging { .Send(.PressPage { press: .Drag, x: e.x, y: e.y }) } else { .Pass }
+        .Up { .. } => .Send(.PressPage { press: .Up, x: e.x, y: e.y })
         .Text { text } => .Send(.Text(text.clone()))
         .Key { key, .. } if key is .Space && !e.mods.ctrl && !e.mods.cmd => .Send(.Text(" "))
         _ => .Pass

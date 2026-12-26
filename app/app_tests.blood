@@ -795,11 +795,11 @@ test "a name's own declaration offers its uses, not a jump to itself" {
     let st = opened("enum Run {\n    Ready,\n}\nfn go() {\n    let x = Run.Ready\n    go()\n}")
     st.state.docs[0].symbols = [Symbol { name: "Run", kind: .Enum, at: Pos { line: 0, col: 5 } }, Symbol { name: "Ready", kind: .Case, at: Pos { line: 1, col: 4 } }, Symbol { name: "go", kind: .Function, at: Pos { line: 3, col: 3 } }]
     let cases: Vec<(u64, u64, str)> = [
-        (1, 6, "Find References|Show Quick Help|Rename…|Fold|Comment on Line…"),
-        (3, 4, "Find References|Show Callers…|Show Quick Help|Rename…|Fold|Comment on Line…"),
-        (4, 8, "Find References|Show Quick Help|Rename…|Fold|Comment on Line…"),
-        (4, 18, "Jump to Definition|Peek Definition|Show Quick Help|Find References|Rename…|Fold|Comment on Line…"),
-        (5, 5, "Jump to Definition|Peek Definition|Show Callers…|Show Quick Help|Find References|Rename…|Fold|Comment on Line…"),
+        (1, 6, "Find References|Show Quick Help|Rename…|Fold|Comment on This…"),
+        (3, 4, "Find References|Show Callers…|Show Quick Help|Rename…|Fold|Comment on This…"),
+        (4, 8, "Find References|Show Quick Help|Rename…|Fold|Comment on This…"),
+        (4, 18, "Jump to Definition|Peek Definition|Show Quick Help|Find References|Rename…|Fold|Comment on This…"),
+        (5, 5, "Jump to Definition|Peek Definition|Show Callers…|Show Quick Help|Find References|Rename…|Fold|Comment on This…"),
     ]
     for (line, col, want) in cases {
         st.state.docs[0].buffer.place(Pos { line, col }, false)
@@ -1090,7 +1090,7 @@ test "a comment stays with its line, takes rows, and is told with the code" {
     st.send(.Command(.Submit))
     let path = st.state.docs[0].path.clone()
     // A selection that ends where a line begins doesn't have that line.
-    assert st.state.remarks == [Remark { path: path.clone(), line: 2, count: 2, text: "Why\ntwo?" }] && st.state.focus is .Editor
+    assert st.state.remarks == [Remark { path: path.clone(), line: 2, count: 2, text: "Why\ntwo?", quote: "two\nthree" }] && st.state.focus is .Editor
     assert st.state.docs[0].buffer.text() == "one\ntwo\nthree\nfour\nfive"
     // The line below moves down by the card, and the caret steps over it.
     let below = st.state.docs[0].row_of(3)
@@ -1132,11 +1132,75 @@ test "a page takes no typing, and a press in it is about its lines" {
     assert st.state.docs[0].buffer.text() == "# One\n\nText\n"
     st.send(.ScrollPage { from: 0.0, dy: 500.0, most: 90.0 })
     assert st.state.docs[0].page is .Some(p) && p.scroll == 90.0
-    st.send(.PressPage { from: 2, to: 3, twice: false, scroll: 90.0 })
+    // What the view would have set: ten points a letter.
+    let gauge = Gauge { rows: [GaugeRow { size: 10.0, face: 0, w: Vec.filled<f32>(95, 10.0) }] }
+    let words: fn(str) -> Slab = { t => Slab { h: 20.0, from: 0, to: 1, words: [Words { x: 0.0, y: 0.0, w: t.len().to_f32() * 10.0, text: t.clone(), size: 10.0, face: 0, hue: 0, link: 0, at: 0 }], text: std.bytes.of_str(t) } }
+    let two = words("Text")
+    two.from = 2
+    two.to = 3
+    st.state.page_box = std.hot.box_new(Setting { gauge, slabs: [words("One"), move two], tops: [0.0, 20.0], scroll: 90.0, most: 90.0 })
+    // Nothing is selected, so there is nothing to comment on.
+    st.send(.PressPage { press: .Down { clicks: 1, how: .Plain }, x: 21.0, y: 5.0 })
+    st.send(.Command(.Remark))
+    assert st.state.draft is .None
+    st.send(.PressPage { press: .Drag, x: 21.0, y: 28.0 })
+    assert !st.state.offer
+    st.send(.PressPage { press: .Up, x: 21.0, y: 28.0 })
+    assert st.state.offer && st.state.page_text() == "e\n\nTe"
+    st.send(.PressPage { press: .Down { clicks: 2, how: .Plain }, x: 21.0, y: 28.0 })
+    st.send(.PressPage { press: .Up, x: 21.0, y: 28.0 })
+    assert st.state.page_text() == "Text"
     st.send(.Command(.Remark))
     st.send(.Text("ok"))
     st.send(.Command(.Submit))
-    assert st.state.remarks[0].line == 2 && st.state.on_page()
-    st.send(.PressPage { from: 2, to: 3, twice: true, scroll: 90.0 })
+    let r = st.state.remarks[0].clone()
+    assert r.line == 2 && r.count == 1 && r.quote == "Text" && st.state.on_page()
+    assert remarks_from(remarks_json(st.state)) == st.state.remarks
+    assert st.state.remarked(st.state.docs[0]) == [(2, 0, 4)]
+    // Going back to the source goes to what is selected.
+    st.send(.Command(.SelectAll))
+    assert st.state.page_text() == "One\n\nText"
+    st.send(.PressPage { press: .Down { clicks: 3, how: .Plain }, x: 1.0, y: 28.0 })
+    st.send(.Command(.Page))
     assert !st.state.on_page() && st.state.docs[0].buffer.cursor.line == 2
+}
+
+test "a quotation is found in the block nearest to where it was" {
+    assert nearest("the cat and the dog", "the", 13) is .Some(a) && a == 12
+    assert nearest("the cat and the dog", "the", 2) is .Some(b) && b == 0
+    assert nearest("cat", "dog", 0) is .None
+    let slab = Slab { h: 1.0, from: 4, to: 6, text: std.bytes.of_str("alpha beta") }
+    let r = Remark { path: "", line: 9, count: 6, text: "", quote: "beta\n\nmore" }
+    assert slab.quoted(r) is .Some(q) && q == (6, 10)
+    r.quote = "more\n\nalpha"
+    assert slab.quoted(r) is .Some(p) && p == (0, 5)
+    r.line = 2
+    r.count = 1
+    assert slab.quoted(r) is .None
+}
+
+test "the path above the editor opens menus" {
+    let st = opened("fn a\nfn b\n")
+    let root = st.state.root.clone()
+    st.state.entries = [Entry { path: "$root/src", name: "src", depth: 0, is_dir: true }, Entry { path: "$root/src/x.go", name: "x.go", depth: 1, is_dir: false }, Entry { path: "$root/a.go", name: "a.go", depth: 0, is_dir: false }]
+    st.send(.Crumb { folder: .Some(root), x: 10.0 })
+    assert st.state.crumbs is .Some(m) && m.rows.len() == 2
+    st.send(.Text("SR"))
+    assert st.state.crumbs is .Some(m) && m.rows.len() == 1 && st.state.docs[0].buffer.text() == "fn a\nfn b\n"
+    st.send(.Command(.Newline))
+    assert st.state.crumbs is .Some(m) && m.rows[0].0 == "x.go"
+    st.send(.Command(.Go { how: .Left, extend: false }))
+    assert st.state.crumbs is .Some(m) && m.rows.len() == 2
+    st.send(.Command(.Escape))
+    assert st.state.crumbs is .None
+    st.state.docs[0].symbols = [Symbol { name: "a", kind: .Function, at: Pos { line: 0, col: 3 } }, Symbol { name: "b", kind: .Function, at: Pos { line: 1, col: 3 } }]
+    st.send(.Crumb { folder: .None, x: 10.0 })
+    st.send(.PickCrumb(1))
+    assert st.state.crumbs is .None && st.state.docs[0].buffer.selected() == "b"
+}
+
+test "a button's name comes with the keys that do the same" {
+    let st = opened("x")
+    let _ = try parse_keymap("[[\"cmd+j\",\"toggle_panel\"]]", mut st.state.keymap)
+    assert tip(st.state, "Hide Panel", .TogglePanel) == "Hide Panel (⌘J)" && tip(st.state, "Fold", .Fold) == "Fold"
 }

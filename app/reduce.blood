@@ -13,8 +13,8 @@ pub fn reduce(mut s: State, move action: Action, mut fx: tca.Effect<Action, Requ
 
 priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Action, Request>) {
     match move action {
-        .Command(cmd) => if !(s.in_review() && s.focus is .Editor && s.palette is .None && review_command(mut s, cmd, mut fx)) && !remark_command(mut s, cmd, mut fx) && !term_command(mut s, cmd, mut fx) { command(mut s, cmd, mut fx) }
-        .Text(text) => { s.composing = .None; typed(mut s, text, mut fx) }
+        .Command(cmd) => { s.offer = false; if s.crumbs is .Some(_) && crumb_command(mut s, cmd, mut fx) { return }; if !(s.in_review() && s.focus is .Editor && s.palette is .None && review_command(mut s, cmd, mut fx)) && !remark_command(mut s, cmd, mut fx) && !term_command(mut s, cmd, mut fx) { command(mut s, cmd, mut fx) } }
+        .Text(text) => { s.composing = .None; s.offer = false; if s.crumbs is .Some(_) { sift_crumbs(mut s, .Some(text)); return }; typed(mut s, text, mut fx) }
         .Compose { text, caret } => {
             // It replaces a selection, as typing would.
             if !text.is_empty() && s.active < s.docs.len() && s.docs[s.active].buffer.has_selection() { edit(mut s, mut fx) { mut b => b.each { mut b => b.insert("") } } }
@@ -76,13 +76,10 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             p.seek = .None
             p.scroll = clamp_scroll(p.scroll + dy, most, 0.0)
         } }
-        .PressPage { from, to, twice, scroll } => if s.on_page() {
-            if s.draft is .Some(d) && d.on.text.trim().is_empty() { finish_remark(mut s, false) }
-            s.focus = .Editor
-            if twice { leave_page(mut s, from); return }
-            change(mut s.docs[s.active].page) { mut p => p.scroll = scroll; p.seek = .None; p.from = from; p.to = to }
-        }
-        .FollowLink(link) => if s.on_page() { follow_link(mut s, link, mut fx) }
+        .PressPage { press, x, y } => if s.on_page() { press_page(mut s, press, x, y, mut fx) }
+        .Crumb { folder, x } => open_crumbs(mut s, folder, x)
+        .PickCrumb(i) => pick_crumb(mut s, i, mut fx)
+        .ScrollCrumbs(dy) => change(mut s.crumbs) { mut m => m.scroll = clamp_scroll(m.scroll + dy, m.rows.len().to_f32() * CRUMB_ROW, CRUMB_ROWS.to_f32() * CRUMB_ROW) }
         .MoveTerm(side) => { s.focus = .Terminal(side); move_term(mut s, mut fx) }
         .HideTerms(side) => {
             if !side { hide_panel(mut s); return }
@@ -252,6 +249,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         }
         .Declared { at, place } => s.declared = .Some((at, place.clone()))
         .Rest { x, y } => rest(mut s, x, y, mut fx)
+        .Tipped(t) => s.tip = t
         .Unrest => { s.rested = .None; s.help = .None }
         .NoticeOver => s.notice = ""
         .Aim { x, y, jump } => aim(mut s, x, y, jump)
@@ -428,7 +426,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
     }
 }
 
-priv fn clamp_scroll(at: f32, content: f32, room: f32) -> f32 {
+pub fn clamp_scroll(at: f32, content: f32, room: f32) -> f32 {
     let most = if content > room { content - room } else { 0.0 }
     if at < 0.0 { 0.0 } else if at > most { most } else { at }
 }
@@ -658,6 +656,8 @@ priv fn close(mut s: State, i: u64, mut fx: tca.Effect<Action, Request>) {
 /// Shows a file, asking the driver for it when no tab has it yet.
 pub fn open(mut s: State, path: str, at: Option<Pos>, mut fx: tca.Effect<Action, Request>) {
     s.palette = .None
+    s.crumbs = .None
+    s.offer = false
     s.focus = .Editor
     match s.find_doc(path) {
         .Some(i) => {
@@ -754,7 +754,7 @@ priv fn code_menu(mut s: State) {
     if here is .None { offers.push(("Find References", .References)) }
     offers.push(("Rename…", .Rename))
     offers.push(("Fold", .Fold))
-    offers.push(("Comment on Line…", .Remark))
+    offers.push(("Comment on This…", .Remark))
     for (title, cmd) in offers { rows.push(MenuRow { title: title.clone(), detail: label_for(s.keymap, cmd), does: .Run(cmd) }) }
     s.menu = .Some(CodeMenu { at: s.docs[i].buffer.cursor, rows })
 }
@@ -877,7 +877,7 @@ priv fn pointer(mut s: State, press: Press, x: f32, y: f32, mut fx: tca.Effect<A
     if press is .Down { .. } && s.draft is .Some(d) && d.on.text.trim().is_empty() { finish_remark(mut s, false); s.fit_rows() }
     s.focus = .Editor
     s.completion = .None
-    if press is .Down { .. } { s.help = .None; s.rested = .None; s.peek = .None; s.menu = .None; s.aim = .None }
+    if press is .Down { .. } { s.help = .None; s.rested = .None; s.peek = .None; s.menu = .None; s.aim = .None; s.offer = false; s.crumbs = .None }
     let i = s.active
     let row = (if y + s.docs[i].scroll < 0.0 { 0.0 } else { y + s.docs[i].scroll }) / s.line_height()
     let line = lesser(s.docs[i].line_at(row.to_u64()), s.docs[i].buffer.lines.len() - 1)
@@ -921,7 +921,7 @@ priv fn pointer(mut s: State, press: Press, x: f32, y: f32, mut fx: tca.Effect<A
             s.docs[i].buffer.place(at, true)
             show_caret(mut s)
         }
-        .Up => s.dragging = false
+        .Up => { s.offer = s.dragging && s.docs[i].buffer.has_selection(); s.dragging = false }
     }
 }
 
@@ -1415,6 +1415,11 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
         if cmd is .Escape { s.menu = .None; return }
         if !(cmd is .Go { how: .Up | .Down, .. }) { s.menu = .None }
     }
+    if in_editor && s.on_page() {
+        if cmd is .Copy | .Cut { let text = s.page_text(); if !text.is_empty() { fx.run(.Copy(text)) }; return }
+        if cmd is .SelectAll { pick_page(mut s); return }
+        if cmd is .Escape && s.docs[s.active].page is .Some(p) && p.a != p.b { change(mut s.docs[s.active].page) { mut p => p.b = p.a }; return }
+    }
     match cmd {
         .Go { how, extend } => {
             if how is .Up | .Down && !extend && list_step(mut s, how is .Down) { return }
@@ -1655,7 +1660,10 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
             s.docs[s.active].breakpoints = toggled(s.docs[s.active].breakpoints, line)
             s.docs[s.active].placed.retain { p => p.0 != line }
         }
-        .Remark => if has_doc && s.graph is .None { start_remark(mut s) }
+        .Remark => if has_doc && s.graph is .None {
+            start_remark(mut s)
+            if s.draft is .None { s.notice = "Select Some Text First"; fx.debounce("notice", NOTICE, .NoticeOver) }
+        }
         .CopyRemarks => if !s.remarks.is_empty() { fx.run(.HandRemarks) }
         .DropRemarks => { s.remarks.clear(); fx.run(.KeepRemarks) }
         .Comments => if s.low_tab() is .Some(.Comments) { hide_panel(mut s) } else { show_tab(mut s, .Comments, mut fx) }

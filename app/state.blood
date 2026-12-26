@@ -303,6 +303,11 @@ pub struct State {
     pub menu: Option<CodeMenu> = .None
     /// The name that the pointer rested on, whose Quick Help is on show or asked for.
     pub rested: Option<ycode.Pos> = .None
+    /// Whether what the pointer just selected can be commented on with a button beside it.
+    pub offer: bool = false
+    pub crumbs: Option<Crumbs> = .None
+    /// The button that the pointer rests on, once its name shows.
+    pub tip: Option<Tip> = .None
     /// Where the name at a place is declared, for its Quick Help to say.
     pub declared: Option<(ycode.Pos, str)> = .None
     /// The box that the editor leaves the pointer's place in: a mouse that moves must not draw.
@@ -399,8 +404,11 @@ pub enum Action {
     Remarked(Remark)
     Resolved { path: str, line: u64 }
     ScrollPage { from: f32, dy: f32, most: f32 }
-    PressPage { from: u64, to: u64, twice: bool, scroll: f32 }
-    FollowLink(str)
+    PressPage { press: Press, x: f32, y: f32 }
+    /// The menu under a part of the path above the editor: what is in a folder, or the file's symbols.
+    Crumb { folder: Option<str>, x: f32 }
+    PickCrumb(u64)
+    ScrollCrumbs(f32)
     /// The window's timer. It changes nothing; the redraw it brings shows what the driver changed.
     Tick
     Command(ycode.Cmd)
@@ -463,6 +471,7 @@ pub enum Action {
     /// The pointer has stayed at a place in the editor for a while, or has left it.
     Rest { x: f32, y: f32 }
     Unrest
+    Tipped(Option<Tip>)
     Declared { at: ycode.Pos, place: str }
     PickRow(u64)
     NoticeOver
@@ -520,6 +529,10 @@ pub enum Action {
     Ended { ok: bool, at: str }
     Server(str)
 }
+
+/// A button's name, and where the button is.
+@derive(Eq, Show)
+pub struct Tip { pub text: str, pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
 
 @derive(Eq, Show)
 pub enum Request {

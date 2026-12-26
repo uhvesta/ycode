@@ -292,8 +292,8 @@ pub fn review_bar(s: State, c: Chrome, r: Review, mut v: ui.View<Action>) {
         for i in all { if i <= r.at { nth += 1 } }
         let count = if all.is_empty() { "" } else { "$nth of ${all.len()}" }
         v.row("count", ui.Box { w: fixed(70.0), h: .Fill }) { mut v => write_right(mut v, 0.0, 0.0, 66.0, JUMP, count, c.dim, 11.5); v.spacer("pad", fixed(1.0), .Fill) }
-        icon_button(mut v, "prev", .Up, 12.0, 24.0, 20.0, c.dim, c.hover, "Previous Change", .Command(.PrevIssue))
-        icon_button(mut v, "next", .Down, 12.0, 24.0, 20.0, c.dim, c.hover, "Next Change", .Command(.NextIssue))
+        icon_button(mut v, "prev", .Up, 12.0, 24.0, 20.0, c.dim, c.hover, tip(s, "Previous Change", .PrevIssue), .Command(.PrevIssue))
+        icon_button(mut v, "next", .Down, 12.0, 24.0, 20.0, c.dim, c.hover, tip(s, "Next Change", .NextIssue), .Command(.NextIssue))
         let one = r.only is .Some(_)
         choice(mut v, c, "one", ["All Files", "One File"], if one { 1 } else { 0 }, { i => .ReviewOne(i == 1) })
         choice(mut v, c, "mode", ["Unified", "Split"], if r.split { 1 } else { 0 }, { i => .ReviewSplit(i == 1) })

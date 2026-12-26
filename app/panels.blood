@@ -11,7 +11,7 @@ pub fn navigator(s: State, c: Chrome, mut v: ui.View<Action>) {
             v.row("top", ui.Box { w: .Fill, h: fixed(TOOLBAR), align: .Center, justify: .End, pad: ui.Insets { left: 14.0, right: 10.0 } }) { mut v =>
                 window_buttons(s, c, mut v)
                 v.space()
-                icon_button(mut v, "nav", .SidebarLeft, 17.0, 32.0, 26.0, c.dim, c.hover, "Hide Navigator", .Command(.ToggleNavigator))
+                icon_button(mut v, "nav", .SidebarLeft, 17.0, 32.0, 26.0, c.dim, c.hover, tip(s, "Hide Navigator", .ToggleNavigator), .Command(.ToggleNavigator))
                 run_button(s, c, mut v)
             }
         }
@@ -19,7 +19,7 @@ pub fn navigator(s: State, c: Chrome, mut v: ui.View<Action>) {
             rule(mut v, s, 0.0, 27.5, NAVIGATOR, 0.5, c.line)
             for i in 0..9 {
                 let on = i == s.navigator.to_u64()
-                icon_button(mut v, NAVIGATORS[i], NAV_ICONS[i], 14.0, 26.0, 22.0, if on { c.accent } else { c.dim }, c.hover, "${NAVIGATORS[i]} Navigator", .Command(.Navigator(i.to_u8())))
+                icon_button(mut v, NAVIGATORS[i], NAV_ICONS[i], 14.0, 26.0, 22.0, if on { c.accent } else { c.dim }, c.hover, tip(s, "${NAVIGATORS[i]} Navigator", .Navigator(i.to_u8())), .Command(.Navigator(i.to_u8())))
             }
         }
         match s.navigator {
@@ -376,7 +376,7 @@ priv fn process_list(s: State, c: Chrome, mut v: ui.View<Action>) {
             write(mut v, 38.0, 5.0, 170.0, 16.0, s.project, c.text, ink(12.5, 1))
             let line = fit(mut v, s.command, 180.0, ink(11.0, 0))
             write(mut v, 38.0, 20.0, 190.0, 15.0, line, c.dim, ink(11.0, 0))
-            icon_button(mut v, "stop", .StopSquare, 13.0, 26.0, 24.0, c.dim, c.hover, "Stop", .Command(.Stop))
+            icon_button(mut v, "stop", .StopSquare, 13.0, 26.0, 24.0, c.dim, c.hover, tip(s, "Stop", .Stop), .Command(.Stop))
         }
         if s.debug is .Some(k) && k.paused { threads(s, c, k, mut v) }
     }

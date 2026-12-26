@@ -3,8 +3,9 @@
 namespace ycode
 
 /// A comment on `count` lines, the last of which is `line`. `by` is the tool that made it, if one did.
+/// `quote` is the text that was selected for it, which began `col` bytes into its line or its block.
 @derive(Eq, Show)
-pub struct Remark { pub path: str, pub line: u64, pub count: u64 = 1, pub text: str, pub by: str = "" }
+pub struct Remark { pub path: str, pub line: u64, pub count: u64 = 1, pub text: str, pub by: str = "", pub quote: str = "", pub col: u64 = 0 }
 
 /// A comment being written, and what it said before if it isn't new.
 @derive(Eq, Show)
@@ -72,8 +73,19 @@ pub fn start_remark(mut s: State) {
     let (from, to) = s.docs[d].buffer.range()
     let line = if to.col == 0 && to.line > from.line { to.line - 1 } else { to.line }
     let count = line - from.line + 1
-    if s.docs[d].page is .Some(p) && p.from < s.docs[d].buffer.lines.len() { line = greater(p.to, p.from + 1) - 1; count = greater(p.to - p.from, 1) }
-    s.draft = .Some(Draft { on: Remark { path: s.docs[d].path.clone(), line, count, text: "" } })
+    let quote = s.docs[d].buffer.selected().trim_end().clone()
+    let col = from.col
+    if s.docs[d].page is .Some(p) {
+        let .Some((a, _)) = p.picked() else { return }
+        let (top, foot) = page_lines(s, p)
+        line = lesser(foot, s.docs[d].buffer.lines.len() - 1)
+        count = line.saturating_sub(top) + 1
+        quote = s.page_text().trim_end().clone()
+        col = a.1
+        // Its colour from now on is the comment's.
+        change(mut s.docs[d].page) { mut p => p.b = p.a }
+    }
+    s.draft = .Some(Draft { on: Remark { path: s.docs[d].path.clone(), line, count, text: "", quote, col } })
     s.focus = .Remark
 }
 
@@ -142,6 +154,8 @@ pub fn State.remarks_text(s: State, about: Vec<str>) -> str {
         out.push_str("${if out.len() > 0 { "\n" } else { "" }}**${s.relative(r.path)}:${if r.count > 1 { "$from-${r.line + 1}" } else { "${r.line + 1}" }}**\n\n")
         let quoted = about[i].clone()
         if !quoted.is_empty() { out.push_str("```\n$quoted\n```\n\n") }
+        // The lines say it already when they are all that was selected.
+        if !r.quote.is_empty() && r.quote.trim() != quoted.trim() { out.push_str("On “${std.text.replace(r.quote, "\n", " ")}”:\n\n") }
         out.push_str("${r.text}\n")
     }
     out.finish()
@@ -174,7 +188,7 @@ pub fn remarks_json(s: State) -> str {
     let list: Vec<str> = []
     for i in s.remark_order() {
         let r = s.remarks[i].clone()
-        list.push("{\"file\":${quote(r.path)},\"line\":${r.line + 1},\"count\":${r.count},\"text\":${quote(r.text)},\"by\":${if r.by.is_empty() { "null" } else { quote(r.by) }}}")
+        list.push("{\"file\":${quote(r.path)},\"line\":${r.line + 1},\"count\":${r.count},\"text\":${quote(r.text)},\"by\":${if r.by.is_empty() { "null" } else { quote(r.by) }}${if r.quote.is_empty() { "" } else { ",\"quote\":${quote(r.quote)},\"col\":${r.col}" }}}")
     }
     "[${std.text.join(list, ",")}]"
 }
@@ -187,7 +201,7 @@ pub fn remarks_from(text: str) -> Vec<Remark> {
         let line = if x.get_view("line") is .Some(n) { n.as_u64() ?? 0 } else { 0 }
         let count = if x.get_view("count") is .Some(n) { n.as_u64() ?? 1 } else { 1 }
         if line == 0 || field_str(x, "text").is_empty() { continue }
-        out.push(Remark { path: field_str(x, "file"), line: line - 1, count: lesser(greater(count, 1), line), text: field_str(x, "text"), by: field_str(x, "by") })
+        out.push(Remark { path: field_str(x, "file"), line: line - 1, count: lesser(greater(count, 1), line), text: field_str(x, "text"), by: field_str(x, "by"), quote: field_str(x, "quote"), col: if x.get_view("col") is .Some(n) { n.as_u64() ?? 0 } else { 0 } })
     }
     out
 }
@@ -226,13 +240,18 @@ pub fn paint_card(s: State, c: Chrome, which: Option<u64>, x: f32, y: f32, w: f3
         write(mut v, x + 14.0, y + 8.0, ww + 4.0, 18.0, who, c.text, ink(11.5, 2))
         let place = if r.count > 1 { "Lines ${r.line + 2 - r.count} to ${r.line + 1}" } else { "Line ${r.line + 1}" }
         write(mut v, x + 22.0 + ww, y + 8.0, 200.0, 18.0, place, c.dim, ink(11.0, 0))
+        if !r.quote.is_empty() {
+            let from = x + 30.0 + ww + v.measure_text(place, ink(11.0, 0))
+            let room = x + w - 66.0 - from
+            if room > 50.0 { write(mut v, from, y + 8.0, room + 6.0, 18.0, fit(mut v, "“${std.text.replace(r.quote, "\n", " ")}”", room, ink(11.0, 0)), c.faint, ink(11.0, 0)) }
+        }
         let at = y + 28.0
         for line in folded(r.text, card_letters(w)) { write(mut v, x + 14.0, at, w - 20.0, CARD_LINE, line, c.text, font); at += CARD_LINE }
         return
     }
     let lines = folded(r.text, card_letters(w - 20.0))
     let at = y + 14.0
-    if r.text.is_empty() { write(mut v, x + 16.0, at, w - 30.0, CARD_LINE, "Leave a comment", c.faint, font) }
+    if r.text.is_empty() { write(mut v, x + 16.0, at, w - 30.0, CARD_LINE, if r.quote.is_empty() { "Leave a comment" } else { fit(mut v, "Comment on “${std.text.replace(r.quote, "\n", " ")}”", w - 40.0, font) }, c.faint, font) }
     for i in 0..lines.len() {
         write(mut v, x + 16.0, at, w - 24.0, CARD_LINE, lines[i], c.text, font)
         if i + 1 == lines.len() && s.focus is .Remark { fill(mut v, x + 16.5 + v.measure_text(lines[i], font), at + 1.0, 1.25, CARD_LINE - 2.0, c.accent, 0.0) }
@@ -267,6 +286,55 @@ pub fn card_buttons(s: State, c: Chrome, which: Option<u64>, x: f32, y: f32, w: 
             }
         }
     }
+}
+
+/// The button that comes up at the end of what the pointer selected.
+pub fn offer_chip(s: State, c: Chrome, mut v: ui.View<Action>) {
+    let .Some(d) = s.doc() else { return }
+    if s.draft is .Some(_) { return }
+    let left = if s.show_navigator { NAVIGATOR } else { 0.0 }
+    let head = s.toolbar() + TABS + JUMP
+    let spot: Option<(f32, f32, f32)> = if d.page is .Some(_) { match s.page_end() { .Some(e) => .Some((left + e.0, head + e.1, head + e.2)), .None => .None } } else if d.buffer.has_selection() { .Some(anchor_of(s, d, d.buffer.cursor)) } else { .None }
+    let .Some((x, over, under)) = spot else { return }
+    let foot = head + (if s.find is .Some(_) { FIND } else { 0.0 }) + s.editor_height()
+    if under < head + 10.0 || over > foot { return }
+    let font = ink(12.0, 1)
+    let keys = label_for(s.keymap, .Remark)
+    let tw = v.measure_text("Comment", font)
+    let kw = if keys.is_empty() { 0.0 } else { v.measure_text(keys, ink(11.0, 0)) + 8.0 }
+    let w = tw + kw + 24.0
+    let y = if under + 34.0 > foot { over - 32.0 } else { under + 6.0 }
+    if x + w > left + s.editor_width() - 8.0 { x = left + s.editor_width() - 8.0 - w }
+    v.col("offer", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y } }) { mut v =>
+        v.row("b", ui.Box { w: fixed(w), h: fixed(26.0), style: v.style(ui.Style { hover_bg: .Some(c.hover), ..popup_style(c, 6.0) }) }) { mut v =>
+            write(mut v, 12.0, 0.0, tw + 6.0, 26.0, "Comment", c.text, font)
+            if kw > 0.0 { write(mut v, 20.0 + tw, 0.0, kw, 26.0, keys, c.dim, ink(11.0, 0)) }
+            v.spacer("pad", fixed(1.0), .Fill)
+        }
+        v.on_click(.Command(.Remark))
+        v.describe(0, "Comment on the Selection")
+    }
+}
+
+/// The parts of a file's lines that its comments are about: the line, and from where to where in it.
+pub fn State.remarked(s: State, d: Doc) -> Vec<(u64, u64, u64)> {
+    let out: Vec<(u64, u64, u64)> = []
+    let about: Vec<Remark> = []
+    for r in s.remarks { if r.path == d.path && !r.quote.is_empty() { about.push(r.clone()) } }
+    if s.draft is .Some(k) && k.on.path == d.path && !k.on.quote.is_empty() { about.push(k.on.clone()) }
+    for r in about {
+        let parts = r.quote.split("\n")
+        let top = (r.line + 1).saturating_sub(r.count)
+        for i in 0..r.count {
+            let line = top + i
+            if line >= d.buffer.lines.len() { break }
+            // A quotation from a page can be of one line among several.
+            let k = if parts.len() == r.count { i } else if parts.len() == 1 { 0 } else { break }
+            if parts[k].is_empty() { continue }
+            if nearest(d.buffer.lines[line], parts[k], if k == 0 { r.col } else { 0 }) is .Some(at) { out.push((line, at, at + parts[k].len())) }
+        }
+    }
+    out
 }
 
 /// Every comment of the project, a line each.

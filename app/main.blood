@@ -1180,6 +1180,38 @@ priv fn Driver.watch_mouse(mut d: Driver, mut m: Mouser, now_ns: u64) -> Option<
 /// Where the pointer was last seen, since when, and whether that was acted on.
 priv struct Mouser { at: (f32, f32) = NOWHERE, since: u64 = 0, told: bool = true }
 
+/// The button under the pointer, since when, whether that is dealt with, and when a name last showed.
+priv struct Hinter { over: ui.Id = ui.Id.none(), since: u64 = 0, told: bool = true, shown: u64 = 0 }
+
+/// The widest that a button is. What is wider is a row or a file's tab, which shows its name.
+priv const BUTTON: f32 = 130.0
+
+/// Shows the name of a button that the pointer rests on: after a moment, or at once when it comes from
+/// another whose name just showed. Returns when to look again.
+priv fn Driver.watch_buttons(mut d: Driver, mut h: Hinter, scene: ui.Scene<Action>, now_ns: u64) -> Option<u64> {
+    let over = scene.hovered()
+    if d.store.state.tip is .Some(_) { h.shown = now_ns }
+    if over != h.over {
+        h.over = over
+        h.since = now_ns
+        h.told = over.is_none()
+        if d.store.state.tip is .Some(_) { d.store.send(.Tipped(.None)) }
+    }
+    if h.told { return .None }
+    if now_ns - h.since < REST && now_ns - h.shown > 300_000_000 { return .Some(h.since + REST) }
+    h.told = true
+    let .Some(at) = scene.rect_of(over) else { return .None }
+    let .Some(node) = scene.slab.v.decl.find(over) else { return .None }
+    if at.w > BUTTON || at.h > 40.0 { return .None }
+    for m in scene.slab.v.decl.marks {
+        if m.node != node || m.value_len == 0 { continue }
+        let from = m.value_at.to_u64()
+        d.store.send(.Tipped(.Some(Tip { text: std.text.from_utf8_lossy(scene.slab.v.decl.bytes.view_of()[from..from + m.value_len.to_u64()]), x: at.x, y: at.y, w: at.w, h: at.h })))
+        break
+    }
+    .None
+}
+
 /// How long after a burst of work its memory goes back.
 priv const SETTLED: u64 = 1_500_000_000
 
@@ -1310,6 +1342,7 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { std.sys.Stdio, ui.WindowHo
     let active = now()
     d.store.state.mouse = std.hot.box_new(NOWHERE)
     let mouser = Mouser {}
+    let hinter = Hinter {}
     d.recall_symbols()
     let worked = true
     let quiet: Option<u64> = .Some(now() + SETTLED)
@@ -1390,6 +1423,8 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { std.sys.Stdio, ui.WindowHo
                         .Command(c) => if c is .Fullscreen { cmds.fullscreen() } else if c is .Quit { cmds.quit() }
                         _ => ()
                     }
+                    // A press or a key is an answer to what a button is.
+                    if !(msg is .Tick) { hinter.told = true; if d.store.state.tip is .Some(_) { d.store.send(.Tipped(.None)) } }
                     if !(msg is .Tick | .TermInput { .. } | .TermWheel { .. }) { active = now() }
                     if msg is .TermInput { .. } { d.store.state.now = now(); typed = true }
                     d.store.send(move msg)
@@ -1436,6 +1471,8 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { std.sys.Stdio, ui.WindowHo
             defer r.restore_slot(0, move lw)
             let shape = d.store.state.pointer_at(lw.session.scene.eph.pointer_x, lw.session.scene.eph.pointer_y)
             let _ = lw.sh.set_cursor(shape)
+            let again = d.watch_buttons(mut hinter, lw.session.scene, now())
+            look = match look { .Some(a) => match again { .Some(b) if b < a => again, _ => look }, .None => again }
         }
         for i in 0..door.len_linear() { d.greet(door[i], mut guests, mut calls) }
         d.hear_calls(mut calls)

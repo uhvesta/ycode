@@ -57,7 +57,7 @@ the `root` that `hello` answers with, so say file names relative to it.
 | `stopped` | `file`, `line`, `reason`, `show` | Marks where your program stopped. With `show` true the window goes there |
 | `running` | | Your program went on, or ended |
 | `open` | `file`, `line` | Opens a file |
-| `comments` | | Answers with every comment: `file`, `line` (its last), `count` of lines, `text`, and `by`, null for the person |
+| `comments` | | Answers with every comment: `file`, `line` (its last), `count` of lines, `text`, and `by`, null for the person. `quote` is the text it is about, if some was selected, and `col` where that began |
 | `comment` | `file`, `line`, `count`, `text` | Comments on lines, as your name |
 | `resolve` | `file`, `line` | Takes away the comments on that line, whoever wrote them |
 
