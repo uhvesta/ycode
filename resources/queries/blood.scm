@@ -11,6 +11,10 @@
 (scalar_type) @type.builtin
 ((type_path) @type.builtin (#any-of? @type.builtin "str" "Vec" "Option" "Result" "Map" "Set" "Box" "Copy" "Eq" "Shared" "Mutex" "Atomic"))
 (member_expr property: (identifier) @prop)
+; What follows a dot is a field, a module, a type or a case. A capital tells the last two from the rest.
+((member_expr property: (identifier) @const) (#match? @const "^[A-Z]"))
+((member_expr object: (member_expr property: (identifier) @type)) (#match? @type "^[A-Z]"))
+((member_expr object: (primary (path (path_segment (identifier) @type)))) (#match? @type "^[A-Z]([A-Za-z0-9]*[a-z][A-Za-z0-9]*)?$"))
 (field_initializer name: (identifier) @prop)
 (call_expr function: (primary (path (path_segment (identifier) @func))))
 (call_expr function: (member_expr property: (identifier) @func))
