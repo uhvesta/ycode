@@ -195,7 +195,7 @@ pub fn Embedded.next_event(e: Embedded) -> Option<str> { e.events.get_cloned(0) 
 
 pub fn Embedded.drop_event(mut e: Embedded) { let _ = e.events.try_remove(0) }
 
-pub fn Embedded.close(move e: Embedded) needs { ui.WindowHost, std.sys.Process } {
+pub fn Embedded.close(move e: Embedded) needs { ui.WindowHost, ts.Sys, std.sys.Process } {
     let Embedded { driver, window, .. } = move e
     window.close()
     driver.wake().shut_down()

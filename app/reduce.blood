@@ -64,11 +64,8 @@ pub fn reduce(mut s: State, move action: Action, mut fx: tca.Effect<Action, Requ
             }
             fx.run_as("status", .Status)
         }
-        .Highlighted { path, rev, spans, symbols } => {
-            if s.find_doc(path) is .Some(i) && s.docs[i].buffer.rev == rev {
-                s.docs[i].spans = move spans
-                s.docs[i].symbols = move symbols
-            }
+        .Highlighted { path, rev, paint } => {
+            if s.find_doc(path) is .Some(i) && s.docs[i].buffer.rev == rev { paint.lay(mut s.docs[i].spans, mut s.docs[i].symbols) }
         }
         .Scanned(files) => {
             for f in files {
@@ -86,7 +83,7 @@ pub fn reduce(mut s: State, move action: Action, mut fx: tca.Effect<Action, Requ
             open(mut s, path, .Some(at), mut fx)
         }
         .Found(hits) => s.hits = move hits
-        .Hovered { path, at, text } => if s.active < s.docs.len() && s.docs[s.active].path == path && s.docs[s.active].buffer.cursor == at { s.help = .Some(Help { path, at, text }) }
+        .Hovered { path, at, lines } => if s.active < s.docs.len() && s.docs[s.active].path == path && s.docs[s.active].buffer.cursor == at { s.help = .Some(Help { path, at, lines }) }
         .Referred { name, hits } => {
             s.search = move name
             s.hits = move hits

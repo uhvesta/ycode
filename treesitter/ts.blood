@@ -6,7 +6,10 @@ extern service Sys {
     fn set_query(h: u32, src: [u8]) -> i64 = "yc_ts_set_query";
     fn capture_count(h: u32) -> u32 = "yc_ts_capture_count";
     fn capture_name(h: u32, ix: u32, mut out: [u8]) -> u64 = "yc_ts_capture_name";
-    fn highlight(h: u32, src: [u8], mut out: [u32]) -> u64 = "yc_ts_highlight";
+    fn hold() -> u32 = "yc_ts_hold";
+    fn drop(text: u32) = "yc_ts_drop";
+    fn update(h: u32, text: u32, src: [u8], mut out: [u32]) -> u32 = "yc_ts_update";
+    fn captures(text: u32, from: u32, to: u32, mut out: [u32]) -> u64 = "yc_ts_captures";
 }
 
 @derive(Eq, Show)
@@ -45,14 +48,34 @@ pub fn Grammar.open(path: str, symbol: str, query: str) -> Grammar needs { ts.Sy
     Grammar { handle, names }
 }
 
-/// Parses `src` and returns its captures in document order, outer nodes first.
-pub fn Grammar.captures(g: Grammar, src: [u8]) -> Vec<Capture> needs { ts.Sys } {
-    let room: u64 = src.len() * 2 + 1024
+/// A text that stays parsed, so the next parse costs what an edit touched. Give it back with
+/// [[Held.drop]].
+@derive(Copy, Eq, Show)
+pub struct Held { pub handle: u32 }
+
+/// The bytes whose captures an update may have changed.
+@derive(Copy, Eq, Show)
+pub struct Touched { pub from: u32, pub to: u32, pub whole: bool }
+
+pub fn Held.new() -> Held needs { ts.Sys } { Held { handle: ts.Sys.hold() } }
+
+pub fn Held.drop(t: Held) needs { ts.Sys } { ts.Sys.drop(t.handle) }
+
+/// Parses `src` in place of what the text held.
+pub fn Grammar.update(g: Grammar, t: Held, src: [u8]) -> Option<Touched> needs { ts.Sys } {
+    let out = Vec.filled<u32>(2, 0)
+    let kind = ts.Sys.update(g.handle, t.handle, src, mut out)
+    if kind == 0 { .None } else { .Some(Touched { from: out[0], to: out[1], whole: kind == 2 }) }
+}
+
+/// The captures that touch bytes `from..to`, in document order, outer nodes first.
+pub fn Held.captures(t: Held, from: u32, to: u32) -> Vec<Capture> needs { ts.Sys } {
+    let room: u64 = (to - from).to_u64() + 1024
     let out = Vec.filled<u32>(room, 0)
-    let n = ts.Sys.highlight(g.handle, src, mut out)
+    let n = ts.Sys.captures(t.handle, from, to, mut out)
     if n * 3 > room {
         out = Vec.filled<u32>(n * 3, 0)
-        n = ts.Sys.highlight(g.handle, src, mut out)
+        n = ts.Sys.captures(t.handle, from, to, mut out)
     }
     let caps = Vec.with_capacity<Capture>(n)
     for i in 0..n { caps.push(Capture { start: out[i * 3], end: out[i * 3 + 1], name: out[i * 3 + 2] }) }

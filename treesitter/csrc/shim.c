@@ -140,29 +140,140 @@ static bool predicates_hold(Grammar *g, const TSQueryMatch *m, const uint8_t *sr
     return true;
 }
 
-// Parses `src` and writes (start, end, capture) triples in document order. Returns how many
-// triples there were; when that is more than cap/3 the rest were dropped, so call again.
-size_t yc_ts_highlight(uint32_t h, const uint8_t *src, size_t len, uint32_t *out, size_t cap) {
+// A text that stays parsed between edits, so an edit costs what it touches.
+typedef struct {
+    TSTree *tree;
+    uint8_t *src;
+    size_t len;
+    uint32_t grammar;
+    bool used;
+} Held;
+
+static Held *g_held = NULL;
+static uint32_t g_held_len = 0;
+
+static Held *held_at(uint32_t t) { return t == 0 || t > g_held_len || !g_held[t - 1].used ? NULL : &g_held[t - 1]; }
+
+static void forget(Held *t) {
+    if (t->tree) ts_tree_delete(t->tree);
+    free(t->src);
+    t->tree = NULL;
+    t->src = NULL;
+    t->len = 0;
+}
+
+// Makes room for one text. Returns its handle, or 0.
+uint32_t yc_ts_hold(void) {
+    uint32_t i = 0;
+    while (i < g_held_len && g_held[i].used) i++;
+    if (i == g_held_len) {
+        Held *more = realloc(g_held, (g_held_len + 1) * sizeof(Held));
+        if (!more) return 0;
+        g_held = more;
+        g_held_len++;
+    }
+    g_held[i] = (Held){.used = true};
+    return i + 1;
+}
+
+void yc_ts_drop(uint32_t text) {
+    Held *t = held_at(text);
+    if (!t) return;
+    forget(t);
+    t->used = false;
+}
+
+static TSPoint point_at(const uint8_t *src, size_t at) {
+    TSPoint p = {0, 0};
+    const uint8_t *from = src, *end = src + at, *nl;
+    while (from < end && (nl = memchr(from, '\n', (size_t)(end - from)))) {
+        p.row++;
+        from = nl + 1;
+    }
+    p.column = (uint32_t)(end - from);
+    return p;
+}
+
+// Rows to recolour around an edit. A query can colour one node by what its neighbour says, so
+// the nodes around the edit are redone too, up to this many rows.
+#define AROUND 120
+
+// Parses `src`, which replaces what `text` held. `out` gets the bytes whose captures may differ.
+// Returns 1 when that is part of the text, 2 when it is all of it, and 0 on failure.
+uint32_t yc_ts_update(uint32_t h, uint32_t text, const uint8_t *src, size_t len, uint32_t *out, size_t cap) {
     Grammar *g = grammar_at(h);
-    if (!g || !g->query || len > UINT32_MAX) return 0;
-    TSTree *tree = ts_parser_parse_string(g->parser, NULL, (const char *)src, (uint32_t)len);
-    if (!tree) return 0;
+    Held *t = held_at(text);
+    if (!g || !t || cap < 2 || len > UINT32_MAX) return 0;
+    if (t->grammar != h) forget(t);
+    uint8_t *copy = malloc(len ? len : 1);
+    if (!copy) return 0;
+    memcpy(copy, src, len);
+    uint32_t from = 0, to = (uint32_t)len;
+    TSTree *old = t->tree;
+    if (old) {
+        size_t n = len < t->len ? len : t->len, a = 0, z = 0;
+        while (a + 4096 <= n && memcmp(src + a, t->src + a, 4096) == 0) a += 4096;
+        while (a < n && src[a] == t->src[a]) a++;
+        while (z + 4096 <= n - a && memcmp(src + len - z - 4096, t->src + t->len - z - 4096, 4096) == 0) z += 4096;
+        while (z < n - a && src[len - 1 - z] == t->src[t->len - 1 - z]) z++;
+        TSInputEdit e = {
+            .start_byte = (uint32_t)a, .old_end_byte = (uint32_t)(t->len - z), .new_end_byte = (uint32_t)(len - z),
+            .start_point = point_at(src, a), .old_end_point = point_at(t->src, t->len - z), .new_end_point = point_at(src, len - z),
+        };
+        ts_tree_edit(old, &e);
+        from = e.start_byte;
+        to = e.new_end_byte;
+    }
+    TSTree *tree = ts_parser_parse_string(g->parser, old, (const char *)src, (uint32_t)len);
+    if (!tree) { free(copy); return 0; }
+    if (old) {
+        uint32_t n = 0;
+        TSRange *r = ts_tree_get_changed_ranges(old, tree, &n);
+        for (uint32_t i = 0; i < n; i++) {
+            if (r[i].start_byte < from) from = r[i].start_byte;
+            if (r[i].end_byte > to) to = r[i].end_byte;
+        }
+        free(r);
+        TSNode node = ts_node_descendant_for_byte_range(ts_tree_root_node(tree), from, to);
+        while (!ts_node_is_null(node) && ts_node_end_point(node).row - ts_node_start_point(node).row <= AROUND) {
+            if (ts_node_start_byte(node) < from) from = ts_node_start_byte(node);
+            if (ts_node_end_byte(node) > to) to = ts_node_end_byte(node);
+            node = ts_node_parent(node);
+        }
+        if (to > len) to = (uint32_t)len;
+    }
+    uint32_t kind = old ? 1 : 2;
+    forget(t);
+    *t = (Held){.tree = tree, .src = copy, .len = len, .grammar = h, .used = true};
+    out[0] = from;
+    out[1] = to;
+    return kind;
+}
+
+// Writes (start, end, capture) triples for the captures that touch bytes `from..to` of a held
+// text, in document order. Returns how many there were; when that is more than cap/3 the rest
+// were dropped, so call again.
+size_t yc_ts_captures(uint32_t text, uint32_t from, uint32_t to, uint32_t *out, size_t cap) {
+    Held *t = held_at(text);
+    Grammar *g = t ? grammar_at(t->grammar) : NULL;
+    if (!g || !g->query || !t->tree) return 0;
     TSQueryCursor *c = ts_query_cursor_new();
-    ts_query_cursor_exec(c, g->query, ts_tree_root_node(tree));
+    ts_query_cursor_set_byte_range(c, from, to);
+    ts_query_cursor_exec(c, g->query, ts_tree_root_node(t->tree));
     TSQueryMatch m;
     uint32_t ci = 0;
     size_t n = 0;
     while (ts_query_cursor_next_capture(c, &m, &ci)) {
-        if (!predicates_hold(g, &m, src)) continue;
         TSNode node = m.captures[ci].node;
+        uint32_t a = ts_node_start_byte(node), b = ts_node_end_byte(node);
+        if (b <= from || a >= to || !predicates_hold(g, &m, t->src)) continue;
         if ((n + 1) * 3 <= cap) {
-            out[n * 3] = ts_node_start_byte(node);
-            out[n * 3 + 1] = ts_node_end_byte(node);
+            out[n * 3] = a;
+            out[n * 3 + 1] = b;
             out[n * 3 + 2] = m.captures[ci].index;
         }
         n++;
     }
     ts_query_cursor_delete(c);
-    ts_tree_delete(tree);
     return n;
 }

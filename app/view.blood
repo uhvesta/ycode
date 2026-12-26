@@ -395,11 +395,11 @@ priv fn paint_code(s: State, c: Chrome, d: Doc, w: f32, h: f32, mut v: ui.View<A
 
 /// The columns of code on show.
 @derive(Copy)
-priv struct Window { from: u64, to: u64 }
+pub struct Window { from: u64, to: u64 }
 
 /// Paints `text`, which starts at column `at`, on the character grid: a word at a time around
 /// tabs and gaps, and only the part inside `shown`.
-priv fn run(mut v: ui.View<Action>, x: f32, y: f32, lh: f32, cell: f32, shown: Window, at: u64, text: str, color: ui.Color, font: ui.Font) {
+pub fn run(mut v: ui.View<Action>, x: f32, y: f32, lh: f32, cell: f32, shown: Window, at: u64, text: str, color: ui.Color, font: ui.Font) {
     let from: u64 = 0
     let col = at
     let n = text.len()

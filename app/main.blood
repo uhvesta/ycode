@@ -9,6 +9,8 @@ pub struct Options {
     pub theme: str = "Default (Dark)"
     pub snapshot: str = ""
     pub steps: str = ""
+    /// A file to time the editor on, instead of opening a window.
+    pub bench: str = ""
     /// Where `resources/` is, when the caller knows.
     pub resources: str = ""
     pub width: f32 = 1440.0
@@ -22,7 +24,7 @@ pub fn parse_options(args: Vec<str>) -> Options {
     while i < args.len() {
         let value = args.get_cloned(i + 1) ?? ""
         let a = args[i].clone()
-        if a == "--snapshot" { o.snapshot = value } else if a == "--theme" { o.theme = value } else if a == "--do" { o.steps = value } else if a == "--size" {
+        if a == "--snapshot" { o.snapshot = value } else if a == "--theme" { o.theme = value } else if a == "--do" { o.steps = value } else if a == "--bench" { o.bench = value } else if a == "--size" {
             let at = (try value.find("x")).ok() ?? 0
             o.width = (try std.num.parse_f32(value[0..at])).ok() ?? 1440.0
             o.height = (try std.num.parse_f32(value[at + 1..])).ok() ?? 900.0
@@ -45,13 +47,14 @@ priv fn say(text: str) needs { std.sys.Stdio } {
 }
 
 priv fn start_up() -> u8 needs { ui.WindowHost, ts.Sys, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    let began = std.sys.Clock.now()
     let o = parse_options(std.os.args())
     let d = match try prepare(o) {
         .Ok(d) => d
         .Err(NotReady.Because(why)) => { say(why); return 2 }
     }
     if std.os.macos() { d.store.state.title_inset = 74.0 }
-    let code = if o.snapshot.is_empty() { live(mut d, o) } else { snapshot(mut d, o) }
+    let code = if !o.bench.is_empty() { bench(mut d, o, began) } else if o.snapshot.is_empty() { live(mut d, o) } else { snapshot(mut d, o) }
     d.shut_down()
     code
 }
@@ -160,8 +163,11 @@ priv fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, st
             let .Some(i) = d.store.state.find_doc(path) else { return }
             let .Some(l) = d.store.state.docs[i].lang else { return }
             let rev = d.store.state.docs[i].buffer.rev
-            let (spans, symbols) = d.syntax.read(d.store.state.langs[l], d.store.state.docs[i].buffer.lines)
-            d.store.send(.Highlighted { path: path.clone(), rev, spans, symbols })
+            let open: Vec<str> = []
+            for doc in d.store.state.docs { open.push(doc.path.clone()) }
+            d.syntax.keep(open)
+            let paint = d.syntax.follow(d.store.state.langs[l], path, d.store.state.docs[i].buffer.lines, d.store.state.docs[i].spans.len())
+            d.store.send(.Highlighted { path: path.clone(), rev, paint })
         }
         .Search(needle) => {
             let hits = search_files(d.store.state.entries, needle)
@@ -309,7 +315,8 @@ pub fn Driver.take_clip(mut d: Driver) -> Option<str> { std.mem.replace(mut d.cl
 /// Whether Paste is waiting for the clipboard's text; asking answers once.
 pub fn Driver.take_paste(mut d: Driver) -> bool { std.mem.replace(mut d.want_paste, false) }
 
-pub fn Driver.shut_down(move d: Driver) needs { std.sys.Process } {
+pub fn Driver.shut_down(move d: Driver) needs { ts.Sys, std.sys.Process } {
+    d.syntax.keep([])
     let Driver { servers, running, .. } = move d
     for s in move servers { s.stop() }
     for c in move running { std.sys.IoChild.abort(move c) }
@@ -328,7 +335,7 @@ priv fn Driver.print_lines(mut d: Driver, all: bool) {
 }
 
 /// Takes in what the servers and the running command have said. True if anything had.
-pub fn Driver.listen(mut d: Driver) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+pub fn Driver.listen(mut d: Driver) -> bool needs { ts.Sys, std.sys.Fs, std.sys.Clock, std.sys.Process } {
     let any = false
     for i in 0..d.servers.len_linear() {
         let heard: Vec<Heard> = []
@@ -348,7 +355,7 @@ pub fn Driver.listen(mut d: Driver) -> bool needs { std.sys.Fs, std.sys.Clock, s
                 }
                 .Completed { path, at, items } => d.store.send(.Completed { path: path.clone(), at, items: items.clone() })
                 .Defined { path, line, unit } => d.store.send(.Defined { path: path.clone(), at: place(d.lines_of(path), (line, unit)) })
-                .Hovered { path, at, text } => d.store.send(.Hovered { path: path.clone(), at, text: text.clone() })
+                .Hovered { path, at, text } => d.store.send(.Hovered { path: path.clone(), at, lines: d.help_lines(path, text) })
                 .Listed { name, places } => {
                     let hits: Vec<Hit> = []
                     let path = ""
@@ -399,6 +406,28 @@ pub fn Driver.listen(mut d: Driver) -> bool needs { std.sys.Fs, std.sys.Clock, s
         }
     }
     any
+}
+
+/// Splits hover text into prose and code, and colours the code as the file's language.
+priv fn Driver.help_lines(mut d: Driver, path: str, text: str) -> Vec<HelpLine> needs { ts.Sys, std.sys.Fs } {
+    let out: Vec<HelpLine> = []
+    let code: Vec<str> = []
+    let fenced = false
+    // The last row closes a fence left open.
+    let rows = "$text\n```".split("\n")
+    for i in 0..rows.len() {
+        let t = printable(rows[i].trim_end())
+        if t.starts_with("```") {
+            if fenced && !code.is_empty() {
+                let spans = Vec.filled<Vec<Span>>(code.len(), [])
+                if lang_for(d.store.state.langs, path) is .Some(l) { spans = d.syntax.read(d.store.state.langs[l], code).0 }
+                for k in 0..code.len() { out.push(HelpLine { text: code[k].clone(), code: true, spans: spans[k].clone() }) }
+                code.clear()
+            }
+            fenced = !fenced
+        } else if fenced { code.push(t) } else if t != "---" { out.push(HelpLine { text: plain(t), code: false }) }
+    }
+    out
 }
 
 /// Makes a rename's edits: open files change in their tabs, unsaved, and the others on disk.

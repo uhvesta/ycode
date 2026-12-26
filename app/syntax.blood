@@ -40,7 +40,13 @@ pub struct Syntax {
     /// 1 for a type the project defines, 2 for a function.
     priv known: Map<str, u8>
     pub problems: Vec<str> = []
+    /// The open files' trees.
+    priv held: Vec<(str, ts.Held)> = []
 }
+
+/// New colours and symbols for rows `from..to`, which stand where `from..old_to` did.
+@derive(Eq, Show)
+pub struct Paint { pub from: u64, pub to: u64, pub old_to: u64, pub spans: Vec<Vec<Span>>, pub symbols: Vec<Symbol> }
 
 pub fn Syntax.new(resources: str) -> Syntax { Syntax { resources: resources.clone(), known: Map.new() } }
 
@@ -84,50 +90,92 @@ priv fn Syntax.need(mut x: Syntax, lang: Lang) -> u64 needs { ts.Sys, std.sys.Fs
 
 /// Colours `lines` and finds their symbols.
 pub fn Syntax.read(mut x: Syntax, lang: Lang, lines: Vec<str>) -> (Vec<Vec<Span>>, Vec<Symbol>) needs { ts.Sys, std.sys.Fs } {
+    let t = ts.Held.new()
+    let p = x.paint(lang, t, lines, 0)
+    t.drop()
+    (p.spans, p.symbols)
+}
+
+/// Colours the rows of an open file that changed since the last call for it. `had` is how many
+/// rows it has colours for; with none, every row is done.
+pub fn Syntax.follow(mut x: Syntax, lang: Lang, path: str, lines: Vec<str>, had: u64) -> Paint needs { ts.Sys, std.sys.Fs } {
+    let at = x.held.find_index({ h => h.0 == path })
+    if at is .Some(i) && had == 0 { x.held[i].1.drop(); let _ = x.held.try_remove(i); at = .None }
+    let t = match at {
+        .Some(i) => x.held[i].1
+        .None => {
+            let fresh = ts.Held.new()
+            x.held.push((path.clone(), fresh))
+            fresh
+        }
+    }
+    x.paint(lang, t, lines, had)
+}
+
+/// Lets go of the trees of files that `open` doesn't name.
+pub fn Syntax.keep(mut x: Syntax, open: Vec<str>) needs { ts.Sys } {
+    for h in x.held { if !open.contains(h.0) { h.1.drop() } }
+    x.held.retain { h => open.contains(h.0) }
+}
+
+priv fn Syntax.paint(mut x: Syntax, lang: Lang, t: ts.Held, lines: Vec<str>, had: u64) -> Paint needs { ts.Sys, std.sys.Fs } {
     let at = x.need(lang)
     let text = std.text.Builder.new()
-    let starts: Vec<u64> = []
+    let starts = Vec.with_capacity<u64>(lines.len())
     for line in lines {
         starts.push(text.len())
         text.push_str(line)
         text.push_ascii(10)
     }
     let bytes = text.view_of()
-    let toks = Vec.filled<u8>(bytes.len(), T_PLAIN)
+    let from: u64 = 0
+    let to = lines.len()
     let symbols: Vec<Symbol> = []
+    let caps: Vec<ts.Capture> = []
     if x.loaded[at].grammar is .Some(g) {
-        let caps = g.captures(bytes)
-        for c in caps {
-            let m = x.loaded[at].meanings[c.name.to_u64()]
-            if m.skip { continue }
-            let from = c.start.to_u64()
-            let to = lesser(c.end.to_u64(), bytes.len())
-            let tok = m.tok
-            if m.lookup > 0 {
-                let name = std.text.from_utf8_lossy(bytes[from..to])
-                let known = match x.known.get_view(name) { .Some(k) => k + 0, .None => 0 }
-                if known != m.lookup { tok = if m.lookup == 1 { T_TYPE_SYSTEM } else { T_FUNC_SYSTEM } }
+        if g.update(t, bytes) is .Some(touched) {
+            if !touched.whole && had > 0 {
+                from = line_of(starts, touched.from.to_u64())
+                to = line_of(starts, touched.to.to_u64()) + 1
             }
-            for i in from..to { toks[i] = tok }
-            if m.symbol is .Some(kind) {
-                let line = line_of(starts, from)
-                let name = std.text.from_utf8_lossy(bytes[from..to])
-                symbols.push(Symbol { name, kind, at: Pos { line, col: from - starts[line] } })
-            }
+            let end = if to < starts.len() { starts[to] } else { bytes.len() }
+            caps = t.captures(starts[from].to_u32(), end.to_u32())
         }
     }
-    let spans = Vec.with_capacity<Vec<Span>>(lines.len())
-    for i in 0..lines.len() {
-        let base = starts[i]
+    let base = starts[from]
+    let end = if to < starts.len() { starts[to] } else { bytes.len() }
+    let toks = Vec.filled<u8>(end - base, T_PLAIN)
+    for c in caps {
+        let m = x.loaded[at].meanings[c.name.to_u64()]
+        if m.skip { continue }
+        let a = c.start.to_u64()
+        let b = lesser(c.end.to_u64(), bytes.len())
+        let tok = m.tok
+        if m.lookup > 0 {
+            let name = std.text.from_utf8_lossy(bytes[a..b])
+            let known = match x.known.get_view(name) { .Some(k) => k + 0, .None => 0 }
+            if known != m.lookup { tok = if m.lookup == 1 { T_TYPE_SYSTEM } else { T_FUNC_SYSTEM } }
+        }
+        // A long comment can start above these rows and end below them.
+        for i in greater(a, base)..lesser(b, end) { toks[i - base] = tok }
+        if m.symbol is .Some(kind) && a >= base {
+            let line = line_of(starts, a)
+            let name = std.text.from_utf8_lossy(bytes[a..b])
+            symbols.push(Symbol { name, kind, at: Pos { line, col: a - starts[line] } })
+        }
+    }
+    let spans = Vec.with_capacity<Vec<Span>>(to - from)
+    for i in from..to {
+        let start = starts[i] - base
         let n = lines[i].len()
         let row: Vec<Span> = []
-        let from: u64 = 0
-        while from < n {
-            let tok = toks[base + from]
-            let to = from + 1
-            while to < n && toks[base + to] == tok { to += 1 }
-            row.push(Span { start: from.to_u32(), end: to.to_u32(), tok })
-            from = to
+        let a: u64 = 0
+        while a < n {
+            let tok = toks[start + a]
+            let b = a + 1
+            while b < n && toks[start + b] == tok { b += 1 }
+            row.push(Span { start: a.to_u32(), end: b.to_u32(), tok })
+            a = b
         }
         spans.push(move row)
     }
@@ -138,7 +186,40 @@ pub fn Syntax.read(mut x: Syntax, lang: Lang, lines: Vec<str>) -> (Vec<Vec<Span>
         if last > 0 && unique[last - 1].at == s.at { unique.truncate(last - 1) }
         unique.push(move s)
     }
-    (spans, unique)
+    Paint { from, to, old_to: if had == 0 { 0 } else { to + had - lines.len() }, spans, symbols: unique }
+}
+
+/// Puts a file's new colours and symbols where the old ones stood.
+pub fn Paint.lay(move p: Paint, mut spans: Vec<Vec<Span>>, mut symbols: Vec<Symbol>) {
+    let Paint { from, to, old_to, spans: rows, symbols: fresh } = move p
+    if to == old_to {
+        let i = from
+        for row in move rows { spans[i] = move row; i += 1 }
+    } else {
+        let old = std.mem.replace(mut spans, [])
+        let out = Vec.with_capacity<Vec<Span>>(old.len() + rows.len())
+        let waiting: Option<Vec<Vec<Span>>> = .Some(move rows)
+        let i: u64 = 0
+        for row in move old {
+            if i == from && std.mem.replace(mut waiting, .None) is .Some(list) { for r in list { out.push(r.clone()) } }
+            if i < from || i >= old_to { out.push(move row) }
+            i += 1
+        }
+        if waiting is .Some(list) { for r in list { out.push(r.clone()) } }
+        spans = move out
+    }
+    let kept: Vec<Symbol> = []
+    let waiting = true
+    for s in std.mem.replace(mut symbols, []) {
+        if s.at.line >= from && waiting { for f in fresh { kept.push(f.clone()) }; waiting = false }
+        if s.at.line < from { kept.push(s.clone()) } else if s.at.line >= old_to {
+            let moved = s.clone()
+            moved.at.line = moved.at.line + to - old_to
+            kept.push(move moved)
+        }
+    }
+    if waiting { for f in fresh { kept.push(f.clone()) } }
+    symbols = move kept
 }
 
 priv fn line_of(starts: Vec<u64>, at: u64) -> u64 {

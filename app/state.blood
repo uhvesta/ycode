@@ -104,7 +104,11 @@ pub struct Bar { pub line: u64, pub count: u64, pub kind: BarKind }
 
 /// What Quick Help shows about the symbol at `at`.
 @derive(Eq, Show)
-pub struct Help { pub path: str, pub at: ycode.Pos, pub text: str }
+pub struct Help { pub path: str, pub at: ycode.Pos, pub lines: Vec<HelpLine> }
+
+/// A line of Quick Help: prose, or code with its colours.
+@derive(Eq, Show)
+pub struct HelpLine { pub text: str, pub code: bool, pub spans: Vec<Span> = [] }
 
 /// One row of the project tree, in the order it shows. Rows under a closed folder stay in the
 /// list and are skipped when drawing.
@@ -261,12 +265,12 @@ pub enum Action {
     // What the driver sends back.
     Loaded { path: str, text: str }
     Saved { path: str, rev: u64 }
-    Highlighted { path: str, rev: u64, spans: Vec<Vec<Span>>, symbols: Vec<Symbol> }
+    Highlighted { path: str, rev: u64, paint: Paint }
     Scanned(Vec<Scan>)
     Diagnosed { path: str, list: Vec<Diagnostic> }
     Completed { path: str, at: ycode.Pos, items: Vec<Item> }
     Defined { path: str, at: ycode.Pos }
-    Hovered { path: str, at: ycode.Pos, text: str }
+    Hovered { path: str, at: ycode.Pos, lines: Vec<HelpLine> }
     /// Every use of `name`.
     Referred { name: str, hits: Vec<Hit> }
     /// Replacements in an open file, from a rename.

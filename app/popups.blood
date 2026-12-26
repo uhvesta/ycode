@@ -172,18 +172,15 @@ pub fn quick_help(s: State, c: Chrome, help: Help, mut v: ui.View<Action>) {
     let row: f32 = 18.0
     let text = ink(12.5, 0)
     let code = ink(12.0, ui.FACE_MONO)
-    let rows: Vec<(str, bool)> = []
-    let fenced = false
-    for line in help.text.split("\n") {
-        let t = printable(line.trim_end())
-        if t.starts_with("```") { fenced = !fenced; continue }
-        if t == "---" || (t.is_empty() && (rows.is_empty() || rows[rows.len() - 1].0.is_empty())) { continue }
+    let rows: Vec<HelpLine> = []
+    for l in help.lines {
+        if l.text.is_empty() && (rows.is_empty() || rows[rows.len() - 1].text.is_empty()) { continue }
+        if l.code { rows.push(l.clone()); continue }
         let part: Vec<str> = []
-        // Prose loses its Markdown marks.
-        if fenced { part.push(fit(mut v, t, w - 32.0, code)) } else { wrap(mut v, plain(t), w - 32.0, text, mut part) }
-        for p in part { rows.push((p.clone(), fenced)) }
+        wrap(mut v, l.text, w - 32.0, text, mut part)
+        for p in part { rows.push(HelpLine { text: p.clone(), code: false }) }
     }
-    while rows.len() > 0 && rows[rows.len() - 1].0.is_empty() { let _ = rows.try_pop() }
+    while rows.len() > 0 && rows[rows.len() - 1].text.is_empty() { let _ = rows.try_pop() }
     let most: u64 = 16
     let more = rows.len() > most
     let shown = lesser(rows.len(), most)
@@ -200,9 +197,19 @@ pub fn quick_help(s: State, c: Chrome, help: Help, mut v: ui.View<Action>) {
         let style = v.style(popup_style(c, 9.0))
         v.col("card", ui.Box { w: fixed(w), h: fixed(h), style }) { mut v =>
             for i in 0..shown {
-                let (line, is_code) = rows[i].clone()
-                let end = more && i + 1 == shown
-                write(mut v, 16.0, 12.0 + i.to_f32() * row, w - 24.0, row, if end { "…" } else { line }, if is_code { c.text } else { c.dim }, if is_code { code } else { text })
+                let y = 12.0 + i.to_f32() * row
+                if more && i + 1 == shown { write(mut v, 16.0, y, w - 24.0, row, "…", c.dim, text); continue }
+                if !rows[i].code { write(mut v, 16.0, y, w - 24.0, row, rows[i].text, c.dim, text); continue }
+                // Code keeps the editor's own colours, on its character grid.
+                let cell = 12.0 * s.advance
+                let t = s.colors()
+                let shown = Window { from: 0, to: ((w - 28.0) / cell).to_u64() }
+                if rows[i].spans.is_empty() { run(mut v, 16.0, y, row, cell, shown, 0, rows[i].text, c.text, code) }
+                for sp in rows[i].spans {
+                    let from = sp.start.to_u64()
+                    let tok = sp.tok.to_u64()
+                    run(mut v, 16.0, y, row, cell, shown, display_col(rows[i].text, from), rows[i].text[from..sp.end.to_u64()].clone(), t.colors[tok], if t.bold[tok] { ink(12.0, FACE_CODE_BOLD) } else { code })
+                }
             }
             v.spacer("fill", .Fill, .Fill)
         }
