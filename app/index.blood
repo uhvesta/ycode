@@ -101,7 +101,7 @@ pub struct Index {
     priv files: Names
     /// A file's symbols stand together, in its order.
     pub rows: Vec<Listed> = []
-    /// For each name: 1 if the project declares a type called that, 2 if a function.
+    /// For each name: 1 if the project declares a type called that, plus 2 if a function.
     priv known: Vec<u8> = []
     /// For each name, its [[letters]].
     priv has: Vec<u32> = []
@@ -115,7 +115,8 @@ pub fn Index.path(x: Index, s: Listed) -> str { x.files.str_at(s.file) }
 
 pub fn Listed.at(s: Listed) -> Pos { Pos { line: s.line.to_u64(), col: s.col.to_u64() } }
 
-/// What the project declares under `name`: 1 for a type, 2 for a function, 0 for neither.
+/// What the project declares under `name`: 1 for a type, 2 for a function, 3 for
+/// both, as a Java class with a constructor is, and 0 for neither.
 pub fn Index.declares(x: Index, name: [u8]) -> u8 { match x.names.find(name) { .Some(i) => x.known[i.to_u64()], .None => 0 } }
 
 priv fn Index.learn(mut x: Index, name: u32, what: u8) {
@@ -123,7 +124,7 @@ priv fn Index.learn(mut x: Index, name: u32, what: u8) {
         x.has.push(letters(x.names.at(x.known.len().to_u32())))
         x.known.push(0)
     }
-    if what > 0 { x.known[name.to_u64()] = what }
+    x.known[name.to_u64()] = x.known[name.to_u64()] | what
 }
 
 /// Adds the symbols of files that have none in it.

@@ -379,6 +379,26 @@ test "a name is coloured by what its file imports and declares" {
     }
 }
 
+test "a class with a constructor is a type of the project, and access stands out" {
+    provide { ts.Sys, std.sys.Host } {
+        let x = Syntax.new("resources")
+        let langs = (try parse_languages((try std.sys.Fs.read_text("resources/languages.json")).ok() ?? "")).ok() ?? []
+        let java = lang_for(langs, "A.java") ?? 0
+        let index = Index.new()
+        let both = Batch {}
+        both.open("Account.java")
+        both.push(std.bytes.of_str("Account"), .Class, 0, 6)
+        both.push(std.bytes.of_str("Account"), .Method, 1, 2)
+        index.take(both)
+        assert index.declares("Account") == 3
+        let lines: Vec<str> = ["public final class Savings extends Account {", "  private static int n;", "}"]
+        let spans = x.read(langs[java], lines, index).0
+        assert tok_at(lines, spans, 0, "Account") == T_TYPE && tok_at(lines, spans, 0, "public") == T_KEYWORD && tok_at(lines, spans, 0, "final") == T_ATTRIBUTE
+        assert tok_at(lines, spans, 1, "private") == T_KEYWORD && tok_at(lines, spans, 1, "static") == T_ATTRIBUTE && tok_at(lines, spans, 1, "int") == T_TYPE_SYSTEM
+        assert x.problems.is_empty()
+    }
+}
+
 test "a Go import goes by the last part that isn't a version" {
     assert module_of("\"fmt\"") == "fmt" && module_of("\"net/http\"") == "http" && module_of("\"x.dev/chi/v5\"") == "chi"
     assert module_of("\"gopkg.in/yaml.v3\"") == "yaml" && module_of("\"x.dev/go-redis/v9\"") == "redis" && module_of("\"\"") == ""
@@ -1050,11 +1070,11 @@ test "the index keeps each file's symbols and what the project declares" {
     let seen: Vec<str> = []
     for r in x.rows { seen.push("${x.path(r)} ${x.name(r)} ${r.line}") }
     assert seen == ["/p/a b.go Run 1", "/p/a b.go Queue.push 3", "/q/c.go Run 3"]
-    // The last one counts, and a method goes by its last part.
+    // A name can be both a type and a function, and a method goes by its last part.
     let shown: Vec<str> = []
     for r in x.rows { if x.fits("q p")[r.name.to_u64()] { shown.push(x.name(r)) } }
     assert shown == ["Queue.push"] && x.fits("r")[x.rows[0].name.to_u64()] && !x.fits("pq")[x.rows[1].name.to_u64()]
-    assert x.declares("Run") == 1 && x.declares("push") == 2 && x.declares("Queue.push") == 0 && x.declares("pop") == 0
+    assert x.declares("Run") == 3 && x.declares("push") == 2 && x.declares("Queue.push") == 0 && x.declares("pop") == 0
     let called = x.called("push")
     assert called.contains(x.rows[1].name) && !called.contains(x.rows[0].name)
     let again = Batch {}

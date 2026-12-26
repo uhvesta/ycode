@@ -436,7 +436,7 @@ priv fn Syntax.paint(mut x: Syntax, lang: Lang, t: ts.Held, lines: Vec<str>, had
         if m.lookup > 2 {
             if !meant.has(bytes[a..b], m.lookup) { continue }
         } else if m.lookup > 0 {
-            if index.declares(bytes[a..b]) != m.lookup { tok = if m.lookup == 1 { T_TYPE_SYSTEM } else { T_FUNC_SYSTEM } }
+            if index.declares(bytes[a..b]) & m.lookup == 0 { tok = if m.lookup == 1 { T_TYPE_SYSTEM } else { T_FUNC_SYSTEM } }
         }
         // A long comment can start above these rows and end below them.
         // `fn Queue.push` declares all of `Queue.push`; its first word alone is captured.
