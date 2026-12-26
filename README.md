@@ -186,8 +186,11 @@ this repository, and from 3 s to 0.3 s for 672 Python files.
 
 What reading a project needed goes back to the system 1.5 seconds later: 34 MB of 85 for this repository.
 
-Memory there is 150 MB, of which at least 87 MB is the software renderer's: LLVM, Vulkan and shared
-buffers. It hasn't been measured with a real GPU. A terminal's session takes 1.3 MB, and lives on without the
+On an Apple silicon Mac, GitHub's runner with macOS 26, a small project takes 35 MB (`footprint`), and 10 ms of CPU in
+10 seconds at rest. A key is on its way to the screen in 11 ms, of which drawing is 9.
+
+Memory on that Linux machine is 150 MB, of which at least 87 MB is the software renderer's: LLVM, Vulkan and shared
+buffers. A terminal's session takes 1.3 MB, and lives on without the
 window. Language servers are separate programs, with their own memory.
 
 ## Not there yet
