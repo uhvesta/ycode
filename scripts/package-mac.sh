@@ -38,8 +38,8 @@ install -d "$app/Contents/Resources/bin"
 install -m 755 packaging/mac/hold packaging/mac/launch "$app/Contents/Resources/bin/"
 cp treesitter/vendor/tree-sitter/LICENSE "$app/Contents/Resources/grammars/licenses/tree-sitter"
 
-# The oldest macOS that the compiler built for.
-minimum=$("$otool" -l "$app/Contents/MacOS/ycode-bin" | awk '$1 == "minos" { print $2; exit }')
+# The oldest macOS that the compiler built for. awk reads to the end, or otool would fail on the closed pipe.
+minimum=$("$otool" -l "$app/Contents/MacOS/ycode-bin" | awk '$1 == "minos" && !seen { print $2; seen = 1 }')
 sed -e "s/VERSION/$version/" -e "s/MINIMUM/${minimum:?no minimum macOS in the program}/" packaging/mac/Info.plist > "$app/Contents/Info.plist"
 python3 -c 'import plistlib, sys; plistlib.load(open(sys.argv[1], "rb"))' "$app/Contents/Info.plist"
 

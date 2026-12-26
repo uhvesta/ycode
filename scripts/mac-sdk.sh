@@ -22,7 +22,7 @@ curl -sSfL --retry 3 -o "$work/sdk.pkg" "$url"
 echo "$sum  $work/sdk.pkg" | sha256sum -c --quiet
 mkdir "$work/pkg" "$work/out"
 bsdtar -xf "$work/sdk.pkg" -C "$work/pkg"
-payload=$(find "$work/pkg" -name Payload -type f | head -1)
+payload=$(find "$work/pkg" -name Payload -type f | sed -n 1p)
 # A payload is a cpio archive in chunks, each packed with xz unless that made it larger.
 python3 -I - "$payload" <<'P' | bsdtar -xf - -C "$work/out" --include "$inside/*" --exclude '*.swiftinterface' --exclude '*/share/man/*'
 import lzma, struct, sys
