@@ -15,6 +15,8 @@ Quick Help, references and rename, and themes are Xcode's own `.xccolortheme` fi
 | ![Folding](docs/folding.png) Folded functions | ![Carets](docs/carets.png) Four carets, Midnight |
 | ![Bazel](docs/bazel.png) Bazel, Open Quickly, Tokyo Night | ![Starlark](docs/starlark.png) Starlark, Nord |
 
+![Resting on a name](docs/hover.png)
+
 ![Project search](docs/search.png)
 
 Every image is a frame the app drew itself, with `--snapshot`.
@@ -101,6 +103,8 @@ Xcode's, all in `resources/keymap.json`. On Linux, Control stands for ⌘.
 | ⌘0, ⌥⌘0, ⇧⌘Y | Show or hide the navigator, inspector, debug area |
 | ⌘F, ⌘G, ⇧⌘F | Find in the file, next match, find in the project |
 | ⌘L, ⌃⌘J, ⌃⌘←, ⌃⌘→ | Go to line, definition, back, forward |
+| ⌘-click, ⌃⌘-click | A menu for a name (definition, callers, references…), or straight to its definition |
+| Resting on a name | Its declaration, its documentation and where it is defined |
 | ⌃⇧⌘J, ⌃6 | Peek at a definition in place, jump to a symbol in the file |
 | ⌃⇧⌘H, ⌃⇧⌘G | Who calls this and what it calls, as a list or a graph |
 | ⌥⇧⌘↩ | Review changes: the working tree, a commit or a patch |
@@ -126,8 +130,8 @@ Nothing about a language is in the code.
 Colouring works for Go, Rust, Python, Java, Swift, TypeScript, TSX, Bazel, Starlark, Blood, C, JSON,
 Bash, TOML 1.1, YAML, Helm, Terraform and HCL. Servers are found on `PATH`: gopls, rust-analyzer,
 pyright, typescript-language-server, sourcekit-lsp, jdtls, starpls, `blood lsp`, bash-language-server,
-yaml-language-server, vscode-json-language-server, terraform-ls and tombi (TOML) have been tried here;
-clangd and helm_ls are configured but haven't. tombi reads a file as TOML 1.0 unless a `tombi.toml` in the
+yaml-language-server, vscode-json-language-server, terraform-ls, helm_ls and tombi (TOML) have been tried here;
+clangd is configured but hasn't. Without a server, definitions are found by name in the project's own files. tombi reads a file as TOML 1.0 unless a `tombi.toml` in the
 project says `toml-version = "v1.1.0"`. In a chart, what is in `templates/` beside `Chart.yaml` is Helm:
 YAML's colours around the template language's own.
 
@@ -160,11 +164,20 @@ A snapshot runs steps, then writes one frame with no window:
 ## How light it is
 
 On a Linux machine with a software renderer: no measurable CPU at rest, and ready to open a window
-2 ms after starting. Reading and preparing languages happens on other threads. `--bench FILE` measures yours. Language servers are
-separate programs, with their own memory.
+2 ms after starting. Reading and preparing languages happens on other threads. `--bench FILE` measures yours.
+
+A keystroke costs about 0.5 ms before drawing in a file of 100 lines, and 12 ms in one of 22,000. A file
+whose syntax an edit breaks is parsed on a thread, and its colours follow. A terminal takes in about
+85 MB of text a second.
+
+Memory there is 150 MB, of which at least 87 MB is the software renderer's: LLVM, Vulkan and shared
+buffers. It hasn't been measured with a real GPU. A terminal's session takes 1.3 MB, and lives on without the
+window. Language servers are separate programs, with their own memory.
 
 ## Not there yet
 
+- A tab that only shows a file in passing is dimmed, where Xcode's is italic: the window library has no
+  italics. Resting on a name does nothing yet in the embedded editor.
 - An input method shows in the text only; in Find and the other fields its text appears once done. On
   Linux input methods work under Wayland and not X11, where the window library has none.
 - No debugger for TypeScript, Java or Bazel, and tests can't be debugged.

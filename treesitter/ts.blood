@@ -9,7 +9,8 @@ extern service Sys {
     fn capture_name(h: u32, ix: u32, mut out: [u8]) -> u64 = "yc_ts_capture_name";
     fn hold() -> u32 = "yc_ts_hold";
     fn drop(text: u32) = "yc_ts_drop";
-    fn update(h: u32, text: u32, src: [u8], mut out: [u32]) -> u32 = "yc_ts_update";
+    fn update(h: u32, text: u32, src: [u8], ms: u32, mut out: [u32]) -> u32 = "yc_ts_update";
+    fn late(text: u32) -> u32 = "yc_ts_late";
     fn crew() -> u32 = "yc_ts_crew";
     fn dismiss(owner: u32) = "yc_ts_dismiss";
     fn ask(owner: u32, h: u32, id: u32, path: std.ffi.CStr) -> u32 = "yc_ts_ask";
@@ -67,18 +68,27 @@ pub struct Held { pub handle: u32 }
 
 /// The bytes whose captures an update may have changed.
 @derive(Copy, Eq, Show)
-pub struct Touched { pub from: u32, pub to: u32, pub whole: bool }
+pub struct Touched { pub from: u32, pub to: u32, pub whole: bool, pub late: bool }
 
 pub fn Held.new() -> Held needs { ts.Sys } { Held { handle: ts.Sys.hold() } }
 
 pub fn Held.drop(t: Held) needs { ts.Sys } { ts.Sys.drop(t.handle) }
 
-/// Parses `src` in place of what the text held.
-pub fn Grammar.update(g: Grammar, t: Held, src: [u8]) -> Option<Touched> needs { ts.Sys } {
+/// As long as it takes, for [[Grammar.update]].
+pub const NO_LIMIT: u32 = 0xFFFF_FFFF
+
+/// Parses `src` in place of what the text held. When that takes more than `ms` milliseconds, it goes on on a thread, and the answer is `late`: then `from..to` is what differs from the
+/// text of the call before. Ask again with the same text once [[Held.has_come]].
+pub fn Grammar.update(g: Grammar, t: Held, src: [u8], ms: u32) -> Option<Touched> needs { ts.Sys } {
     let out = Vec.filled<u32>(2, 0)
-    let kind = ts.Sys.update(g.handle, t.handle, src, mut out)
-    if kind == 0 { .None } else { .Some(Touched { from: out[0], to: out[1], whole: kind == 2 }) }
+    let kind = ts.Sys.update(g.handle, t.handle, src, ms, mut out)
+    if kind == 0 { .None } else { .Some(Touched { from: out[0], to: out[1], whole: kind == 2, late: kind == 3 }) }
 }
+
+/// Whether the text is being parsed on a thread, or was and nobody has asked since.
+pub fn Held.is_late(t: Held) -> bool needs { ts.Sys } { ts.Sys.late(t.handle) > 0 }
+
+pub fn Held.has_come(t: Held) -> bool needs { ts.Sys } { ts.Sys.late(t.handle) == 2 }
 
 /// The captures that touch bytes `from..to`, in document order, outer nodes first.
 pub fn Held.captures(t: Held, from: u32, to: u32) -> Vec<Capture> needs { ts.Sys } {

@@ -23,6 +23,8 @@ pub struct Doc {
     pub name: str
     pub lang: Option<u64>
     pub buffer: ycode.Buffer
+    /// The tab only shows the file in passing, until it is edited or kept.
+    pub passing: bool = false
     pub spans: Vec<Vec<Span>> = []
     pub symbols: Vec<Symbol> = []
     /// Points scrolled down.
@@ -153,7 +155,7 @@ pub struct Pick {
 }
 
 @derive(Eq, Show)
-pub enum PickAction { Open { path: str, at: Option<ycode.Pos> }, Do(ycode.Cmd), Theme(u64), Line(u64), Rename(str), Terminal(str), Resume(str) }
+pub enum PickAction { Open { path: str, at: Option<ycode.Pos> }, Do(ycode.Cmd), Theme(u64), Line { line: u64, col: u64 }, Rename(str), Terminal(str), Resume(str) }
 
 pub struct Palette { pub mode: PaletteMode, pub query: str = "", pub selected: u64 = 0, pub picks: Vec<Pick> = [] }
 
@@ -227,6 +229,9 @@ pub struct State {
     pub back: Vec<(str, ycode.Pos)> = []
     pub forward: Vec<(str, ycode.Pos)> = []
     /// Where to put the caret once a requested file arrives.
+    /// The place an opened file goes to is a definition, whose name gets selected.
+    pub keeps: Vec<str> = []
+    pub landing: bool = false
     pub pending: Option<(str, ycode.Pos)> = .None
     pub width: f32 = 1440.0
     pub height: f32 = 900.0
@@ -252,6 +257,16 @@ pub struct State {
     /// The call graph, while it has the editor's place.
     pub graph: Option<Graph> = .None
     pub peek: Option<Peek> = .None
+    pub menu: Option<CodeMenu> = .None
+    /// The name that the pointer rested on, whose Quick Help is on show or asked for.
+    pub rested: Option<ycode.Pos> = .None
+    /// Where the name at a place is declared, for its Quick Help to say.
+    pub declared: Option<(ycode.Pos, str)> = .None
+    /// The box that the editor leaves the pointer's place in: a mouse that moves must not draw.
+    pub mouse: u64 = 0
+    pub aim: Option<Aim> = .None
+    /// Said in the middle of the editor for a moment.
+    pub notice: str = ""
     /// Callers or callees, in the Find navigator's place.
     pub calls: Option<Calls> = .None
     /// The program being debugged.
@@ -294,7 +309,7 @@ pub struct Scan { pub path: str, pub symbols: Vec<Symbol> }
 
 /// What a click does besides putting the caret there.
 @derive(Copy, Eq, Show)
-pub enum Click { Plain, Extend, Help, Jump, Add }
+pub enum Click { Plain, Extend, Help, Jump, Menu, Add }
 
 @derive(Copy, Eq, Show)
 pub enum Press { Down { clicks: u32, how: Click }, Drag, Up }
@@ -336,6 +351,8 @@ pub enum Action {
     CloseTab(u64)
     SelectEntry(u64)
     OpenAt { path: str, at: ycode.Pos }
+    /// The file's tab stays, where the next file opened would else take its place.
+    Keep(str)
     Pick(u64)
     Accept(u64)
     FocusOn(Focus)
@@ -364,7 +381,16 @@ pub enum Action {
     Indexing(u64)
     Diagnosed { path: str, list: Vec<Diagnostic> }
     Completed { path: str, at: ycode.Pos, items: Vec<Item> }
-    Defined { path: str, at: ycode.Pos }
+    /// Where the name at the caret is defined: nowhere, or in one place or several.
+    Defined(Vec<Hit>)
+    Aim { x: f32, y: f32, jump: bool }
+    AimOff
+    /// The pointer has stayed at a place in the editor for a while, or has left it.
+    Rest { x: f32, y: f32 }
+    Unrest
+    Declared { at: ycode.Pos, place: str }
+    PickRow(u64)
+    NoticeOver
     Debugging
     Paused { reason: str, thread: u64 }
     Resumed
@@ -421,6 +447,8 @@ pub enum Action {
 
 @derive(Eq, Show)
 pub enum Request {
+    /// Takes back what [[State.notice]] says.
+    NoticeOver
     TermNew { side: bool, host: str }
     TermSend { name: str, bytes: Vec<u8> }
     TermSize { name: str, rows: u64, cols: u64 }
@@ -637,8 +665,25 @@ pub fn State.visible_entries(s: State) -> Vec<u64> {
 }
 
 /// What a click with these keys held does.
+/// Whether the next file opened takes this one's tab.
+pub fn Doc.is_passing(d: Doc) -> bool { d.passing && d.buffer.rev == 1 }
+
+/// Which word the pointer aims at: with ⌃⌘ held a click jumps, and with ⌘ it opens a menu.
+@derive(Copy, Eq, Show)
+pub struct Aim { pub from: ycode.Pos, pub to: ycode.Pos, pub jump: bool }
+
+/// A menu at a place in the code: what ⌘-click offers, or a name's several definitions.
+@derive(Eq, Show)
+pub struct CodeMenu { pub at: ycode.Pos, pub rows: Vec<MenuRow>, pub selected: u64 = 0 }
+
+@derive(Eq, Show)
+pub struct MenuRow { pub title: str, pub detail: str, pub does: Deed }
+
+@derive(Eq, Show)
+pub enum Deed { Run(Cmd), Go { path: str, at: ycode.Pos } }
+
 pub fn click_of(mods: ui.Mods) -> Click {
-    if mods.ctrl && mods.shift { .Add } else if mods.opt { .Help } else if mods.cmd { .Jump } else if mods.shift { .Extend } else { .Plain }
+    if mods.ctrl && mods.shift { .Add } else if mods.opt { .Help } else if mods.cmd && mods.ctrl { .Jump } else if mods.cmd { .Menu } else if mods.shift { .Extend } else { .Plain }
 }
 
 /// The height of a navigator's list, for all but the project tree.

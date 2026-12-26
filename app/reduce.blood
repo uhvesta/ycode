@@ -90,7 +90,15 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         }
         .ScrollTree(dy) => s.tree_scroll = clamp_scroll(s.tree_scroll + dy, s.visible_entries().len().to_f32() * ROW, s.height - s.toolbar() - 70.0)
         .ScrollConsole(dy) => s.console_scroll = clamp_scroll(s.console_scroll + dy, s.console.len().to_f32() * 17.0 + 12.0, DEBUG - 28.0)
-        .SelectTab(i) => activate(mut s, i)
+        .SelectTab(i) => {
+            // A second click keeps the tab.
+            if i == s.active && i < s.docs.len() { s.docs[i].passing = false }
+            activate(mut s, i)
+        }
+        .Keep(path) => match s.find_doc(path) {
+            .Some(i) => s.docs[i].passing = false
+            .None => if !s.keeps.contains(path) { s.keeps.push(path) }
+        }
         .CloseTab(i) => close(mut s, i, mut fx)
         .SelectEntry(i) => {
             if i >= s.entries.len() { return }
@@ -98,6 +106,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
                 s.entries[i].open = !s.entries[i].open
             } else {
                 remember(mut s)
+                if s.active < s.docs.len() && s.docs[s.active].path == s.entries[i].path { s.docs[s.active].passing = false }
                 open(mut s, s.entries[i].path.clone(), .None, mut fx)
             }
         }
@@ -195,12 +204,30 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             if list.is_empty() { let _ = s.diagnostics.remove(path) } else { s.diagnostics.insert(path.clone(), move list) }
         }
         .Completed { path, at, items } => completed(mut s, path, at, move items)
-        .Defined { path, at } => {
-            remember(mut s)
-            open(mut s, path, .Some(at), mut fx)
+        .Defined(hits) => {
+            if hits.is_empty() {
+                s.notice = "Symbol Not Found"
+                fx.debounce("notice", NOTICE, .NoticeOver)
+            } else if hits.len() == 1 {
+                jump_to(mut s, hits[0].path, Pos { line: hits[0].line, col: hits[0].from }, mut fx)
+            } else if s.active < s.docs.len() {
+                let rows: Vec<MenuRow> = []
+                for h in hits { rows.push(MenuRow { title: h.text.trim().clone(), detail: "${s.relative(h.path)}:${h.line + 1}", does: .Go { path: h.path.clone(), at: Pos { line: h.line, col: h.from } } }) }
+                s.menu = .Some(CodeMenu { at: s.docs[s.active].buffer.cursor, rows })
+            }
+        }
+        .Declared { at, place } => s.declared = .Some((at, place.clone()))
+        .Rest { x, y } => rest(mut s, x, y, mut fx)
+        .Unrest => { s.rested = .None; s.help = .None }
+        .NoticeOver => s.notice = ""
+        .Aim { x, y, jump } => aim(mut s, x, y, jump)
+        .AimOff => s.aim = .None
+        .PickRow(i) => {
+            change(mut s.menu) { mut m => m.selected = i }
+            pick_row(mut s, mut fx)
         }
         .Found(hits) => s.hits = move hits
-        .Hovered { path, at, lines } => if s.active < s.docs.len() && s.docs[s.active].path == path && s.docs[s.active].buffer.cursor == at { s.help = .Some(Help { path, at, lines }) }
+        .Hovered { path, at, lines } => if s.active < s.docs.len() && s.docs[s.active].path == path && (s.docs[s.active].buffer.cursor == at || s.rested is .Some(r) && r == at) { s.help = .Some(Help { path, at, lines }) }
         .Debugging => s.debug = .Some(Session {})
         .Paused { reason, thread } => {
             change(mut s.debug) { mut k => k.paused = true; k.reason = reason.clone(); k.thread = thread; k.frames.clear(); k.variables.clear(); k.frame = 0 }
@@ -475,6 +502,7 @@ priv fn edit(mut s: State, mut fx: tca.Effect<Action, Request>, change: (mut Buf
     // The text behind the graph isn't in sight, so nothing edits it.
     if s.graph is .Some(_) { return }
     s.help = .None
+    s.rested = .None
     s.peek = .None
     let rev = s.docs[s.active].buffer.rev
     let lines = s.docs[s.active].buffer.lines.len()
@@ -567,7 +595,7 @@ pub fn open(mut s: State, path: str, at: Option<Pos>, mut fx: tca.Effect<Action,
         .Some(i) => {
             activate(mut s, i)
             if at is .Some(p) {
-                s.docs[i].buffer.place(p, false)
+                land(mut s, p)
                 show_caret(mut s)
             }
         }
@@ -580,22 +608,108 @@ pub fn open(mut s: State, path: str, at: Option<Pos>, mut fx: tca.Effect<Action,
 
 priv fn loaded(mut s: State, path: str, text: str, mut fx: tca.Effect<Action, Request>) {
     if s.find_doc(path) is .None {
-        s.docs.push(Doc { path: path.clone(), name: base_name(path), lang: lang_for(s.langs, path), buffer: Buffer.from_text(text) })
+        let passing = !s.keeps.contains(path)
+        s.keeps.retain { p => p != path }
+        let doc = Doc { path: path.clone(), name: base_name(path), lang: lang_for(s.langs, path), buffer: Buffer.from_text(text), passing }
+        // It takes the place of a file that was only looked at.
+        let last = s.docs.len()
+        if passing && s.docs.find_index({ d => d.is_passing() }) is .Some(i) {
+            last = i
+            close(mut s, i, mut fx)
+        }
+        let _ = try s.docs.insert(last, move doc)
         // Its breakpoints come back with it, but for those past its end.
-        let last = s.docs.len() - 1
         if s.parked.find_index({ p => p.0 == path }) is .Some(i) {
             for line in s.parked[i].1.clone() { if line < s.docs[last].buffer.lines.len() { s.docs[last].breakpoints.push(line) } }
             s.parked.retain { p => p.0 != path }
         }
     }
     activate(mut s, s.find_doc(path) ?? 0)
-    if s.pending is .Some(p) && p.0 == path { s.docs[s.active].buffer.place(p.1, false) }
+    if s.pending is .Some(p) && p.0 == path { land(mut s, p.1) }
+    s.landing = false
     s.pending = .None
     show_caret(mut s)
     fx.run(.Highlight(path.clone()))
     fx.run(.Sync(path.clone()))
     fx.run(.Compare(path.clone()))
 }
+
+/// Goes to a definition and selects its name, so that it is easy to see.
+priv fn jump_to(mut s: State, path: str, at: Pos, mut fx: tca.Effect<Action, Request>) {
+    remember(mut s)
+    s.menu = .None
+    s.landing = true
+    open(mut s, path, .Some(at), mut fx)
+}
+
+/// Puts the caret at `p` in the front file. A definition gets its name selected, in the middle of
+/// the editor if it wasn't on show.
+priv fn land(mut s: State, p: Pos) {
+    let i = s.active
+    s.docs[i].buffer.place(p, false)
+    if !s.landing { return }
+    s.landing = false
+    let at = s.docs[i].buffer.cursor
+    let (from, to) = s.docs[i].buffer.word_at(at)
+    s.docs[i].buffer.anchor = from
+    s.docs[i].buffer.cursor = to
+    s.fit_rows()
+    let y = s.docs[i].spot(at.line, 0).0.to_f32() * s.line_height()
+    let h = s.editor_height()
+    if y < s.docs[i].scroll || y + s.line_height() > s.docs[i].scroll + h { scroll_by(mut s, y - (h - s.line_height()) * 0.5 - s.docs[i].scroll) }
+}
+
+/// What ⌘-click offers for the word at the caret.
+priv fn code_menu(mut s: State) {
+    let i = s.active
+    if s.docs[i].buffer.word().is_empty() { return }
+    let rows: Vec<MenuRow> = []
+    let offers: Vec<(str, Cmd)> = [
+        ("Jump to Definition", .Definition), ("Peek Definition", .PeekDefinition), ("Show Callers…", .CallHierarchy), ("Show Quick Help", .QuickHelp),
+        ("Find References", .References), ("Rename…", .Rename), ("Fold", .Fold),
+    ]
+    for (title, cmd) in offers { rows.push(MenuRow { title: title.clone(), detail: label_for(s.keymap, cmd), does: .Run(cmd) }) }
+    s.menu = .Some(CodeMenu { at: s.docs[i].buffer.cursor, rows })
+}
+
+priv fn pick_row(mut s: State, mut fx: tca.Effect<Action, Request>) {
+    let .Some(m) = std.mem.replace(mut s.menu, .None) else { return }
+    if m.selected >= m.rows.len() { return }
+    match m.rows[m.selected].does.clone() {
+        .Run(cmd) => command(mut s, cmd, mut fx)
+        .Go { path, at } => jump_to(mut s, path, at, mut fx)
+    }
+}
+
+/// Marks the word under the pointer, for as long as ⌘ is held.
+priv fn aim(mut s: State, x: f32, y: f32, jump: bool) {
+    s.aim = match word_under(s, x, y) { .Some((from, to)) => .Some(Aim { from, to, jump }), .None => .None }
+}
+
+/// Asks about the name that the pointer rests on, unless something else is open or going on.
+priv fn rest(mut s: State, x: f32, y: f32, mut fx: tca.Effect<Action, Request>) {
+    if s.dragging || s.completion is .Some(_) || s.palette is .Some(_) || s.menu is .Some(_) || s.peek is .Some(_) || s.help is .Some(_) || s.in_review() || s.graph is .Some(_) { return }
+    let .Some((from, _)) = word_under(s, x, y) else { return }
+    s.rested = .Some(from)
+    fx.run(.Hover { path: s.docs[s.active].path.clone(), at: from })
+}
+
+/// The word at a point of the editor, if one is there.
+pub fn word_under(s: State, x: f32, y: f32) -> Option<(Pos, Pos)> {
+    if s.active >= s.docs.len() || x < s.gutter() || y < 0.0 || x > s.editor_width() - (if s.show_minimap { MINIMAP } else { 0.0 }) { return .None }
+    let i = s.active
+    let row = ((if y + s.docs[i].scroll < 0.0 { 0.0 } else { y + s.docs[i].scroll }) / s.line_height()).to_u64()
+    if row >= s.docs[i].rows() { return .None }
+    let cell = ((x - s.gutter()) / s.cell()).to_u64() + s.docs[i].across
+    let at = s.docs[i].place_at(row, cell)
+    let (from, to) = s.docs[i].buffer.word_at(at)
+    // Past the end of a line is no word, though the nearest place in the text is.
+    let end = s.docs[i].spot(to.line, display_col(s.docs[i].buffer.lines[to.line], to.col))
+    if from == to || row == end.0 && cell >= end.1 { return .None }
+    .Some((from, to))
+}
+
+const NOTICE: u64 = 1_200_000_000
 
 /// Steps through history, putting where we are on the other stack.
 priv fn travel(mut s: State, forward: bool, mut fx: tca.Effect<Action, Request>) {
@@ -673,7 +787,7 @@ priv fn pointer(mut s: State, press: Press, x: f32, y: f32, mut fx: tca.Effect<A
     if press is .Drag && !s.dragging { return }
     s.focus = .Editor
     s.completion = .None
-    if press is .Down { .. } { s.help = .None; s.peek = .None }
+    if press is .Down { .. } { s.help = .None; s.rested = .None; s.peek = .None; s.menu = .None; s.aim = .None }
     let i = s.active
     let row = (if y + s.docs[i].scroll < 0.0 { 0.0 } else { y + s.docs[i].scroll }) / s.line_height()
     let line = lesser(s.docs[i].line_at(row.to_u64()), s.docs[i].buffer.lines.len() - 1)
@@ -701,6 +815,7 @@ priv fn pointer(mut s: State, press: Press, x: f32, y: f32, mut fx: tca.Effect<A
             if how is .Add { s.docs[i].buffer.add_caret(at, at) } else { s.docs[i].buffer.place(at, how is .Extend) }
             if how is .Help { fx.run(.Hover { path: s.docs[i].path.clone(), at }); return }
             if how is .Jump { fx.run(.Define { path: s.docs[i].path.clone(), at }); return }
+            if how is .Menu { code_menu(mut s); return }
             s.dragging = true
             if clicks == 2 {
                 let (from, to) = s.docs[i].buffer.word_at(at)
@@ -906,8 +1021,11 @@ priv fn refill(mut s: State) {
             if !query.is_empty() && is_host(query) && !s.hosts.contains(query) { picks.push(shell_pick(query, "SSH", query)) }
         }
         .Line => {
-            let n = (try std.text.parse_u64(query)).ok() ?? 0
-            if n > 0 { picks.push(Pick { title: "Line $n", detail: "", kind: .Text, matched: [], score: 0, does: .Line(n - 1) }) }
+            // `12`, or `12:34` for a column too.
+            let parts = query.split(":")
+            let n = (try std.text.parse_u64(parts[0])).ok() ?? 0
+            let col = if parts.len() > 1 { (try std.text.parse_u64(parts[1])).ok() ?? 1 } else { 1 }
+            if n > 0 { picks.push(Pick { title: "Line $n", detail: "", kind: .Text, matched: [], score: 0, does: .Line { line: n - 1, col: col.saturating_sub(1) } }) }
         }
     }
     let held = std.mem.replace(mut s.palette, .None)
@@ -940,10 +1058,10 @@ priv fn pick(mut s: State, mut fx: tca.Effect<Action, Request>) {
         .Terminal(host) => fx.run(.TermNew { side: false, host })
         .Resume(name) => fx.run(.TermResume(name))
         .Rename(to) => if s.active < s.docs.len() { fx.run(.Rename { path: s.docs[s.active].path.clone(), at: s.docs[s.active].buffer.cursor, to }) }
-        .Line(line) => {
+        .Line { line, col } => {
             if s.active >= s.docs.len() { return }
             remember(mut s)
-            s.docs[s.active].buffer.place(Pos { line, col: 0 }, false)
+            s.docs[s.active].buffer.place(Pos { line, col }, false)
             show_caret(mut s)
         }
     }
@@ -1018,6 +1136,13 @@ priv fn list_step(mut s: State, down: bool) -> bool {
         change(mut s.palette) { mut p =>
             let n = p.picks.len()
             if n > 0 { p.selected = if down { (p.selected + 1) % n } else { (p.selected + n - 1) % n } }
+        }
+        return true
+    }
+    if s.menu is .Some(_) {
+        change(mut s.menu) { mut m =>
+            let n = m.rows.len()
+            if n > 0 { m.selected = if down { (m.selected + 1) % n } else { (m.selected + n - 1) % n } }
         }
         return true
     }
@@ -1186,6 +1311,11 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
     let in_editor = s.focus is .Editor
     let has_doc = s.active < s.docs.len()
     let page = s.page()
+    if s.menu is .Some(_) {
+        if cmd is .Newline { pick_row(mut s, mut fx); return }
+        if cmd is .Escape { s.menu = .None; return }
+        if !(cmd is .Go { how: .Up | .Down, .. }) { s.menu = .None }
+    }
     match cmd {
         .Go { how, extend } => {
             if how is .Up | .Down && !extend && list_step(mut s, how is .Down) { return }

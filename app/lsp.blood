@@ -4,7 +4,7 @@ namespace ycode
 
 /// What a request asked, kept until its answer comes.
 @derive(Eq, Show)
-pub enum Asked { Initialize, Complete { path: str, at: Pos }, Define, Peek, CallRoot { path: str, at: Pos }, Calls { id: u64, incoming: bool }, Hover { path: str, at: Pos }, Refer(str), Rename }
+pub enum Asked { Initialize, Complete { path: str, at: Pos }, Define, Peek, CallRoot { path: str, at: Pos }, Calls { id: u64, incoming: bool }, Hover { path: str, at: Pos }, Declared { path: str, at: Pos }, Refer(str), Rename }
 
 pub struct Server {
     pub lang: str
@@ -32,7 +32,7 @@ priv struct Sent { version: u64, sum: u64, end: (u64, u64) }
 
 /// What a message from a server means to the editor.
 @derive(Eq, Show)
-pub enum Heard { Ready { by_range: bool }, Diagnosed { path: str, list: Vec<Raw> }, Completed { path: str, at: Pos, items: Vec<Item> }, Defined { path: str, line: u64, unit: u64 }, Peeked { path: str, line: u64, unit: u64 }, CallRoot(CallItem), NoCalls, Called { id: u64, items: Vec<CallItem> }, Hovered { path: str, at: Pos, text: str }, Listed { name: str, places: Vec<Place> }, Edits(Vec<FileEdit>), Refused(str), Reply(str) }
+pub enum Heard { Ready { by_range: bool }, Unfit(str), Diagnosed { path: str, list: Vec<Raw> }, Completed { path: str, at: Pos, items: Vec<Item> }, Defined(Vec<Place>), Declared { path: str, at: Pos, places: Vec<Place> }, Peeked { path: str, line: u64, unit: u64 }, CallRoot(CallItem), NoCalls, Called { id: u64, items: Vec<CallItem> }, Hovered { path: str, at: Pos, text: str }, Listed { name: str, places: Vec<Place> }, Edits(Vec<FileEdit>), Refused(str), Reply(str) }
 
 /// A function as the server sees it, with where to go for it, and the server's own words.
 @derive(Eq, Show)
@@ -249,6 +249,9 @@ pub fn Server.calls(mut s: Server, id: u64, item: str, incoming: bool) {
 
 pub fn Server.hover(mut s: Server, path: str, at: Pos, unit: u64) { s.about(.Hover { path: path.clone(), at }, "hover", path, at.line, unit, "") }
 
+/// Asks where a name is declared, to say so under its Quick Help.
+pub fn Server.declared(mut s: Server, path: str, at: Pos, unit: u64) { s.about(.Declared { path: path.clone(), at }, "definition", path, at.line, unit, "") }
+
 /// Asks for every use of the symbol there, which the text calls `name`.
 pub fn Server.refer(mut s: Server, name: str, path: str, line: u64, unit: u64) {
     s.about(.Refer(name.clone()), "references", path, line, unit, ",\"context\":{\"includeDeclaration\":true}")
@@ -348,6 +351,7 @@ pub fn understand(v: std.json.Value, asked: Option<Asked>) -> Option<Heard> {
     }
     let .Some(what) = asked else { return .None }
     if what is .Initialize {
+        if v.get_view("error") is .Some(e) { return .Some(.Unfit(field_str(e, "message"))) }
         // A bare number, or an object that has it as `change`. 2 asks for ranges.
         let kind: u64 = match v.get_view("result") {
             .Some(r) => match r.get_view("capabilities") {
@@ -359,7 +363,7 @@ pub fn understand(v: std.json.Value, asked: Option<Asked>) -> Option<Heard> {
         return .Some(.Ready { by_range: kind == 2 })
     }
     if v.get_view("error") is .Some(e) && what is .Rename { return .Some(.Refused(field_str(e, "message"))) }
-    let .Some(result) = v.get_view("result") else { return if what is .CallRoot { .. } { .Some(.NoCalls) } else { .None } }
+    let .Some(result) = v.get_view("result") else { return if what is .CallRoot { .. } { .Some(.NoCalls) } else if what is .Define { .Some(.Defined([])) } else { .None } }
     match what {
         .Complete { path, at } => {
             let items: Vec<Item> = []
@@ -367,14 +371,16 @@ pub fn understand(v: std.json.Value, asked: Option<Asked>) -> Option<Heard> {
             for i in 0..lesser(list.len(), 2000) { if list.at_view(i) is .Some(it) { items.push(read_item(it)) } }
             .Some(.Completed { path: path.clone(), at, items })
         }
-        .Define | .Peek => {
+        .Peek => {
             let first = if result.is_array() { match result.at_view(0) { .Some(x) => x.to_owned(), .None => return .None } } else { result.to_owned() }
             let linked = first.get_view("targetUri") is .Some(_)
             let .Some(path) = path_of(field_str(first, if linked { "targetUri" } else { "uri" })) else { return .None }
             let .Some(r) = first.get_view(if linked { "targetSelectionRange" } else { "range" }) else { return .None }
             let at = position(r, "start")
-            if what is .Peek { .Some(.Peeked { path, line: at.0, unit: at.1 }) } else { .Some(.Defined { path, line: at.0, unit: at.1 }) }
+            if what is .Peek { .Some(.Peeked { path, line: at.0, unit: at.1 }) } else { .None }
         }
+        .Define => .Some(.Defined(places_in(result)))
+        .Declared { path, at } => .Some(.Declared { path: path.clone(), at, places: places_in(result) })
         .CallRoot { .. } => {
             if result.at_view(0) is .Some(x) && call_item(x) is .Some(item) { .Some(.CallRoot(item)) } else { .Some(.NoCalls) }
         }
@@ -395,9 +401,7 @@ pub fn understand(v: std.json.Value, asked: Option<Asked>) -> Option<Heard> {
             if text.trim().is_empty() { .None } else { .Some(.Hovered { path: path.clone(), at, text: text.trim().clone() }) }
         }
         .Refer(name) => {
-            let places: Vec<Place> = []
-            for i in 0..result.len() { if result.at_view(i) is .Some(l) && place_of(field_str(l, "uri"), l) is .Some(p) { places.push(p) } }
-            .Some(.Listed { name: name.clone(), places })
+            .Some(.Listed { name: name.clone(), places: places_in(result) })
         }
         .Rename => .Some(.Edits(edits_of(result)))
         .Initialize => .None
@@ -414,6 +418,23 @@ priv fn call_item(v: std.json.Value) -> Option<CallItem> {
 priv fn place_of(uri: str, v: std.json.Value) -> Option<Place> {
     let .Some(path) = path_of(uri) else { return .None }
     let .Some(r) = v.get_view("range") else { return .None }
+    .Some(Place { path, from: position(r, "start"), to: position(r, "end") })
+}
+
+/// The places in an answer: one, or a list of locations or of links.
+priv fn places_in(result: std.json.Value) -> Vec<Place> {
+    let places: Vec<Place> = []
+    if !result.is_array() {
+        if place_or_link(result) is .Some(p) { places.push(p) }
+        return places
+    }
+    for i in 0..result.len() { if result.at_view(i) is .Some(l) && place_or_link(l) is .Some(p) && !places.contains(p) { places.push(p) } }
+    places
+}
+
+priv fn place_or_link(v: std.json.Value) -> Option<Place> {
+    let .Some(r) = v.get_view("targetSelectionRange") else { return place_of(field_str(v, "uri"), v) }
+    let .Some(path) = path_of(field_str(v, "targetUri")) else { return .None }
     .Some(Place { path, from: position(r, "start"), to: position(r, "end") })
 }
 

@@ -130,7 +130,7 @@ pub fn Embedded.set_theme(move e: Embedded, name: str) -> (Embedded, bool) {
 pub fn Embedded.open_file(move e: Embedded, path: str, line: u64, col: u64) -> Embedded {
     e.with { mut d =>
         let whole = if path.starts_with("/") { path.clone() } else { "${d.store.state.root}/$path" }
-        d.store.send(.OpenAt { path: whole, at: Pos { line: line.saturating_sub(1), col: col.saturating_sub(1) } })
+        d.store.send(.Keep(whole.clone())); d.store.send(.OpenAt { path: whole, at: Pos { line: line.saturating_sub(1), col: col.saturating_sub(1) } })
     }
 }
 

@@ -95,7 +95,7 @@ priv fn start_up() -> u8 needs { Host } {
     d.launcher = launcher.clone()
     if !o.open.is_empty() {
         let at = spot_of(o.open)
-        d.store.send(.OpenAt { path: at.path, at: Pos { line: at.line.saturating_sub(1), col: at.col.saturating_sub(1) } })
+        d.store.send(.Keep(at.path.clone())); d.store.send(.OpenAt { path: at.path, at: Pos { line: at.line.saturating_sub(1), col: at.col.saturating_sub(1) } })
     }
     if std.os.macos() { d.store.state.title_inset = 74.0 }
     if o.review is .Some(what) {
@@ -221,7 +221,7 @@ pub struct Driver {
 }
 
 /// Whether [[Driver.work]] has anything left to do.
-pub fn Driver.has_work(d: Driver) -> bool { d.hunt is .Some(_) || !d.unread.is_empty() || !d.reread.is_empty() || d.asked.len() > 0 || d.recolour || d.tint is .Some(_) || d.syntax.waits() }
+pub fn Driver.has_work(d: Driver) -> bool needs { ts.Sys } { d.hunt is .Some(_) || !d.unread.is_empty() || !d.reread.is_empty() || d.asked.len() > 0 || d.recolour || d.tint is .Some(_) || d.syntax.waits() || d.syntax.is_late() }
 
 /// Files the crew may have at once: enough to keep it busy between two looks.
 priv const MOST_ASKED: u64 = 256
@@ -229,7 +229,7 @@ priv const MOST_ASKED: u64 = 256
 /// Goes on with a project search, and hands files to the crew that reads their symbols. Those feed
 /// Open Quickly, and tell the project's names from a library's when colouring. Stops at `until`,
 /// or when all that is left is waiting for the crew.
-pub fn Driver.work(mut d: Driver, until: u64) needs { ts.Sys, std.sys.Fs, std.sys.Clock } {
+pub fn Driver.work(mut d: Driver, until: u64) needs { std.sys.Net, std.sys.Env, std.sys.Process, std.sys.Unix, ts.Sys, std.sys.Fs, std.sys.Clock } {
     let held = std.mem.replace(mut d.hunt, .None)
     if move held is .Some(h) {
         let more = true
@@ -240,6 +240,7 @@ pub fn Driver.work(mut d: Driver, until: u64) needs { ts.Sys, std.sys.Fs, std.sy
         }
         if more { d.hunt = .Some(move h) }
     }
+    if d.syntax.late() is .Some(path) { d.perform(.Highlight(path)) }
     if d.syntax.arrived() {
         d.colour_all()
         if d.store.state.review is .Some(_) { d.tint = .Some(0) }
@@ -434,7 +435,7 @@ priv fn Driver.hear_jobs(mut d: Driver) -> bool needs { std.sys.Process, std.sys
             .Window => if !ok { d.store.state.show_console(); d.store.send(.Printed(said.trim())) }
             .Fetch { path, at } => {
                 if !ok { d.store.state.show_console(); d.store.send(.Printed(said.trim())); continue }
-                if at is .Some(p) { d.store.send(.OpenAt { path: path.clone(), at: p }) }
+                if at is .Some(p) { d.store.send(.Keep(path.clone())); d.store.send(.OpenAt { path: path.clone(), at: p }) }
                 if (try std.sys.Fs.read_text(path)).ok() is .Some(text) { d.store.send(.Loaded { path: path.clone(), text }) } else { d.store.send(.Printed("can't read $path as text")) }
             }
             .Diff(source) => {
@@ -544,7 +545,7 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
         .TermFile { host, path, at } => {
             let whole = if host.is_empty() { path.clone() } else { "${d.far}/$host$path" }
             if !is_host(host) && !host.is_empty() || "$path/".contains("/../") { return }
-            d.store.send(.OpenAt { path: whole, at })
+            d.store.send(.Keep(whole.clone())); d.store.send(.OpenAt { path: whole, at })
         }
         .Window { host, path } => {
             let target = if host.is_empty() { path.clone() } else { "$host:$path" }
@@ -609,17 +610,26 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
             if at.line >= d.store.state.docs[k].buffer.lines.len() { return }
             d.servers[i].complete(path, at, to_utf16(d.store.state.docs[k].buffer.lines[at.line], at.col))
         }
-        .Hover { path, at } => if d.server_at(path, at) is .Some(p) { d.servers[p.0].hover(path, at, p.1) }
+        .Hover { path, at } => if d.server_at(path, at) is .Some(p) {
+            d.servers[p.0].hover(path, at, p.1)
+            d.servers[p.0].declared(path, at, p.1)
+        } else if d.by_name(path, at) is .Some(to) { d.hover_by_name(path, at, to.0, to.1) }
         .Peek { path, at } => if d.server_at(path, at) is .Some(p) { d.servers[p.0].peek(path, at.line, p.1) } else if d.by_name(path, at) is .Some(to) { d.show_peek(to.0, to.1) }
         .CallRoot { path, at } => if d.server_at(path, at) is .Some(p) { d.servers[p.0].call_root(path, at, p.1) } else { d.no_calls("no language server is running for this file") }
         .Calls { id, path, item, incoming } => if d.server_of(path) is .Some(i) { d.servers[i].calls(id, item, incoming) }
         .Refer { path, at, name } => if d.server_at(path, at) is .Some(p) { d.servers[p.0].refer(name, path, at.line, p.1) }
         .Rename { path, at, to } => if d.server_at(path, at) is .Some(p) { d.servers[p.0].rename(path, at.line, p.1, to) }
         .Compare(path) => d.compare(path)
+        .NoticeOver => d.store.send(.NoticeOver)
         .Define { path, at } => {
             let .Some(i) = d.server_of(path) else {
                 // Without a server, a name that the project declares is still found.
-                if d.by_name(path, at) is .Some(to) { d.store.send(.Defined { path: to.0, at: to.1 }) }
+                let hits: Vec<Hit> = []
+                for to in d.all_by_name(path, at) {
+                    let lines = d.lines_of(to.0)
+                    if to.1.line < lines.len() { hits.push(Hit { path: to.0.clone(), line: to.1.line, text: lines[to.1.line].clone(), from: to.1.col, to: to.1.col }) }
+                }
+                d.store.send(.Defined(hits))
                 return
             }
             let .Some(k) = d.store.state.find_doc(path) else { return }
@@ -916,6 +926,11 @@ pub fn Driver.listen(mut d: Driver) -> bool needs { ts.Sys, std.sys.Fs, std.sys.
             any = true
             match h {
                 .Ready { .. } => d.store.send(.Server(d.servers[i].lang.clone()))
+                .Unfit(why) => {
+                    // It answered only to say that it can't work here.
+                    if !d.absent.contains(d.servers[i].lang) { d.absent.push(d.servers[i].lang.clone()) }
+                    d.store.send(.Printed("${d.servers[i].name}: $why"))
+                }
                 .Diagnosed { path, list } => {
                     let lines = d.lines_of(path)
                     let out: Vec<Diagnostic> = []
@@ -925,7 +940,8 @@ pub fn Driver.listen(mut d: Driver) -> bool needs { ts.Sys, std.sys.Fs, std.sys.
                     d.store.send(.Diagnosed { path: path.clone(), list: move out })
                 }
                 .Completed { path, at, items } => d.store.send(.Completed { path: path.clone(), at, items: items.clone() })
-                .Defined { path, line, unit } => d.store.send(.Defined { path: path.clone(), at: place(d.lines_of(path), (line, unit)) })
+                .Defined(places) => d.store.send(.Defined(d.hits_at(places)))
+                .Declared { at, places, .. } => if !places.is_empty() { d.store.send(.Declared { at, place: "${d.store.state.relative(places[0].path)}:${places[0].from.0 + 1}" }) }
                 .Peeked { path, line, unit } => d.show_peek(path, place(d.lines_of(path), (line, unit)))
                 .NoCalls => d.no_calls("the language server knows of no function here, or can't list calls")
                 .CallRoot(item) => {
@@ -935,21 +951,7 @@ pub fn Driver.listen(mut d: Driver) -> bool needs { ts.Sys, std.sys.Fs, std.sys.
                 .Called { id, items } => d.store.send(.Called { id, nodes: d.call_nodes(items) })
                 .Hovered { path, at, text } => d.store.send(.Hovered { path: path.clone(), at, lines: d.help_lines(path, text) })
                 .Listed { name, places } => {
-                    let hits: Vec<Hit> = []
-                    let path = ""
-                    let lines: Vec<str> = []
-                    let sorted = places.clone()
-                    sorted.sort_by { a, b => if a.path == b.path { a.from.0.cmp(b.from.0) } else { a.path.cmp(b.path) } }
-                    for p in sorted {
-                        if p.path != path {
-                            path = p.path.clone()
-                            lines = d.lines_of(path)
-                        }
-                        if p.from.0 >= lines.len() { continue }
-                        let from = place(lines, p.from)
-                        let to = place(lines, p.to)
-                        hits.push(Hit { path: path.clone(), line: from.line, text: lines[from.line].clone(), from: from.col, to: if to.line == from.line { to.col } else { lines[from.line].len() } })
-                    }
+                    let hits = d.hits_at(places)
                     d.store.send(.Referred { name: name.clone(), hits })
                 }
                 .Edits(all) => d.apply(all)
@@ -988,17 +990,122 @@ pub fn Driver.listen(mut d: Driver) -> bool needs { ts.Sys, std.sys.Fs, std.sys.
     any
 }
 
+/// Whether `lines` import `name`, as far as the text alone can tell.
+priv fn imports(lines: Vec<str>, name: str) -> bool {
+    for i in 0..lesser(lines.len(), 200) {
+        let t = lines[i].trim()
+        if t.ends_with("\"$name\"") || t.ends_with("/$name\"") || t.starts_with("import ") && t.contains(name) { return true }
+    }
+    false
+}
+
 /// Where the project declares the word at `at`: in the same file if it can be, else anywhere.
 priv fn Driver.by_name(d: Driver, path: str, at: Pos) -> Option<(str, Pos)> {
-    let .Some(i) = d.store.state.find_doc(path) else { return .None }
+    let all = d.all_by_name(path, at)
+    if all.is_empty() { .None } else { .Some(all[0].clone()) }
+}
+
+/// More places than this are no help.
+priv const MOST_PLACES: u64 = 40
+
+/// Every place that declares the word at `at`, those in the same file first.
+priv fn Driver.all_by_name(d: Driver, path: str, at: Pos) -> Vec<(str, Pos)> {
+    let out: Vec<(str, Pos)> = []
+    let .Some(i) = d.store.state.find_doc(path) else { return out }
     let (from, to) = d.store.state.docs[i].buffer.word_at(at)
     let word = d.store.state.docs[i].buffer.lines[at.line][from.col..to.col].clone()
-    if word.is_empty() { return .None }
+    if word.is_empty() { return out }
     let dotted = ".$word"
-    for s in d.store.state.docs[i].symbols { if s.name == word || s.name.ends_with(dotted) { return .Some((path.clone(), s.at)) } }
-    for x in d.store.state.index { if x.symbol.name == word || x.symbol.name.ends_with(dotted) { return .Some((x.path.clone(), x.symbol.at)) } }
+    // `errors.New` of an imported package isn't the project's own `New`.
+    let line = d.store.state.docs[i].buffer.lines[at.line].clone()
+    if from.col > 1 && line.byte(from.col - 1) == '.' {
+        let start = from.col - 1
+        while start > 0 && is_word(line.byte(start - 1)) { start -= 1 }
+        let owner = line[start..from.col - 1].clone()
+        if !owner.is_empty() && imports(d.store.state.docs[i].buffer.lines, owner) {
+            for x in d.store.state.index { if x.symbol.name == word && x.path.contains(owner) { out.push((x.path.clone(), x.symbol.at)) } }
+            return out
+        }
+    }
+    for s in d.store.state.docs[i].symbols { if s.name == word || s.name.ends_with(dotted) { out.push((path.clone(), s.at)) } }
+    for x in d.store.state.index { if out.len() < MOST_PLACES && x.path != path && (x.symbol.name == word || x.symbol.name.ends_with(dotted)) { out.push((x.path.clone(), x.symbol.at)) } }
+    out
+}
+
+/// The lines that `places` are in, by file and line.
+priv fn Driver.hits_at(d: Driver, places: Vec<Place>) -> Vec<Hit> needs { std.sys.Fs } {
+    let hits: Vec<Hit> = []
+    let path = ""
+    let lines: Vec<str> = []
+    let sorted = places.clone()
+    sorted.sort_by { a, b => if a.path == b.path { a.from.0.cmp(b.from.0) } else { a.path.cmp(b.path) } }
+    for p in sorted {
+        if p.path != path {
+            path = p.path.clone()
+            lines = d.lines_of(path)
+        }
+        if p.from.0 >= lines.len() { continue }
+        let from = place(lines, p.from)
+        let to = place(lines, p.to)
+        hits.push(Hit { path: path.clone(), line: from.line, text: lines[from.line].clone(), from: from.col, to: if to.line == from.line { to.col } else { lines[from.line].len() } })
+    }
+    hits
+}
+
+/// Quick Help without a server: the declaration as it is written, and the comment above it.
+priv fn Driver.hover_by_name(mut d: Driver, path: str, at: Pos, target: str, to: Pos) needs { ts.Sys, std.sys.Fs } {
+    let lines = d.lines_of(target)
+    if to.line >= lines.len() { return }
+    let from = to.line
+    while from > 0 && to.line - from < 8 && is_comment(lines[from - 1]) { from -= 1 }
+    let code: Vec<str> = [lines[to.line].trim().clone()]
+    let spans: Vec<Vec<Span>> = match lang_for(d.store.state.langs, target) { .Some(l) => d.syntax.read(d.store.state.langs[l], code).0, .None => [[]] }
+    let out: Vec<HelpLine> = [HelpLine { text: code[0].clone(), code: true, spans: spans[0].clone() }]
+    if from < to.line { out.push(HelpLine { text: "", code: false }) }
+    for i in from..to.line { out.push(HelpLine { text: bare_comment(lines[i]), code: false }) }
+    d.store.send(.Declared { at, place: "${d.store.state.relative(target)}:${to.line + 1}" })
+    d.store.send(.Hovered { path: path.clone(), at, lines: out })
+}
+
+priv fn is_comment(line: str) -> bool {
+    let t = line.trim()
+    t.starts_with("//") || t.starts_with("#") && !t.starts_with("#[") || t.starts_with("/*") || t.starts_with("*") || t.starts_with("--")
+}
+
+/// A comment's words, without the marks around them.
+priv fn bare_comment(line: str) -> str {
+    let t = line.trim()
+    let from: u64 = 0
+    let to = t.len()
+    while from < to && (t.byte(from) == '/' || t.byte(from) == '*' || t.byte(from) == '#' || t.byte(from) == '!' || t.byte(from) == '-') { from += 1 }
+    if to >= from + 2 && t[to - 2..to] == "*/" { to -= 2 }
+    t[from..to].trim().clone()
+}
+
+/// Notices a pointer that rests on a name, and one that leaves it. Returns when to look again.
+priv fn Driver.watch_mouse(mut d: Driver, mut m: Mouser, now_ns: u64) -> Option<u64> {
+    let at = std.hot.box_take<(f32, f32)>(d.store.state.mouse)
+    std.hot.box_put(d.store.state.mouse, at)
+    if at != m.at {
+        m.at = at
+        m.since = now_ns
+        m.told = at.0 < 0.0
+        if d.store.state.rested is .Some(p) {
+            let same = match word_under(d.store.state, at.0, at.1) { .Some((from, _)) => from == p, .None => false }
+            if same { m.told = true } else { d.store.send(.Unrest) }
+        }
+    }
+    if m.told { return .None }
+    if now_ns - m.since < REST { return .Some(m.since + REST) }
+    m.told = true
+    d.store.send(.Rest { x: at.0, y: at.1 })
     .None
 }
+
+/// Where the pointer was last seen, since when, and whether that was acted on.
+priv struct Mouser { at: (f32, f32) = NOWHERE, since: u64 = 0, told: bool = true }
+
+priv const REST: u64 = 450_000_000
 
 /// Sends the lines around a definition, coloured.
 priv fn Driver.show_peek(mut d: Driver, path: str, at: Pos) needs { ts.Sys, std.sys.Fs } {
@@ -1113,11 +1220,15 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { ui.WindowHost, ts.Sys, std
     let keyed = editor_id
     let ime_at: (f32, f32, f32) = (0.0, 0.0, 0.0)
     let active = now()
+    d.store.state.mouse = std.hot.box_new(NOWHERE)
+    let mouser = Mouser {}
+    let look: Option<u64> = .None
     loop {
         // Servers answer quickly after input, and rarely otherwise.
         let soon = d.store.pending() > 0 || !d.git.is_empty_linear() || !d.jobs.is_empty_linear() || !d.running.is_empty_linear() || !d.debuggers.is_empty_linear() || (!d.servers.is_empty_linear() && now() - active < 3_000_000_000)
         let wait: u64 = if !measured || d.has_work() { 1 } else if soon { 16 } else if d.servers.is_empty_linear() { 1_000 } else { 250 }
         if d.terms_due(now()) is .Some(at) { wait = lesser(wait, at.saturating_sub(now()) / 1_000_000 + 1) }
+        if look is .Some(at) { wait = lesser(wait, at.saturating_sub(now()) / 1_000_000 + 1) }
         r.set_idle_wait_ms(wait)
         let drawn = d.store.rev
         let caret = d.store.state.typing_at()
@@ -1172,6 +1283,7 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { ui.WindowHost, ts.Sys, std
             }
             return 0
         }
+        look = d.watch_mouse(mut mouser, now())
         for i in 0..door.len_linear() { d.greet(door[i], mut guests) }
         d.see_off(mut guests, false)
         d.watch(now())
@@ -1200,7 +1312,7 @@ priv fn step(mut d: Driver, text: str) needs { ts.Sys, std.sys.Env, std.sys.Unix
     let split = (try text.find(":")).ok()
     let name = if split is .Some(i) { text[0..i].clone() } else { text.clone() }
     let rest = if split is .Some(i) { text[i + 1..].clone() } else { "" }
-    if name == "open" { d.store.send(.OpenAt { path: "${d.store.state.root}/$rest", at: Pos {} }); return }
+    if name == "open" { d.store.send(.Keep("${d.store.state.root}/$rest")); d.store.send(.OpenAt { path: "${d.store.state.root}/$rest", at: Pos {} }); return }
     if name == "at" || name == "select" {
         let parts = rest.split(":")
         let line = (try std.text.parse_u64(parts[0])).ok() ?? 1

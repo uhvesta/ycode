@@ -43,6 +43,9 @@ pub struct Syntax {
     /// How long to hold up the caller for a language met for the first time. After that its text is
     /// plain until [[Syntax.arrived]].
     pub patience: u32 = 60_000
+    /// How long an edit waits for its colours before they are left to a thread, when [[patience]] is
+    /// short.
+    pub soon: u32 = 8
     /// Something was left plain for want of a grammar.
     priv missed: bool = false
     /// The open files' trees.
@@ -51,7 +54,12 @@ pub struct Syntax {
 
 /// New colours and symbols for rows `from..to`, which stand where `from..old_to` did.
 @derive(Eq, Show)
-pub struct Paint { pub from: u64, pub to: u64, pub old_to: u64, pub spans: Vec<Vec<Span>>, pub symbols: Vec<Symbol> }
+pub struct Paint { pub from: u64, pub to: u64, pub old_to: u64, pub spans: Vec<Vec<Span>>, pub symbols: Vec<Symbol>, pub guess: Option<Guess> = .None }
+
+/// What to go by while the real colours are on their way: how many bytes the first row keeps at its
+/// start and the last at its end, and how long the rows are.
+@derive(Eq, Show)
+pub struct Guess { pub head: u64, pub tail: u64, pub widths: Vec<u64> }
 
 pub fn Syntax.new(resources: str) -> Syntax { Syntax { resources: resources.clone(), known: Map.new() } }
 
@@ -122,6 +130,14 @@ pub fn Syntax.has(mut x: Syntax, lang: Lang) -> bool needs { ts.Sys, std.sys.Fs 
     let at = x.need(lang, 0)
     x.loaded[at].coming is .None
 }
+
+/// A file whose colours were left to a thread that has them now.
+pub fn Syntax.late(x: Syntax) -> Option<str> needs { ts.Sys } {
+    for h in x.held { if h.1.has_come() { return .Some(h.0.clone()) } }
+    .None
+}
+
+pub fn Syntax.is_late(x: Syntax) -> bool needs { ts.Sys } { x.held.any({ h => h.1.is_late() }) }
 
 /// Colours `lines` and finds their symbols.
 pub fn Syntax.read(mut x: Syntax, lang: Lang, lines: Vec<str>) -> (Vec<Vec<Span>>, Vec<Symbol>) needs { ts.Sys, std.sys.Fs } {
@@ -248,11 +264,20 @@ priv fn Syntax.paint(mut x: Syntax, lang: Lang, t: ts.Held, lines: Vec<str>, had
     let symbols: Vec<Symbol> = []
     let caps: Vec<ts.Capture> = []
     if x.loaded[at].coming is .Some(_) { x.missed = true }
+    let guess: Option<Guess> = .None
     if x.loaded[at].grammar is .Some(g) {
-        if g.update(t, bytes) is .Some(touched) {
+        if g.update(t, bytes, if x.patience > 1_000 || had == 0 { ts.NO_LIMIT } else { x.soon }) is .Some(touched) {
             if !touched.whole && had > 0 {
                 from = line_of(starts, touched.from.to_u64())
                 to = line_of(starts, touched.to.to_u64()) + 1
+            }
+            if touched.late {
+                let old_to = (to + had).saturating_sub(lines.len())
+                if old_to < from { return Paint { from: 0, to: 0, old_to: 0, spans: [], symbols: [] } }
+                let widths: Vec<u64> = []
+                for i in from..to { widths.push(lines[i].len()) }
+                let tail = (starts[to - 1] + lines[to - 1].len()).saturating_sub(touched.to.to_u64())
+                return Paint { from, to, old_to, spans: [], symbols: [], guess: .Some(Guess { head: touched.from.to_u64() - starts[from], tail, widths }) }
             }
             let end = if to < starts.len() { starts[to] } else { bytes.len() }
             caps = t.captures(starts[from].to_u32(), end.to_u32())
@@ -313,9 +338,50 @@ priv fn Syntax.paint(mut x: Syntax, lang: Lang, t: ts.Held, lines: Vec<str>, had
     Paint { from, to, old_to: if had == 0 { 0 } else { to + had - lines.len() }, spans, symbols: unique }
 }
 
+/// Rows that keep the colours of `first` before an edit and those of `last` after it.
+priv fn guessed(g: Guess, first: Vec<Span>, last: Vec<Span>) -> Vec<Vec<Span>> {
+    let rows: Vec<Vec<Span>> = []
+    let old: u64 = if last.is_empty() { 0 } else { last[last.len() - 1].end.to_u64() }
+    for i in 0..g.widths.len() {
+        let n = g.widths[i]
+        let row: Vec<Span> = []
+        let at: u64 = 0
+        let tok = T_PLAIN
+        if i == 0 {
+            for s in first {
+                if s.start.to_u64() >= g.head || at >= n { break }
+                let end = lesser(lesser(s.end.to_u64(), g.head), n)
+                row.push(Span { start: at.to_u32(), end: end.to_u32(), tok: s.tok })
+                at = end
+                tok = s.tok
+            }
+        }
+        let tail = if i + 1 == g.widths.len() { greater(n.saturating_sub(lesser(g.tail, old)), at) } else { n }
+        if at < tail { row.push(Span { start: at.to_u32(), end: tail.to_u32(), tok }); at = tail }
+        if at < n {
+            for s in last {
+                // Counted from the end, which both have in common.
+                let end = n.saturating_sub(old - s.end.to_u64())
+                if end <= at { continue }
+                row.push(Span { start: at.to_u32(), end: end.to_u32(), tok: s.tok })
+                at = end
+            }
+        }
+        rows.push(move row)
+    }
+    rows
+}
+
 /// Puts a file's new colours and symbols where the old ones stood.
 pub fn Paint.lay(move p: Paint, mut spans: Vec<Vec<Span>>, mut symbols: Vec<Symbol>) {
-    let Paint { from, to, old_to, spans: rows, symbols: fresh } = move p
+    let Paint { from, to, old_to, spans: rows, symbols: fresh, guess } = move p
+    if guess is .Some(g) {
+        // A row added after the last stands where none did.
+        let bare: Vec<Span> = []
+        rows = if old_to == from { guessed(g, bare, bare) } else { guessed(g, spans[from], spans[old_to - 1]) }
+        // What was declared there still is, as far as anyone knows.
+        for x in symbols { if x.at.line >= from && x.at.line < lesser(to, old_to) { fresh.push(x.clone()) } }
+    }
     if to == old_to {
         let i = from
         for row in move rows { spans[i] = move row; i += 1 }

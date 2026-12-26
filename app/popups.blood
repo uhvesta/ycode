@@ -205,8 +205,11 @@ priv fn wrap(mut v: ui.View<Action>, text: str, room: f32, font: ui.Font, mut ou
     out.push(move line)
 }
 
-/// Prose without its Markdown marks: a link keeps only its words.
+/// Prose without its Markdown marks: a link keeps only its words, and a heading only its text.
 pub fn plain(text: str) -> str {
+    let marks: u64 = 0
+    while marks < text.len() && text.byte(marks) == '#' { marks += 1 }
+    if marks > 0 && marks < text.len() && text.byte(marks) == ' ' { return plain(text[marks + 1..].clone()) }
     let t = std.text.replace(std.text.replace(text, "**", ""), "`", "")
     let out = std.text.Builder.new()
     let at: u64 = 0
@@ -244,7 +247,9 @@ pub fn quick_help(s: State, c: Chrome, help: Help, mut v: ui.View<Action>) {
     let more = rows.len() > most
     let shown = lesser(rows.len(), most)
     if shown == 0 { return }
-    let h = shown.to_f32() * row + 24.0
+    let place = match s.declared { .Some(x) if x.0 == help.at => x.1.clone(), _ => "" }
+    let foot: f32 = if place.is_empty() { 0.0 } else { 26.0 }
+    let h = shown.to_f32() * row + 24.0 + foot
     let lh = s.line_height()
     let (from, _) = d.buffer.word_at(help.at)
     let at = d.spot(from.line, display_col(d.buffer.lines[from.line], from.col))
@@ -271,7 +276,74 @@ pub fn quick_help(s: State, c: Chrome, help: Help, mut v: ui.View<Action>) {
                     run(mut v, 16.0, y, row, cell, shown, display_col(rows[i].text, from), rows[i].text[from..sp.end.to_u64()].clone(), t.colors[tok], if t.bold[tok] { ink(12.0, FACE_CODE_BOLD) } else { code })
                 }
             }
+            if foot > 0.0 {
+                rule(mut v, s, 0.0, h - foot, w, 0.5, c.popup_line)
+                write(mut v, 16.0, h - foot, 90.0, foot, "Defined in", c.faint, ink(11.5, 0))
+                write(mut v, 78.0, h - foot, w - 94.0, foot, fit(mut v, place, w - 98.0, ink(11.5, 0)), c.accent, ink(11.5, 0))
+            }
             v.spacer("fill", .Fill, .Fill)
+        }
+    }
+}
+
+/// Where in the window a place in the front file is: its left, and the top and bottom of its row.
+priv fn anchor_of(s: State, d: Doc, at: Pos) -> (f32, f32, f32) {
+    let spot = d.spot(at.line, display_col(d.buffer.lines[at.line], at.col))
+    let top = s.toolbar() + TABS + JUMP + (if s.find is .Some(_) { FIND } else { 0.0 })
+    let y = top + spot.0.to_f32() * s.line_height() - d.scroll
+    ((if s.show_navigator { NAVIGATOR } else { 0.0 }) + s.gutter() + spot.1.saturating_sub(d.across).to_f32() * s.cell(), y, y + s.line_height())
+}
+
+/// The menu of ⌘-click, or of a name's several definitions.
+pub fn code_menu_card(s: State, c: Chrome, m: CodeMenu, mut v: ui.View<Action>) {
+    let .Some(d) = s.doc() else { return }
+    if m.at.line >= d.buffer.lines.len() { return }
+    let places = !m.rows.is_empty() && m.rows[0].does is .Go { .. }
+    let row: f32 = if places { 40.0 } else { 24.0 }
+    let w: f32 = if places { 440.0 } else { 250.0 }
+    let shown = lesser(m.rows.len(), if places { 8 } else { 12 })
+    let first = if m.selected >= shown { m.selected - shown + 1 } else { 0 }
+    let h = shown.to_f32() * row + 10.0
+    let (x, over, under) = anchor_of(s, d, d.buffer.word_at(m.at).0)
+    if x + w > s.width - 8.0 { x = s.width - 8.0 - w }
+    let y = if under + 4.0 + h > s.height - STATUS && over > h { over - 4.0 - h } else { under + 4.0 }
+    v.col("menu", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x - 10.0, top: y } }) { mut v =>
+        let style = v.style(popup_style(c, 10.0))
+        v.col("card", ui.Box { w: fixed(w), h: fixed(h), style, pad: ui.Insets { top: 5.0 } }) { mut v =>
+            for i in first..first + shown {
+                let on = i == m.selected
+                v.row_ix(i, ui.Box { w: .Fill, h: fixed(row) }) { mut v =>
+                    if on { fill(mut v, 5.0, 0.0, w - 10.0, row, c.row, 6.0) }
+                    let strong = if on { WHITE } else { c.text }
+                    let weak = if on { ui.Color.srgb(255, 255, 255, 0.75) } else { c.dim }
+                    if places {
+                        let font = ink(12.5, ui.FACE_MONO)
+                        write(mut v, 14.0, 4.0, w - 28.0, 17.0, fit(mut v, m.rows[i].title, w - 32.0, font), strong, font)
+                        write(mut v, 14.0, 21.0, w - 28.0, 15.0, fit(mut v, m.rows[i].detail, w - 32.0, ink(11.0, 0)), weak, ink(11.0, 0))
+                    } else {
+                        write(mut v, 14.0, 0.0, w - 90.0, row, m.rows[i].title, strong, ink(13.0, 0))
+                        write_right(mut v, w - 94.0, 0.0, 80.0, row, m.rows[i].detail, weak, 12.0)
+                    }
+                    v.spacer("pad", fixed(1.0), .Fill)
+                }
+                v.on_click(.PickRow(i))
+                v.describe(0, m.rows[i].title)
+            }
+        }
+    }
+}
+
+/// Says something for a moment in the middle of the editor.
+pub fn notice(s: State, c: Chrome, mut v: ui.View<Action>) {
+    let w: f32 = 200.0
+    let h: f32 = 130.0
+    let left = (if s.show_navigator { NAVIGATOR } else { 0.0 }) + (s.editor_width() - w) * 0.5
+    v.col("notice", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top: (s.height - h) * 0.5 } }) { mut v =>
+        let style = v.style(popup_style(c, 18.0))
+        v.col("card", ui.Box { w: fixed(w), h: fixed(h), style }) { mut v =>
+            write_center(mut v, 0.0, 12.0, w, 66.0, "?", c.dim, 52.0, 2)
+            write_center(mut v, 0.0, 88.0, w, 20.0, s.notice, c.text, 13.0, 2)
+            v.spacer("pad", fixed(1.0), .Fill)
         }
     }
 }

@@ -281,13 +281,19 @@ test "Open Quickly's quick checks agree with the matcher" {
 }
 
 test "colours after random edits match colours from scratch" {
-    let wrong = provide { ts.Sys, std.sys.Host } { edit_at_random() }
+    let wrong = provide { ts.Sys, std.sys.Host } { edit_at_random(false) }
     assert wrong == ""
 }
 
-/// Makes the same edits every time, in every language. Says where the two ways first differ.
-priv fn edit_at_random() -> str needs { ts.Sys, std.sys.Fs } {
+test "colours that a thread finds match colours from scratch" {
+    let wrong = provide { ts.Sys, std.sys.Host } { edit_at_random(true) }
+    assert wrong == ""
+}
+
+/// Makes the same edits every time, in every language, leaving the colours to a thread if `hurried`. Says where the two ways first differ.
+priv fn edit_at_random(hurried: bool) -> str needs { ts.Sys, std.sys.Fs, std.sys.Clock } {
     let x = Syntax.new("resources")
+    if hurried { x.patience = 1_000; x.soon = 0 }
     let langs = (try parse_languages((try std.sys.Fs.read_text("resources/languages.json")).ok() ?? "")).ok() ?? []
     let bits = ["x", "\n", "{", "}", "\"", "/*", "*/", "// ", "func f() {\n", "(", " ", "`", "'", "#", ":", "\n\n"]
     let seed: u64 = 7
@@ -304,10 +310,21 @@ priv fn edit_at_random() -> str needs { ts.Sys, std.sys.Fs } {
         let symbols: Vec<Symbol> = []
         for turn in 0..120 {
             x.follow(langs[l], path, b.lines, spans.len()).lay(mut spans, mut symbols)
+            if x.is_late() {
+                // Till they come, the colours are a guess that fits the text. The next edit may come first.
+                if spans.len() != b.lines.len() { return "$path, edit $turn: a guess of ${spans.len()} rows for ${b.lines.len()}" }
+                for i in 0..spans.len() { if (if spans[i].is_empty() { 0 } else { spans[i][spans[i].len() - 1].end.to_u64() }) != b.lines[i].len() { return "$path, edit $turn: guess at line ${i + 1}" } }
+                if seed % 2 == 0 {
+                    while x.late() is .None { std.sys.Clock.sleep(std.time.millis(1)) }
+                    x.follow(langs[l], path, b.lines, spans.len()).lay(mut spans, mut symbols)
+                }
+            }
+            if !x.is_late() {
             let (want, names) = x.read(langs[l], b.lines)
             for i in 0..want.len() { if i >= spans.len() || spans[i] != want[i] { return "$path, edit $turn, line ${i + 1}: ${b.lines[i]}" } }
             if spans.len() != want.len() { return "$path, edit $turn: ${spans.len()} rows for ${want.len()}" }
             if symbols != names { return "$path, edit $turn: symbols" }
+            }
             seed = (seed * 1103515245 + 12345) % 2147483648
             let line = (seed / 7) % b.lines.len()
             let from = b.clamp(Pos { line, col: (seed / 1000) % 40 })
@@ -668,4 +685,37 @@ test "composed text is not in the file until it is done" {
     assert st.state.docs[0].buffer.lines == ["ab"] && st.state.composing is .Some(_)
     st.send(.Text("日"))
     assert st.state.docs[0].buffer.lines == ["日ab"] && st.state.composing is .None
+}
+
+test "a jump selects the name, and several definitions are offered" {
+    let st = opened("one two\nfn thing() {}\nthing()")
+    st.send(.Defined([Hit { path: "/demo/a.txt", line: 1, text: "fn thing() {}", from: 3, to: 8 }]))
+    assert st.state.docs[0].buffer.selected() == "thing"
+    st.send(.Command(.Back))
+    assert st.state.docs[0].buffer.cursor == Pos {}
+    st.send(.Defined([Hit { path: "/demo/a.txt", line: 0, text: "one two", from: 0, to: 3 }, Hit { path: "/demo/a.txt", line: 0, text: "one two", from: 4, to: 7 }]))
+    st.send(.Command(.Go { how: .Down, extend: false }))
+    st.send(.Command(.Newline))
+    assert st.state.menu is .None && st.state.docs[0].buffer.selected() == "two"
+    assert st.state.docs[0].buffer.text() == "one two\nfn thing() {}\nthing()"
+    st.send(.Defined([]))
+    assert !st.state.notice.is_empty()
+}
+
+test "a tab that was only looked at gives way to the next file" {
+    let st = opened("one")
+    st.send(.Loaded { path: "/demo/b.txt", text: "two" })
+    assert st.state.docs.len() == 1 && st.state.docs[0].path == "/demo/b.txt"
+    st.send(.Text("x"))
+    st.send(.Loaded { path: "/demo/c.txt", text: "three" })
+    assert st.state.docs.len() == 2 && st.state.active == 1
+    st.send(.Keep("/demo/c.txt"))
+    st.send(.Keep("/demo/d.txt"))
+    st.send(.Loaded { path: "/demo/d.txt", text: "four" })
+    st.send(.Loaded { path: "/demo/e.txt", text: "five" })
+    assert st.state.docs.len() == 4
+}
+
+test "headings and links in documentation" {
+    assert plain("### Values") == "Values" && plain("#hash") == "#hash" && plain("see [New](http://x)") == "see New"
 }

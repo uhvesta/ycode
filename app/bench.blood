@@ -61,6 +61,7 @@ pub fn bench(mut d: Driver, o: Options, began: u64) -> u8 needs { std.sys.Env, s
     let lines = d.store.state.docs[i].buffer.lines.len()
     say_out("open ${o.bench}, $lines lines: ${tenths(first)} ms")
     say_out("${pad("milliseconds", 26, false)}${pad("reduce", 8, true)}${pad("work", 8, true)}${pad("build", 8, true)}${pad("render", 8, true)}${pad("median", 8, true)}${pad("95%", 8, true)}${pad("worst", 8, true)}")
+    d.syntax.patience = 25
     let half = Pos { line: lines / 2, col: 0 }
     let runs: Vec<(str, Vec<Action>, u64)> = [
         ("type a letter", [.Text("x")], 20), ("press Return", [.Command(.Newline)], 20), ("delete", [.Command(.Delete(.Left))], 20),

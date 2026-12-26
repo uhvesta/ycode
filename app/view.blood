@@ -31,6 +31,8 @@ pub fn draw(s: State, mut v: ui.View<Action>) {
         if s.completion is .Some(done) { completion_list(s, c, done, mut v) }
         if s.help is .Some(help) { quick_help(s, c, help, mut v) }
         if s.peek is .Some(p) && !s.in_review() && s.graph is .None { peek_card(s, c, p, mut v) }
+        if s.menu is .Some(m) && !s.in_review() && s.graph is .None { code_menu_card(s, c, m, mut v) }
+        if !s.notice.is_empty() { notice(s, c, mut v) }
         if s.palette is .Some(p) { palette(s, c, p, mut v) }
     }
 }
@@ -165,7 +167,7 @@ priv fn tab_bar(s: State, c: Chrome, mut v: ui.View<Action>) {
                 let tw = v.measure_text(name, font)
                 let x = (each - tw - 18.0) * 0.5
                 file_icon(mut v, x, 8.5, 13.0, s.langs, s.docs[i].lang)
-                write(mut v, x + 18.0, 0.0, tw + 6.0, TABS, name, if on { c.text } else { c.dim }, font)
+                write(mut v, x + 18.0, 0.0, tw + 6.0, TABS, name, if s.docs[i].is_passing() { if on { c.dim } else { c.faint } } else if on { c.text } else { c.dim }, font)
                 if s.docs[i].buffer.is_dirty() { fill(mut v, each - 18.0, 12.0, 6.0, 6.0, c.dim, 3.0) }
                 if on { icon_button(mut v, "x", .Close, 9.0, 16.0, 16.0, c.dim, c.hover, "Close Tab", .CloseTab(i)) }
             }
@@ -270,6 +272,9 @@ priv fn find_bar(s: State, c: Chrome, f: Find, mut v: ui.View<Action>) {
 
 // ---- The editor
 
+/// Where the pointer is when it isn't over the code.
+pub const NOWHERE: (f32, f32) = (-1.0, -1.0)
+
 priv fn editor(s: State, c: Chrome, mut v: ui.View<Action>) {
     let t = s.colors()
     let h = s.editor_height()
@@ -284,10 +289,18 @@ priv fn editor(s: State, c: Chrome, mut v: ui.View<Action>) {
     }
     // Every message draws, so a mouse that only passes over says nothing.
     let dragging = s.dragging
+    let aiming = s.aim is .Some(_)
+    let mouse = s.mouse
     v.on_input { move e =>
+        if mouse != 0 {
+            let at = std.hot.box_take<(f32, f32)>(mouse)
+            std.hot.box_put(mouse, if e.kind is .Move { (e.x, e.y) } else if e.kind is .Mods | .Focus { at } else { NOWHERE })
+        }
         match e.kind {
             .Down { clicks, .. } => .Send(.Editor { press: .Down { clicks, how: click_of(e.mods) }, x: e.x, y: e.y })
-            .Move => if dragging { .Send(.Editor { press: .Drag, x: e.x, y: e.y }) } else { .Pass }
+            .Move => if dragging { .Send(.Editor { press: .Drag, x: e.x, y: e.y }) } else if e.mods.cmd && !e.mods.opt && !e.mods.shift { .Send(.Aim { x: e.x, y: e.y, jump: e.mods.ctrl }) } else if aiming { .Send(.AimOff) } else { .Pass }
+            .Leave => if aiming { .Send(.AimOff) } else { .Pass }
+            .Mods => if aiming && !e.mods.cmd { .Send(.AimOff) } else { .Pass }
             .Up { .. } => .Send(.Editor { press: .Up, x: e.x, y: e.y })
             .Wheel { dx, dy, .. } => if dx.abs() > dy.abs() { .Send(.ScrollAcross(dx)) } else if e.mods.shift { .Send(.ScrollAcross(dy)) } else { .Send(.Scroll(dy)) }
             .Text { text } => .Send(.Text(text.clone()))
@@ -406,6 +419,23 @@ priv fn paint_code(s: State, c: Chrome, d: Doc, w: f32, h: f32, mut v: ui.View<A
             if x > gutter {
                 fill(mut v, x, y + 3.0, 22.0, lh - 6.0, tint(t.bg, t.colors[T_PLAIN], 0.2), 4.0)
                 write_center(mut v, x - 4.0, y - 2.0, 30.0, lh, "…", t.colors[T_PLAIN], 12.0, 3)
+            }
+        }
+    }
+    if s.aim is .Some(a) && a.from.line >= first && a.from.line < last && a.to.col <= d.buffer.lines[a.from.line].len() {
+        // Under ⌘ the word is lit; with ⌃ as well it is a link.
+        let line = d.buffer.lines[a.from.line].clone()
+        let (row, col) = d.spot(a.from.line, display_col(line, a.from.col))
+        let wide = (display_col(line, a.to.col) - display_col(line, a.from.col)).to_f32() * cell
+        let x = left + col.to_f32() * cell
+        let y = row.to_f32() * lh - d.scroll
+        if x >= gutter {
+            if a.jump {
+                fill(mut v, x, y, wide, lh, t.bg, 0.0)
+                write(mut v, x, y, wide + cell, lh, line[a.from.col..a.to.col].clone(), c.accent, code)
+                fill(mut v, x, y + lh - 3.0, wide, 1.0, c.accent, 0.0)
+            } else {
+                fill(mut v, x - 2.0, y + 1.0, wide + 4.0, lh - 2.0, c.accent.with_alpha(0.28), 4.0)
             }
         }
     }
