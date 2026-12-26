@@ -750,7 +750,14 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
         .Search(needle) => d.hunt = .Some(Hunt.new(needle))
         .Sync(path) => {
             let .Some(i) = d.server_of(path) else { return }
-            let .Some(k) = d.store.state.find_doc(path) else { return }
+            let .Some(k) = d.store.state.find_doc(path) else {
+                // A file of a review that isn't open is as it is on disk.
+                let .Some(l) = lang_for(d.store.state.langs, path) else { return }
+                if !path.starts_with("${d.store.state.root}/") { return }
+                let .Some(text) = (try std.sys.Fs.read_text(path)).ok() else { return }
+                d.servers[i].sync(d.store.state.langs[l].lsp_id, path, text)
+                return
+            }
             let .Some(l) = d.store.state.docs[k].lang else { return }
             let rev = d.store.state.docs[k].buffer.rev
             if d.synced.get_view(path) is .Some(r) && r == rev { return }
@@ -781,18 +788,9 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
         .Compare(path) => d.compare(path)
         .NoticeOver => d.store.send(.NoticeOver)
         .Define { path, at } => {
-            let .Some(i) = d.server_of(path) else {
-                // Without a server, a name that the project declares is still found.
-                let hits: Vec<Hit> = []
-                for to in d.all_by_name(path, at) {
-                    let lines = d.lines_of(to.0)
-                    if to.1.line < lines.len() { hits.push(Hit { path: to.0.clone(), line: to.1.line, text: lines[to.1.line].clone(), from: to.1.col, to: to.1.col }) }
-                }
-                d.store.send(.Defined(hits))
-                return
-            }
-            let .Some(k) = d.store.state.find_doc(path) else { return }
-            d.servers[i].define(path, at.line, to_utf16(d.store.state.docs[k].buffer.lines[at.line], at.col))
+            // Without a server, a name that the project declares is still found.
+            if d.server_of(path) is .None { d.store.send(.Defined(d.named_hits(d.all_by_name(path, at)))); return }
+            if d.server_at(path, at) is .Some(p) { d.servers[p.0].define(path, at.line, p.1) }
         }
         .Status => d.status()
         .Review(source) => if source is .Pull(n) { d.compare_pull(n) } else { d.ask_git(.Diff(source.clone()), diff_args(source)) }
@@ -813,7 +811,14 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
             d.ask_git(.Log(n), ["log", "-n", "300", "--format=%h%x09%an%x09%at%x09%s", range, "--"])
         }
         .Refs => { let args: Vec<str> = []; for a in REFS_ARGS { args.push(a.clone()) }; d.ask_git(.Refs, args) }
-        .WholeFile(f) => d.whole_file(f)
+        .WholeFile(f) => {
+            d.whole_file(f)
+            // What is wrong in the file shows in the review too.
+            if !d.store.state.in_review() || !d.store.state.is_live() { return }
+            let path: str = match d.store.state.review { .Some(r) => if f < r.files.len() && r.files[f].status != "D" { d.store.state.in_project(r.files[f].path) } else { return }, .None => return }
+            d.perform(.Sync(path))
+        }
+        .AskHere { seen, wish } => d.ask_here(seen, wish)
         .ColourReview => d.tint = .Some(0)
         .KeepRemarks => d.keep_remarks()
         .HandRemarks => d.hand_remarks()
@@ -848,9 +853,39 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
 priv fn Driver.server_at(mut d: Driver, path: str, at: Pos) -> Option<(u64, u64)> needs { ts.Sys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Unix, std.sys.Net } {
     d.perform(.Sync(path.clone()))
     let .Some(i) = d.server_of(path) else { return .None }
-    let .Some(k) = d.store.state.find_doc(path) else { return .None }
-    if at.line >= d.store.state.docs[k].buffer.lines.len() { return .None }
-    .Some((i, to_utf16(d.store.state.docs[k].buffer.lines[at.line], at.col)))
+    let lines = d.lines_of(path)
+    if at.line >= lines.len() { return .None }
+    .Some((i, to_utf16(lines[at.line], at.col)))
+}
+
+/// Answers a question about a name in the review. The language server is asked if the line is on
+/// disk as it is shown; a line that is gone, or of another version, has only its names to go by.
+priv fn Driver.ask_here(mut d: Driver, w: Seen, wish: Inquiry) needs { std.sys.Net, std.sys.Env, ts.Sys, std.sys.Unix, std.sys.Clock, std.sys.Process, std.sys.Fs } {
+    let lines = d.lines_of(w.path)
+    let live = !w.gone && w.at.line < lines.len() && lines[w.at.line] == w.text
+    if live && d.server_of(w.path) is .Some(_) {
+        d.perform(match wish { .Help => .Hover { path: w.path.clone(), at: w.at }, .Peek => .Peek { path: w.path.clone(), at: w.at }, .Define => .Define { path: w.path.clone(), at: w.at }, .Uses => .Refer { path: w.path.clone(), at: w.at, name: w.word() } })
+        return
+    }
+    let at = w.at
+    if !live { at.line = lines.len(); lines.push(w.text.clone()) }
+    let all = d.all_named(w.path, lines, at)
+    match wish {
+        .Help => if !all.is_empty() { d.hover_by_name(w.path, w.at, all[0].0, all[0].1) }
+        .Peek => if !all.is_empty() { d.show_peek(all[0].0, all[0].1) }
+        .Define => d.store.send(.Defined(d.named_hits(all)))
+        .Uses => { d.store.send(.Referred { name: w.word(), hits: [] }); d.hunt = .Some(Hunt.new(w.word())) }
+    }
+}
+
+/// The lines that names are declared on.
+priv fn Driver.named_hits(d: Driver, all: Vec<(str, Pos)>) -> Vec<Hit> needs { std.sys.Fs } {
+    let hits: Vec<Hit> = []
+    for to in all {
+        let lines = d.lines_of(to.0)
+        if to.1.line < lines.len() { hits.push(Hit { path: to.0.clone(), line: to.1.line, text: lines[to.1.line].clone(), from: to.1.col, to: to.1.col }) }
+    }
+    hits
 }
 
 priv fn Driver.compare(mut d: Driver, path: str) needs { std.sys.Process } {
@@ -1221,19 +1256,27 @@ priv const MOST_PLACES: u64 = 40
 
 /// Every place that declares the word at `at`, those in the same file first.
 priv fn Driver.all_by_name(d: Driver, path: str, at: Pos) -> Vec<(str, Pos)> {
+    let .Some(i) = d.store.state.find_doc(path) else { return [] }
+    d.all_named(path, d.store.state.docs[i].buffer.lines, at)
+}
+
+/// The same for any text of a file.
+priv fn Driver.all_named(d: Driver, path: str, lines: Vec<str>, at: Pos) -> Vec<(str, Pos)> {
     let out: Vec<(str, Pos)> = []
-    let .Some(i) = d.store.state.find_doc(path) else { return out }
-    let (from, to) = d.store.state.docs[i].buffer.word_at(at)
-    let word = d.store.state.docs[i].buffer.lines[at.line][from.col..to.col].clone()
+    let line = lines[at.line].clone()
+    let from = at
+    let to = at
+    while from.col > 0 && is_word(line.byte(from.col - 1)) { from.col -= 1 }
+    while to.col < line.len() && is_word(line.byte(to.col)) { to.col += 1 }
+    let word = line[from.col..to.col].clone()
     if word.is_empty() { return out }
     let dotted = ".$word"
     // `errors.New` of an imported package isn't the project's own `New`.
-    let line = d.store.state.docs[i].buffer.lines[at.line].clone()
     if from.col > 1 && line.byte(from.col - 1) == '.' {
         let start = from.col - 1
         while start > 0 && is_word(line.byte(start - 1)) { start -= 1 }
         let owner = line[start..from.col - 1].clone()
-        if !owner.is_empty() && imports(d.store.state.docs[i].buffer.lines, owner) {
+        if !owner.is_empty() && imports(lines, owner) {
             let index = d.store.state.index
             if index.names.find(word) is .Some(name) {
                 for x in index.rows { if x.name == name { let file = index.path(x); if file.contains(owner) { out.push((file, x.at())) } } }
@@ -1241,14 +1284,15 @@ priv fn Driver.all_by_name(d: Driver, path: str, at: Pos) -> Vec<(str, Pos)> {
             return out
         }
     }
-    for s in d.store.state.docs[i].symbols { if s.name == word || s.name.ends_with(dotted) { out.push((path.clone(), s.at)) } }
+    let doc = d.store.state.find_doc(path)
+    if doc is .Some(i) { for s in d.store.state.docs[i].symbols { if s.name == word || s.name.ends_with(dotted) { out.push((path.clone(), s.at)) } } }
     let index = d.store.state.index
     let called = index.called(word)
     for x in index.rows {
         if out.len() >= MOST_PLACES { break }
         if !called.contains(x.name) { continue }
         let file = index.path(x)
-        if file != path { out.push((file, x.at())) }
+        if doc is .None || file != path { out.push((file, x.at())) }
     }
     out
 }
@@ -1697,6 +1741,29 @@ priv fn step(mut d: Driver, text: str) needs { ts.Sys, std.sys.Env, std.sys.Unix
         return
     }
     if name == "scroll" { d.store.send(.Scroll((try std.num.parse_f32(rest)).ok() ?? 0.0)); return }
+    if name == "point" || name == "press" || name == "jump" || name == "rest" {
+        // At line N of the review's new side, or a line that is gone with -N, over a word.
+        let parts = rest.split(":")
+        let gone = parts[0].starts_with("-")
+        let line = (try std.text.parse_u64(if gone { parts[0][1..].clone() } else { parts[0].clone() })).ok() ?? 1
+        let word = if parts.len() > 1 { parts[1].clone() } else { "" }
+        let where_: Option<(f32, f32)> = .None
+        if d.store.state.review is .Some(r) {
+            for p in r.placed {
+                if p.what is .Line { file, left, right } {
+                    let .Some(i) = (if gone { left } else { right }) else { continue }
+                    let row = r.rows(file)[i]
+                    if (if gone { if row.kind is .Gone { row.old } else { 0 } } else { row.new }) != line { continue }
+                    let col = display_col(row.text, (try row.text.find(word)).ok() ?? 0)
+                    let half = if r.split && !gone { ((d.store.state.editor_width() - STRIP) * 0.5).round() } else { 0.0 }
+                    where_ = .Some((half + d.store.state.review_gutter() + (col.to_f32() + 0.5) * d.store.state.cell(), p.y - r.scroll + 2.0))
+                }
+            }
+        }
+        let .Some((x, y)) = where_ else { say("$text: no such line"); return }
+        if name == "rest" { d.store.send(.Rest { x, y }) } else { d.store.send(.ReviewPress { x, y, clicks: 1, how: if name == "press" { .Menu } else if name == "jump" { .Jump } else { .Plain } }) }
+        return
+    }
     let known = commands()
     match known.find_index({ c => c.name == name }) {
         .Some(i) => d.store.send(.Command(known[i].cmd))

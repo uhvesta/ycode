@@ -137,17 +137,29 @@ pub fn completion_list(s: State, c: Chrome, done: Completion, mut v: ui.View<Act
 
 /// The definition of what is at the caret, in a card under its line.
 pub fn peek_card(s: State, c: Chrome, p: Peek, mut v: ui.View<Action>) {
-    let .Some(d) = s.doc() else { return }
+    // Under its line, or all the rows of one that wraps.
+    let line: Option<(f32, f32)> = if s.in_review() { match s.card_at(Pos {}) { .Some(k) => .Some((k.1, k.2)), .None => .None } } else {
+        match s.doc() {
+            .Some(d) => {
+                let from = s.toolbar() + TABS + JUMP + (if s.find is .Some(_) { FIND } else { 0.0 }) + d.row_of(d.buffer.cursor.line).to_f32() * s.line_height() - d.scroll
+                .Some((from, from + d.height_of(d.buffer.cursor.line).to_f32() * s.line_height()))
+            }
+            .None => .None
+        }
+    }
+    let .Some((over, under)) = line else { return }
     let lh = s.line_height()
     let t = s.colors()
     let head: f32 = 28.0
     let shown = lesser(p.lines.len(), PEEK_ROWS)
     let h = head + shown.to_f32() * lh + 12.0
     let left = (if s.show_navigator { NAVIGATOR } else { 0.0 }) + 14.0
-    let w = s.editor_width() - 28.0 - (if s.show_minimap { MINIMAP } else { 0.0 })
+    let w = s.editor_width() - 28.0 - (if s.in_review() { STRIP } else if s.show_minimap { MINIMAP } else { 0.0 })
     let top = s.toolbar() + TABS + JUMP + (if s.find is .Some(_) { FIND } else { 0.0 })
-    let y = top + (d.row_of(d.buffer.cursor.line) + d.height_of(d.buffer.cursor.line)).to_f32() * lh - d.scroll + 4.0
-    if y + h > top + s.editor_height() { y = y - h - lh - 8.0 }
+    let y = under + 4.0
+    if y + h > top + s.editor_height() { y = over - h - 4.0 }
+    // In a review, whether this is part of what changed is worth knowing.
+    let fresh = s.fresh_lines(p.path)
     if y < top { y = top + 4.0 }
     v.col("peek", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top: y } }) { mut v =>
         let look = popup_style(c, 9.0)
@@ -161,7 +173,7 @@ pub fn peek_card(s: State, c: Chrome, p: Peek, mut v: ui.View<Action>) {
                 let name = base_name(p.path)
                 let nw = v.measure_text(name, font)
                 write(mut v, 32.0, 0.0, nw + 4.0, head, name, c.text, font)
-                write(mut v, 42.0 + nw, 0.0, w - nw - 170.0, head, "${s.relative(p.path)}:${p.at.line + 1}", c.dim, ink(11.5, 0))
+                write(mut v, 42.0 + nw, 0.0, w - nw - 170.0, head, "${s.relative(p.path)}:${p.at.line + 1}${if fresh.contains(p.at.line + 1) { "  ·  new in this change" } else { "" }}", c.dim, ink(11.5, 0))
                 v.space()
                 push_button(mut v, c, "open", "Open", 54.0, false, .OpenPeek)
                 icon_button(mut v, "x", .Close, 9.0, 20.0, 20.0, c.dim, c.hover, tip(s, "Close", .Escape), .ClosePeek)
@@ -173,6 +185,7 @@ pub fn peek_card(s: State, c: Chrome, p: Peek, mut v: ui.View<Action>) {
                 let first = (p.scroll / lh).to_u64()
                 for i in first..lesser(p.lines.len(), first + shown + 1) {
                     let y = 6.0 + i.to_f32() * lh - p.scroll
+                    if fresh.contains(p.from + i + 1) { fill(mut v, 0.0, y, w, lh, tint(t.bg, c.ok, 0.13), 0.0) }
                     if p.from + i == p.at.line { fill(mut v, 0.0, y, w, lh, tint(t.bg, c.accent, 0.2), 0.0) }
                     write(mut v, 0.0, y, 42.0, lh, "${p.from + i + 1}", t.colors[T_COMMENT], small)
                     if p.lines[i].spans.is_empty() { run(mut v, 58.0, y, lh, cell, see, 0, p.lines[i].text, t.colors[T_PLAIN], ink(s.font_size, ui.FACE_MONO)) }
@@ -229,7 +242,7 @@ pub fn plain(text: str) -> str {
 /// What the language server says about the symbol at the caret: its declaration as code, then
 /// its documentation.
 pub fn quick_help(s: State, c: Chrome, help: Help, mut v: ui.View<Action>) {
-    let .Some(d) = s.doc() else { return }
+    let .Some((left, over, under)) = s.card_at(help.at) else { return }
     let w: f32 = 520.0
     let row: f32 = 18.0
     let text = ink(12.5, 0)
@@ -250,14 +263,11 @@ pub fn quick_help(s: State, c: Chrome, help: Help, mut v: ui.View<Action>) {
     let place = match s.declared { .Some(x) if x.0 == help.at => x.1.clone(), _ => "" }
     let foot: f32 = if place.is_empty() { 0.0 } else { 26.0 }
     let h = shown.to_f32() * row + 24.0 + foot
-    let lh = s.line_height()
-    let (from, _) = d.buffer.word_at(help.at)
-    let at = d.spot(from.line, display_col(d.buffer.lines[from.line], from.col))
-    let x = (if s.show_navigator { NAVIGATOR } else { 0.0 }) + s.gutter() + at.1.saturating_sub(d.across).to_f32() * s.cell() - 16.0
+    let x = left - 16.0
     if x + w > s.width - 8.0 { x = s.width - 8.0 - w }
     if x < 8.0 { x = 8.0 }
-    let y = s.toolbar() + TABS + JUMP + (if s.find is .Some(_) { FIND } else { 0.0 }) + (at.0.to_f32() + 1.0) * lh - d.scroll + 4.0
-    if y + h > s.height - STATUS { y = y - h - lh - 8.0 }
+    let y = under + 4.0
+    if y + h > s.height - STATUS { y = over - h - 4.0 }
     v.col("help", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: if y < 8.0 { 8.0 } else { y } } }) { mut v =>
         let style = v.style(popup_style(c, 9.0))
         v.col("card", ui.Box { w: fixed(w), h: fixed(h), style }) { mut v =>
@@ -296,15 +306,13 @@ pub fn anchor_of(s: State, d: Doc, at: Pos) -> (f32, f32, f32) {
 
 /// The menu of ⌘-click, or of a name's several definitions.
 pub fn code_menu_card(s: State, c: Chrome, m: CodeMenu, mut v: ui.View<Action>) {
-    let .Some(d) = s.doc() else { return }
-    if m.at.line >= d.buffer.lines.len() { return }
+    let .Some((x, over, under)) = s.card_at(m.at) else { return }
     let places = !m.rows.is_empty() && m.rows[0].does is .Go { .. }
     let row: f32 = if places { 40.0 } else { 24.0 }
     let w: f32 = if places { 440.0 } else { 250.0 }
     let shown = lesser(m.rows.len(), if places { 8 } else { 12 })
     let first = if m.selected >= shown { m.selected - shown + 1 } else { 0 }
     let h = shown.to_f32() * row + 10.0
-    let (x, over, under) = anchor_of(s, d, d.buffer.word_at(m.at).0)
     if x + w > s.width - 8.0 { x = s.width - 8.0 - w }
     let y = if under + 4.0 + h > s.height - STATUS && over > h { over - 4.0 - h } else { under + 4.0 }
     v.col("menu", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x - 10.0, top: y } }) { mut v =>

@@ -30,8 +30,8 @@ pub fn draw(s: State, mut v: ui.View<Action>) {
         }
         if s.completion is .Some(done) { completion_list(s, c, done, mut v) }
         if s.help is .Some(help) { quick_help(s, c, help, mut v) }
-        if s.peek is .Some(p) && !s.in_review() && s.graph is .None { peek_card(s, c, p, mut v) }
-        if s.menu is .Some(m) && !s.in_review() && s.graph is .None { code_menu_card(s, c, m, mut v) }
+        if s.peek is .Some(p) && (s.in_review() || s.graph is .None) { peek_card(s, c, p, mut v) }
+        if s.menu is .Some(m) && (s.in_review() || s.graph is .None) { code_menu_card(s, c, m, mut v) }
         if s.offer && !s.in_review() && s.graph is .None { offer_chip(s, c, mut v) }
         if s.crumbs is .Some(m) { crumbs_card(s, c, m, mut v) }
         if !s.notice.is_empty() { notice(s, c, mut v) }
@@ -60,7 +60,9 @@ pub fn State.pointer_at(s: State, x: f32, y: f32) -> ui.PointerCursor {
         if y < panel + 6.0 { return .ResizeNS }
         return if tab is .Terminal && y >= panel + TERM_BAR && x < right - s.list_room() { term_pointer(s, false, x - left, y - panel - TERM_BAR) } else { .Default }
     }
-    if y >= panel || s.in_review() || s.graph is .Some(_) { return .Default }
+    if y >= panel { return .Default }
+    if s.in_review() { return if s.aim is .Some(_) { .Pointer } else { .Default } }
+    if s.graph is .Some(_) { return .Default }
     let code = panel - s.editor_height()
     if s.find is .Some(_) && y >= code - FIND && y < code { return if x >= left + 54.0 && x < right - 206.0 { .Text } else { .Default } }
     if y < code || s.doc() is .None { return .Default }
@@ -629,18 +631,23 @@ pub fn run(mut v: ui.View<Action>, x: f32, y: f32, lh: f32, cell: f32, shown: Wi
 
 /// The message at the right of a line with a problem.
 priv fn pill(s: State, c: Chrome, d: Diagnostic, doc: Doc, code_w: f32, mut v: ui.View<Action>) {
-    let lh = s.line_height()
-    let color = if d.severity is .Error { c.error } else if d.severity is .Warning { c.warning } else { c.dim }
-    let font = ink(11.5, 1)
     let line = doc.buffer.lines[d.from.line].clone()
     let (row, col) = doc.spot(d.from.line, display_col(line, line.len()))
-    let used = s.gutter() + col.saturating_sub(doc.across).to_f32() * s.cell() + 24.0
+    pill_at(s, c, d, s.gutter() + col.saturating_sub(doc.across).to_f32() * s.cell() + 24.0, code_w, row.to_f32() * s.line_height() - doc.scroll, mut v)
+}
+
+pub fn severity_color(c: Chrome, d: Diagnostic) -> ui.Color { if d.severity is .Error { c.error } else if d.severity is .Warning { c.warning } else { c.dim } }
+
+/// Says what is wrong at the right end of a row, whose text ends at `used`.
+pub fn pill_at(s: State, c: Chrome, d: Diagnostic, used: f32, code_w: f32, y: f32, mut v: ui.View<Action>) {
+    let lh = s.line_height()
+    let color = severity_color(c, d)
+    let font = ink(11.5, 1)
     let room = code_w - used
     if room < 80.0 { room = 80.0 }
     let first = d.message.split("\n")[0].clone()
     let text = fit(mut v, first, room - 34.0, font)
     let w = v.measure_text(text, font) + 34.0
-    let y = row.to_f32() * lh - doc.scroll
     let x = code_w - w
     let base = s.colors().bg
     fill(mut v, x, y, w, lh, tint(base, color, 0.36), 4.0)

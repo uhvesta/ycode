@@ -22,6 +22,7 @@ pub fn review(s: State, c: Chrome, r: Review, mut v: ui.View<Action>) {
         if r.files.is_empty() {
             write_center(mut v, 0.0, h * 0.5 - 24.0, w, 24.0, if r.waiting { "Comparing…" } else { "No Changes" }, c.faint, 20.0, 0)
         }
+        let issues: Vec<Diagnostic> = if r.file < r.files.len() && s.is_live() { match s.diagnostics.get_view(s.in_project(r.files[r.file].path)) { .Some(list) => list.to_owned(), .None => [] } } else { [] }
         let i = r.band_at(r.scroll)
         while i < r.placed.len() && r.placed[i].y < r.scroll + h {
             let y = r.placed[i].y - r.scroll
@@ -31,7 +32,10 @@ pub fn review(s: State, c: Chrome, r: Review, mut v: ui.View<Action>) {
                     fill(mut v, 0.0, y, w, r.placed[i].h, tint(t.bg, c.accent, 0.12), 0.0)
                     write(mut v, 14.0, y, w - 20.0, r.placed[i].h, r.rows(file)[row].text, tint(c.dim, c.accent, 0.35), ink(s.font_size - 1.5, ui.FACE_MONO))
                 }
-                .Line { file, left, right } => line_band(s, c, r, tints, r.rows(file), left, right, y, w, on, mut v)
+                .Line { file, left, right } => {
+                    line_band(s, c, r, tints, r.rows(file), left, right, y, w, on, mut v)
+                    over_line(s, c, r, issues, r.rows(file), left, right, y, w, mut v)
+                }
                 .Blank(f) => write(mut v, 16.0, y, w - 30.0, 30.0, if r.files[f].binary { "Binary file, not shown" } else { "No changes to its text" }, c.dim, ink(12.0, 0))
                 .Note(k) => note_card(c, r.notes[k], y, w, s, r, mut v)
                 .Draft => draft_card(c, r.draft ?? "", y, w, s, r, mut v)
@@ -42,9 +46,18 @@ pub fn review(s: State, c: Chrome, r: Review, mut v: ui.View<Action>) {
         v.spacer("fill", .Fill, .Fill)
         buttons(s, r, mut v)
     }
+    let aiming = s.aim is .Some(_)
+    let mouse = s.mouse
     v.on_input { move e =>
+        if mouse != 0 {
+            let at = std.hot.box_take<(f32, f32)>(mouse)
+            std.hot.box_put(mouse, if e.kind is .Move { (e.x, e.y) } else if e.kind is .Mods | .Focus { at } else { NOWHERE })
+        }
         match e.kind {
-            .Down { clicks, .. } => .Send(.ReviewPress { x: e.x, y: e.y, clicks })
+            .Down { clicks, .. } => .Send(.ReviewPress { x: e.x, y: e.y, clicks, how: click_of(e.mods) })
+            .Move => if e.mods.cmd && !e.mods.opt && !e.mods.shift { .Send(.Aim { x: e.x, y: e.y, jump: e.mods.ctrl }) } else if aiming { .Send(.AimOff) } else { .Pass }
+            .Leave => if aiming { .Send(.AimOff) } else { .Pass }
+            .Mods => if aiming && !e.mods.cmd { .Send(.AimOff) } else { .Pass }
             .Wheel { dx, dy, .. } => if dx.abs() > dy.abs() { .Send(.ScrollAcross(dx)) } else if e.mods.shift { .Send(.ScrollAcross(dy)) } else { .Send(.Scroll(dy)) }
             .Text { text } => .Send(.Text(text.clone()))
             .Key { key, .. } if key is .Space && !e.mods.ctrl && !e.mods.cmd => .Send(.Text(" "))

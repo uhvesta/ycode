@@ -107,6 +107,10 @@ can read them, and answer beside the code, with `ycode comments`.
 
 ![A change under review](docs/review.png)
 
+The code there can be asked about as in the editor. Rest the pointer on a name for Quick Help, ⌘-click it for a menu, ⌃⌘-click to jump. A definition that is part of the change opens in the review, and a peek at it is marked as new; ⌃⌘← goes back. Errors and warnings show on their lines. A removed line, or a branch that isn't checked out, isn't what the language server sees, so names there are looked up in the project's symbols instead.
+
+![Peeking from a change at a method it adds](docs/review-peek.png)
+
 ### Pull requests that stay here
 
 ⌥⌘N opens a pull request on this machine, and so does an agent with `ycode pr new "Title"`. A title is all it takes. It compares two branches, a branch with the working tree, or holds a patch. It has a conversation, comments on lines with answers, Approve and Request Changes, and Merge. Nothing goes to a server: they are in a file under `~/.local/state/ycode/pulls`, one for all of a repository's worktrees.

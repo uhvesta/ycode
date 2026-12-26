@@ -271,6 +271,8 @@ pub struct Review {
     /// How far the page about them all is scrolled.
     pub told: f32 = 0.0
     pub commits: Vec<Commit> = []
+    /// The line to go to once the whole file is there.
+    pub goal: Option<u64> = .None
     /// The patch it was read from.
     pub raw: str = ""
     /// Set while git is still asked.

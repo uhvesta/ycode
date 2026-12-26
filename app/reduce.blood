@@ -23,7 +23,7 @@ priv fn fit_review(mut s: State) {
 
 priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Action, Request>) {
     match move action {
-        .Command(cmd) => { s.offer = false; if s.crumbs is .Some(_) && crumb_command(mut s, cmd, mut fx) { return }; if !pull_command_in(mut s, cmd, mut fx) && !(s.in_review() && s.focus is .Editor && s.palette is .None && review_command(mut s, cmd, mut fx)) && !remark_command(mut s, cmd, mut fx) && !term_command(mut s, cmd, mut fx) { command(mut s, cmd, mut fx) } }
+        .Command(cmd) => { s.offer = false; if s.crumbs is .Some(_) && crumb_command(mut s, cmd, mut fx) { return }; if !pull_command_in(mut s, cmd, mut fx) && !(s.in_review() && s.focus is .Editor && s.palette is .None && s.menu is .None && review_command(mut s, cmd, mut fx)) && !remark_command(mut s, cmd, mut fx) && !term_command(mut s, cmd, mut fx) { command(mut s, cmd, mut fx) } }
         .Text(text) => { s.composing = .None; s.offer = false; if s.crumbs is .Some(_) { sift_crumbs(mut s, .Some(text)); return }; typed(mut s, text, mut fx) }
         .Compose { text, caret } => {
             // It replaces a selection, as typing would.
@@ -160,7 +160,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         }
         .PickScheme => summon(mut s, .Scheme)
         .FocusOn(f) => s.focus = f
-        .ReviewPress { x, y, clicks } => press_review(mut s, x, y, clicks, mut fx)
+        .ReviewPress { x, y, clicks, how } => press_review(mut s, x, y, clicks, how, mut fx)
         .ReviewFile(f) => show_file(mut s, f, mut fx)
         .ReviewPath(path) => show_change(mut s, path, mut fx)
         .ReviewHunk { file, row } => show_hunk(mut s, file, row, mut fx)
@@ -210,6 +210,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
                 r.files[f].full = rows.clone()
                 r.place(lh)
                 r.return_to(at)
+                if r.goal is .Some(_) { reach_goal(mut r); fresh = true }
                 r.settle_side()
             }
             if fresh { show_selected(mut s) }
@@ -233,6 +234,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             let (split, hunks) = match s.review { .Some(r) => (r.split, r.hunks), .None => (false, false) }
             s.review = .Some(Review { source: source.clone(), split, hunks })
             s.reviewing = true
+            drop_cards(mut s)
             show_twigs(mut s)
             regrow(mut s)
             s.focus = .Editor
@@ -289,7 +291,10 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         }
         .Completed { path, at, items } => completed(mut s, path, at, move items)
         .Defined(hits) => {
-            if defines_itself(s, hits) {
+            if s.in_review() && s.about is .Some(w) {
+                let seen = w.clone()
+                defined_here(mut s, seen, hits, mut fx)
+            } else if defines_itself(s, hits) {
                 // Already there, so what's left to see is who uses it.
                 command(mut s, .References, mut fx)
             } else if hits.is_empty() {
@@ -315,7 +320,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             pick_row(mut s, mut fx)
         }
         .Found(hits) => s.hits = move hits
-        .Hovered { path, at, lines } => if s.active < s.docs.len() && s.docs[s.active].path == path && (s.docs[s.active].buffer.cursor == at || s.rested is .Some(r) && r == at) { s.help = .Some(Help { path, at, lines }) }
+        .Hovered { path, at, lines } => if s.in_review() { if s.about is .Some(w) && w.path == path && w.at == at { s.help = .Some(Help { path, at, lines }) } } else if s.active < s.docs.len() && s.docs[s.active].path == path && (s.docs[s.active].buffer.cursor == at || s.rested is .Some(r) && r == at) { s.help = .Some(Help { path, at, lines }) }
         .Debugging => s.debug = .Some(Session {})
         .Paused { reason, thread } => {
             change(mut s.debug) { mut k => k.paused = true; k.reason = reason.clone(); k.thread = thread; k.frames.clear(); k.variables.clear(); k.frame = 0 }
@@ -355,8 +360,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         .OpenPeek => if s.peek is .Some(p) {
             let (path, at) = (p.path.clone(), p.at)
             s.peek = .None
-            remember(mut s)
-            open(mut s, path, .Some(at), mut fx)
+            jump_to(mut s, path, at, mut fx)
         }
         .ClosePeek => s.peek = .None
         .CallRoot(node) => {
@@ -651,8 +655,8 @@ priv fn unit(s: State) -> str {
 // ---- Tabs and history
 
 pub fn remember(mut s: State) {
-    if s.active >= s.docs.len() { return }
-    s.back.push((s.docs[s.active].path.clone(), s.docs[s.active].buffer.cursor))
+    let .Some(here) = s.place_now() else { return }
+    s.back.push(move here)
     s.forward.clear()
 }
 
@@ -767,6 +771,7 @@ priv fn loaded(mut s: State, path: str, text: str, mut fx: tca.Effect<Action, Re
 priv fn jump_to(mut s: State, path: str, at: Pos, mut fx: tca.Effect<Action, Request>) {
     remember(mut s)
     s.menu = .None
+    if land_in_review(mut s, path, at.line, mut fx) { return }
     s.landing = true
     open(mut s, path, .Some(at), mut fx)
 }
@@ -823,26 +828,36 @@ priv fn pick_row(mut s: State, mut fx: tca.Effect<Action, Request>) {
     let .Some(m) = std.mem.replace(mut s.menu, .None) else { return }
     if m.selected >= m.rows.len() { return }
     match m.rows[m.selected].does.clone() {
-        .Run(cmd) => command(mut s, cmd, mut fx)
+        .Run(cmd) => if !(s.in_review() && review_command(mut s, cmd, mut fx)) { command(mut s, cmd, mut fx) }
         .Go { path, at } => jump_to(mut s, path, at, mut fx)
     }
 }
 
 /// Marks the word under the pointer, for as long as ⌘ is held.
 priv fn aim(mut s: State, x: f32, y: f32, jump: bool) {
+    if s.in_review() && s.menu is .None && s.peek is .None { s.about = s.seen_at(x, y) }
     s.aim = match word_under(s, x, y) { .Some((from, to)) => .Some(Aim { from, to, jump }), .None => .None }
 }
 
 /// Asks about the name that the pointer rests on, unless something else is open or going on.
 priv fn rest(mut s: State, x: f32, y: f32, mut fx: tca.Effect<Action, Request>) {
-    if s.dragging || s.completion is .Some(_) || s.palette is .Some(_) || s.menu is .Some(_) || s.peek is .Some(_) || s.help is .Some(_) || s.in_review() || s.graph is .Some(_) { return }
+    if s.dragging || s.completion is .Some(_) || s.palette is .Some(_) || s.menu is .Some(_) || s.peek is .Some(_) || s.help is .Some(_) || s.graph is .Some(_) { return }
+    if s.in_review() {
+        if drafting(s) { return }
+        let .Some(w) = s.seen_at(x, y) else { return }
+        s.rested = .Some(w.at)
+        s.about = .Some(w.clone())
+        fx.run(.AskHere { seen: w, wish: .Help })
+        return
+    }
     let .Some((from, _)) = word_under(s, x, y) else { return }
     s.rested = .Some(from)
     fx.run(.Hover { path: s.docs[s.active].path.clone(), at: from })
 }
 
-/// The word at a point of the editor, if one is there.
+/// The word at a point of the editor or the review, if one is there.
 pub fn word_under(s: State, x: f32, y: f32) -> Option<(Pos, Pos)> {
+    if s.in_review() { return match s.seen_at(x, y) { .Some(w) => .Some((w.at, Pos { line: w.at.line, col: w.to })), .None => .None } }
     if s.active >= s.docs.len() || x < s.gutter() || y < 0.0 || x > s.editor_width() - (if s.show_minimap { MINIMAP } else { 0.0 }) { return .None }
     let i = s.active
     let row = ((if y + s.docs[i].scroll < 0.0 { 0.0 } else { y + s.docs[i].scroll }) / s.line_height()).to_u64()
@@ -862,11 +877,12 @@ const NOTICE: u64 = 1_200_000_000
 priv fn travel(mut s: State, forward: bool, mut fx: tca.Effect<Action, Request>) {
     let step = if forward { s.forward.try_pop() } else { s.back.try_pop() }
     let .Some(to) = move step else { return }
-    if s.active < s.docs.len() {
-        let here = (s.docs[s.active].path.clone(), s.docs[s.active].buffer.cursor)
+    if s.place_now() is .Some(here) {
         if forward { s.back.push(move here) } else { s.forward.push(move here) }
     }
-    open(mut s, to.0, .Some(to.1), mut fx)
+    if return_in_review(mut s, to.0, to.1, mut fx) { return }
+    let path = if to.0.starts_with(IN_REVIEW) { s.in_project(to.0[IN_REVIEW.len()..].clone()) } else { to.0.clone() }
+    open(mut s, path, .Some(to.1), mut fx)
 }
 
 // ---- Typing
@@ -1796,6 +1812,7 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
         .Review => if s.reviewing { close_review(mut s) } else {
             if s.review is .None { s.review = .Some(Review { source: .Working }) }
             s.reviewing = true
+            drop_cards(mut s)
             show_twigs(mut s)
             regrow(mut s)
             s.focus = .Editor

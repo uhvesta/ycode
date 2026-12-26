@@ -1432,3 +1432,44 @@ test "a pull request opens with a title alone, and what was said comes back from
     assert ago(0, 59_000) == "just now" && ago(0, 60_000) == "1 minute ago" && ago(0, 7_200_000) == "2 hours ago"
     assert main_branch(["x", "main"], "x") == "main" && read_refs("*x\n main\n") == (["x", "main"], "x")
 }
+
+test "a name in a review can be asked about, and its definition is gone to inside the review" {
+    let st = opened("one")
+    // Two files, so that a definition in the other one has somewhere to be.
+    let patch = "--- a/x.txt\n+++ b/x.txt\n@@ -1 +1 @@\n-old call\n+new call\n--- a/y.txt\n+++ b/y.txt\n@@ -4,2 +4,3 @@\n a\n+call\n b\n"
+    st.send(.ReviewOf(.Working))
+    st.send(.Reviewed { source: .Working, files: parse_diff(patch) })
+    while st.next_request(0) is .Some(_) {}
+    // The rows are the hunk's header, the line that went and the one that came.
+    let lh = st.state.line_height()
+    let x = st.state.review_gutter() + 5.5 * st.state.cell()
+    let gone = Seen { path: "/demo/x.txt", gone: true, left: false, at: Pos { line: 0, col: 4 }, to: 8, text: "old call" }
+    let new = Seen { path: "/demo/x.txt", gone: false, left: false, at: Pos { line: 0, col: 4 }, to: 8, text: "new call" }
+    assert st.state.seen_at(x, lh * 1.5 + 6.0) == .Some(gone)
+    assert st.state.seen_at(x, lh * 2.5 + 6.0) == .Some(new.clone())
+    // Past the end of the line, and on the header, there is no name.
+    assert st.state.seen_at(x + 40.0 * st.state.cell(), lh * 2.5 + 6.0) is .None
+    assert st.state.seen_at(x, 4.0) is .None
+
+    st.send(.ReviewPress { x, y: lh * 2.5 + 6.0, clicks: 1, how: .Jump })
+    assert st.next_request(0) == .Some(Request.AskHere { seen: new.clone(), wish: .Define })
+    st.send(.Defined([Hit { path: "/demo/y.txt", line: 4, text: "call", from: 0, to: 4 }]))
+    let place: fn(State) -> Option<(str, bool, u64)> = { s => match s.review { .Some(r) => r.anchor(), .None => .None } }
+    assert st.state.in_review() && place(st.state) == .Some(("y.txt", false, 5))
+    st.send(.Command(.Back))
+    assert st.state.in_review() && place(st.state) == .Some(("x.txt", false, 1))
+    st.send(.Command(.Forward))
+    assert place(st.state) == .Some(("y.txt", false, 5))
+    // One that isn't part of the change opens as a file, and going back returns to the review.
+    st.send(.Command(.Back))
+    st.send(.ReviewPress { x, y: lh * 2.5 + 6.0, clicks: 1, how: .Jump })
+    st.send(.Defined([Hit { path: "/demo/a.txt", line: 0, text: "one", from: 0, to: 3 }]))
+    assert !st.state.in_review()
+    st.send(.Command(.Back))
+    assert st.state.in_review() && place(st.state) == .Some(("x.txt", false, 1))
+    // A name on its own declaration has only its uses to show.
+    st.send(.ReviewPress { x, y: lh * 2.5 + 6.0, clicks: 1, how: .Jump })
+    while st.next_request(0) is .Some(_) {}
+    st.send(.Defined([Hit { path: "/demo/x.txt", line: 0, text: "new call", from: 4, to: 8 }]))
+    assert st.next_request(0) == .Some(Request.AskHere { seen: new.clone(), wish: .Uses })
+}

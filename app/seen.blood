@@ -1,0 +1,239 @@
+/// Names in a diff: which one the pointer is on, what can be asked about it, and going to where
+/// it is defined, in the diff itself if that is part of it.
+namespace ycode
+
+/// A word of the review's file. `at` is its place in the file on disk, unless the line is `gone`:
+/// then its number is the one it had.
+@derive(Eq, Show)
+pub struct Seen {
+    pub path: str
+    pub gone: bool
+    /// Drawn in the left column.
+    pub left: bool
+    pub at: Pos
+    pub to: u64
+    /// Its whole line. The file on disk may be another version, and only the text can tell.
+    pub text: str
+}
+
+/// What to ask about a name.
+@derive(Copy, Eq, Show)
+pub enum Inquiry { Help, Peek, Define, Uses }
+
+pub fn Seen.word(w: Seen) -> str { w.text[w.at.col..w.to].clone() }
+
+priv fn Seen.is_on(w: Seen, row: DiffRow) -> bool {
+    if row.kind is .Hunk { return false }
+    if w.gone { row.kind is .Gone && row.old == w.at.line + 1 } else { row.new == w.at.line + 1 }
+}
+
+/// The word at a point of the review's file, if one is there.
+pub fn State.seen_at(s: State, x: f32, y: f32) -> Option<Seen> {
+    let .Some(r) = s.review else { return .None }
+    let w = s.editor_width() - STRIP
+    if !(r.page is .Files) || r.placed.is_empty() || x < 0.0 || x >= w || y < 0.0 || y + r.scroll >= r.height() { return .None }
+    let half = (w * 0.5).round()
+    let on_left = r.split && x < half
+    match r.placed[r.band_at(y + r.scroll)].what {
+        .Line { file, left, right } => {
+            let side: Option<u64> = if r.split { if on_left { left } else { right } } else if right is .Some(_) { right } else { left }
+            let .Some(i) = side else { return .None }
+            let row = r.rows(file)[i]
+            let from = (if r.split && !on_left { half } else { 0.0 }) + s.review_gutter()
+            if x < from { return .None }
+            let cell = ((x - from) / s.cell()).to_u64() + r.across
+            if cell >= display_col(row.text, row.text.len()) { return .None }
+            let a = byte_col(row.text, cell)
+            // A tab holds several columns, and the middle of one is no word's start.
+            if display_col(row.text, a) > cell { return .None }
+            let b = a
+            while a > 0 && is_word(row.text.byte(a - 1)) { a -= 1 }
+            while b < row.text.len() && is_word(row.text.byte(b)) { b += 1 }
+            if a == b { return .None }
+            let gone = row.kind is .Gone
+            .Some(Seen { path: s.in_project(r.files[file].path), gone, left: on_left, at: Pos { line: (if gone { row.old } else { row.new }).saturating_sub(1), col: a }, to: b, text: row.text.clone() })
+        }
+        _ => .None
+    }
+}
+
+/// Where in the window a word of the review is: its left, and the top and bottom of its line.
+pub fn State.seen_place(s: State, w: Seen) -> Option<(f32, f32, f32)> {
+    let .Some(r) = s.review else { return .None }
+    if !(r.page is .Files) || r.file >= r.files.len() || s.in_project(r.files[r.file].path) != w.path { return .None }
+    for p in r.placed {
+        if p.what is .Line { file, left, right } {
+            let on = (match left { .Some(i) => w.is_on(r.rows(file)[i]), .None => false }) || (match right { .Some(i) => w.is_on(r.rows(file)[i]), .None => false })
+            if !on { continue }
+            let half = if r.split && !w.left { ((s.editor_width() - STRIP) * 0.5).round() } else { 0.0 }
+            let col = display_col(w.text, w.at.col).saturating_sub(r.across).to_f32()
+            let y = s.toolbar() + TABS + JUMP + p.y - r.scroll
+            return .Some(((if s.show_navigator { NAVIGATOR } else { 0.0 }) + half + s.review_gutter() + col * s.cell(), y, y + p.h))
+        }
+    }
+    .None
+}
+
+/// Where a card about the code belongs: beside the word asked about in a review, or else at a
+/// place in the front file.
+pub fn State.card_at(s: State, at: Pos) -> Option<(f32, f32, f32)> {
+    if s.in_review() { return match s.about { .Some(w) => s.seen_place(w), .None => .None } }
+    let .Some(d) = s.doc() else { return .None }
+    if at.line >= d.buffer.lines.len() { return .None }
+    .Some(anchor_of(s, d, d.buffer.word_at(at).0))
+}
+
+/// Whether the new side of the review is what is on disk here. What a language server says about
+/// a file, and where it points, is true of the review only then.
+pub fn State.is_live(s: State) -> bool {
+    let .Some(r) = s.review else { return false }
+    match r.source {
+        .Working | .Base(_) => true
+        .Patch(_) => false
+        .Pull(_) => match s.pull() { .Some(p) => !p.patch && p.range.is_empty() && (p.head.is_empty() || p.head == s.branch) && s.pull_folder() is .None, .None => false }
+    }
+}
+
+/// The lines of a file that the review on show adds or changes, from 1, in order.
+pub fn State.fresh_lines(s: State, path: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if !s.in_review() || !s.is_live() { return out }
+    let .Some(r) = s.review else { return out }
+    for f in r.files {
+        if s.in_project(f.path) != path { continue }
+        for row in f.rows { if row.kind is .New { out.push(row.new) } }
+    }
+    out
+}
+
+/// Asks about the word last pointed at, if there is one on the selected line.
+priv fn ask_here(mut s: State, wish: Inquiry, mut fx: tca.Effect<Action, Request>) -> bool {
+    let .Some(w) = s.about else { return false }
+    let here = match s.review { .Some(r) => match r.selected() { .Some((f, i, _)) => w.is_on(r.rows(f)[i]) && s.in_project(r.files[f].path) == w.path, .None => false }, .None => false }
+    if !here { return false }
+    fx.run(.AskHere { seen: w.clone(), wish })
+    true
+}
+
+/// What ⌘-click offers in a review.
+priv fn seen_menu(mut s: State) {
+    let .Some(w) = s.about else { return }
+    let rows: Vec<MenuRow> = []
+    for (title, cmd) in [("Jump to Definition", Cmd.Definition), ("Peek Definition", Cmd.PeekDefinition), ("Show Quick Help", Cmd.QuickHelp), ("Find References", Cmd.References), ("Comment on This Line", Cmd.Newline)] {
+        rows.push(MenuRow { title: title.clone(), detail: label_for(s.keymap, cmd), does: .Run(cmd) })
+    }
+    s.menu = .Some(CodeMenu { at: w.at, rows })
+}
+
+/// Where the name asked about in the review is defined.
+priv fn defined_here(mut s: State, w: Seen, hits: Vec<Hit>, mut fx: tca.Effect<Action, Request>) {
+    if hits.is_empty() {
+        s.notice = "Symbol Not Found"
+        fx.debounce("notice", NOTICE, .NoticeOver)
+    } else if hits.len() > 1 {
+        let rows: Vec<MenuRow> = []
+        for h in hits { rows.push(MenuRow { title: h.text.trim().clone(), detail: "${s.relative(h.path)}:${h.line + 1}", does: .Go { path: h.path.clone(), at: Pos { line: h.line, col: h.from } } }) }
+        s.menu = .Some(CodeMenu { at: w.at, rows })
+    } else if !w.gone && hits[0].path == w.path && hits[0].line == w.at.line {
+        // Already there, so what's left to see is who uses it.
+        fx.run(.AskHere { seen: w.clone(), wish: .Uses })
+    } else { jump_to(mut s, hits[0].path, Pos { line: hits[0].line, col: hits[0].from }, mut fx) }
+}
+
+/// Goes to a place in the review, if its file is part of it.
+priv fn land_in_review(mut s: State, path: str, line: u64, mut fx: tca.Effect<Action, Request>) -> bool {
+    if !s.in_review() || !s.is_live() { return false }
+    let at: Option<u64> = match s.review { .Some(r) => r.files.find_index({ f => s.in_project(f.path) == path && f.status != "D" && !f.binary }), .None => .None }
+    let .Some(f) = at else { return false }
+    s.peek = .None
+    s.help = .None
+    go_in_review(mut s, f, line + 1, mut fx)
+    true
+}
+
+/// Shows a line of one of the review's files, by its number on the new side.
+priv fn go_in_review(mut s: State, f: u64, line: u64, mut fx: tca.Effect<Action, Request>) {
+    let now: u64 = match s.review { .Some(r) => r.file, .None => return }
+    if now != f { show_file(mut s, f, mut fx) }
+    rework(mut s) { mut r => r.draft = .None; r.reply = .None; r.goal = .Some(line) }
+    rework(mut s) { mut r => reach_goal(mut r) }
+    // Between two hunks there is only the whole file to show it in.
+    if match s.review { .Some(r) => r.goal is .Some(_) && r.hunks, .None => false } {
+        rework(mut s) { mut r => r.hunks = false }
+        rework(mut s) { mut r => reach_goal(mut r) }
+    }
+    show_selected(mut s)
+}
+
+/// Selects the line that is to be gone to, once it is there.
+priv fn reach_goal(mut r: Review) {
+    let .Some(n) = r.goal else { return }
+    for i in 0..r.placed.len() {
+        if r.placed[i].what is .Line { file, right: .Some(k), .. } && r.rows(file)[k].new == n {
+            r.at = i
+            r.left = false
+            r.goal = .None
+            return
+        }
+    }
+}
+
+/// What a place in a review is called in the history, before its path.
+priv const IN_REVIEW: str = "±"
+
+/// Where one is, for going back to.
+pub fn State.place_now(s: State) -> Option<(str, Pos)> {
+    if s.in_review() && s.review is .Some(r) {
+        if r.selected() is .Some((f, i, _)) && r.rows(f)[i].new > 0 { return .Some(("$IN_REVIEW${r.files[f].path}", Pos { line: r.rows(f)[i].new - 1, col: 0 })) }
+        if r.file < r.files.len() { return .Some(("$IN_REVIEW${r.files[r.file].path}", Pos {})) }
+    }
+    if s.active >= s.docs.len() { return .None }
+    .Some((s.docs[s.active].path.clone(), s.docs[s.active].buffer.cursor))
+}
+
+/// Goes back to a place in the review. False if it was none, or its review is over.
+priv fn return_in_review(mut s: State, path: str, at: Pos, mut fx: tca.Effect<Action, Request>) -> bool {
+    if !path.starts_with(IN_REVIEW) { return false }
+    let name = path[IN_REVIEW.len()..].clone()
+    let f: Option<u64> = match s.review { .Some(r) => r.files.find_index({ x => x.path == name }), .None => .None }
+    let .Some(k) = f else { return false }
+    s.reviewing = true
+    s.focus = .Editor
+    turn_page(mut s, .Files)
+    go_in_review(mut s, k, at.line + 1, mut fx)
+    true
+}
+
+/// Lights the word that is pointed at or asked about, and marks what the language server found.
+priv fn over_line(s: State, c: Chrome, r: Review, issues: Vec<Diagnostic>, rows: Vec<DiffRow>, left: Option<u64>, right: Option<u64>, y: f32, w: f32, mut v: ui.View<Action>) {
+    let lh = s.line_height()
+    let cell = s.cell()
+    let half = if r.split { (w * 0.5).round() } else { 0.0 }
+    let gutter = s.review_gutter()
+    if s.about is .Some(a) && (s.aim is .Some(_) || s.help is .Some(_) || s.peek is .Some(_) || s.menu is .Some(_)) {
+        let on = (match left { .Some(i) => a.is_on(rows[i]), .None => false }) || (match right { .Some(i) => a.is_on(rows[i]), .None => false })
+        let from = display_col(a.text, a.at.col)
+        if on && from >= r.across && r.file < r.files.len() && s.in_project(r.files[r.file].path) == a.path {
+            let x = (if a.left { 0.0 } else { half }) + gutter + (from - r.across).to_f32() * cell
+            let wide = (display_col(a.text, a.to) - from).to_f32() * cell
+            fill(mut v, x - 2.0, y + 1.0, wide + 4.0, lh - 2.0, c.accent.with_alpha(0.28), 4.0)
+            if s.aim is .Some(m) && m.jump { fill(mut v, x, y + lh - 3.0, wide, 1.0, c.accent, 0.0) }
+        }
+    }
+    let .Some(k) = right else { return }
+    let worst: Option<u64> = .None
+    let text = rows[k].text.clone()
+    let from = half + gutter
+    for i in 0..issues.len() {
+        let d = issues[i]
+        // Hints are for writing code, not for reading a change.
+        if rows[k].new == 0 || d.from.line + 1 != rows[k].new || !(d.severity is .Error | .Warning) { continue }
+        if worst is .None || d.severity is .Error && !(issues[worst ?? 0].severity is .Error) { worst = .Some(i) }
+        let a = display_col(text, d.from.col)
+        let b = greater(display_col(text, if d.to.line == d.from.line { d.to.col } else { text.len() }), a + 1)
+        if b <= r.across { continue }
+        let x = from + a.saturating_sub(r.across).to_f32() * cell
+        fill(mut v, x, y + lh - 2.0, (b - greater(a, r.across)).to_f32() * cell, 1.5, severity_color(c, d), 0.75)
+    }
+    if worst is .Some(i) { pill_at(s, c, issues[i], from + display_col(text, text.len()).saturating_sub(r.across).to_f32() * cell + 24.0, w, y, mut v) }
+}

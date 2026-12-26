@@ -315,6 +315,8 @@ pub struct State {
     pub tip: Option<Tip> = .None
     /// Where the name at a place is declared, for its Quick Help to say.
     pub declared: Option<(ycode.Pos, str)> = .None
+    /// The word of the review that was last pointed at.
+    pub about: Option<Seen> = .None
     /// The box that the editor leaves the pointer's place in: a mouse that moves must not draw.
     pub mouse: u64 = 0
     pub aim: Option<Aim> = .None
@@ -455,7 +457,7 @@ pub enum Action {
     FocusOn(Focus)
     PickScheme
     /// A press on the review, in points from its top left corner.
-    ReviewPress { x: f32, y: f32, clicks: u32 }
+    ReviewPress { x: f32, y: f32, clicks: u32, how: Click }
     ReviewFile(u64)
     ReviewPath(str)
     ReviewHunk { file: u64, row: u64 }
@@ -630,6 +632,8 @@ pub enum Request {
     HandOver(str)
     /// Reads one file of the review whole.
     WholeFile(u64)
+    /// Asks about a name in the review.
+    AskHere { seen: Seen, wish: Inquiry }
     /// Does something to a pull request, as the person.
     PullDo { number: u64, act: PullAct, patch: str }
     KeepLoose { of: str, notes: Vec<Note> }
