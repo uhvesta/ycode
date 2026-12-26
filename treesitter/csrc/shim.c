@@ -329,6 +329,13 @@ static bool predicates_hold(Grammar *g, const TSQueryMatch *m, const uint8_t *sr
     return true;
 }
 
+// The captures in bytes `from..to` of a tree, as yc_ts_captures writes them.
+typedef struct {
+    uint32_t *out;
+    size_t n;
+    uint32_t from, to;
+} Found;
+
 // A text that stays parsed between edits, so an edit costs what it touches.
 typedef struct {
     TSTree *tree;
@@ -342,18 +349,23 @@ typedef struct {
     struct Late *late;
     // How many milliseconds the last parse took.
     uint64_t took;
+    // What a thread found in `tree`, until it is asked for.
+    Found found;
 } Held;
 
 // Its thread owns all of this until `done`.
 typedef struct Late {
     pthread_t thread;
-    TSParser *parser;  // stopped partway through `src`
+    Grammar *grammar;
+    TSParser *parser;
     TSTree *old, *tree;
     uint8_t *src;
     size_t len;
     uint32_t from, to;
     uint64_t began, took;
+    Found found;
     atomic_bool stop, done;
+    bool joined;
 } Late;
 
 static Held *g_held = NULL;
@@ -365,10 +377,11 @@ static void end_late(Held *t) {
     Late *l = t->late;
     if (!l) return;
     atomic_store(&l->stop, true);
-    pthread_join(l->thread, NULL);
+    if (!l->joined) pthread_join(l->thread, NULL);
     if (l->old) ts_tree_delete(l->old);
     if (l->tree) ts_tree_delete(l->tree);
     free(l->src);
+    free(l->found.out);
     free(l);
     t->late = NULL;
 }
@@ -377,6 +390,8 @@ static void forget(Held *t) {
     end_late(t);
     if (t->tree) ts_tree_delete(t->tree);
     free(t->src);
+    free(t->found.out);
+    t->found = (Found){0};
     t->tree = NULL;
     t->src = NULL;
     t->len = 0;
@@ -474,12 +489,51 @@ static void widen(const TSTree *old, const TSTree *tree, size_t len, uint32_t *f
     if (*to > len) *to = (uint32_t)len;
 }
 
+static size_t captures_in(Grammar *g, const TSTree *tree, const uint8_t *src, uint32_t from, uint32_t to, uint32_t *out, size_t cap, atomic_bool *stop) {
+    TSQueryCursor *c = ts_query_cursor_new();
+    ts_query_cursor_set_byte_range(c, from, to);
+    ts_query_cursor_exec(c, g->query, ts_tree_root_node(tree));
+    TSQueryMatch m;
+    uint32_t ci = 0;
+    size_t n = 0;
+    while (!(stop && atomic_load(stop)) && ts_query_cursor_next_capture(c, &m, &ci)) {
+        TSNode node = m.captures[ci].node;
+        uint32_t a = ts_node_start_byte(node), b = ts_node_end_byte(node);
+        if (b <= from || a >= to || !predicates_hold(g, &m, src)) continue;
+        if ((n + 1) * 3 <= cap) {
+            out[n * 3] = a;
+            out[n * 3 + 1] = b;
+            out[n * 3 + 2] = m.captures[ci].index;
+        }
+        n++;
+    }
+    ts_query_cursor_delete(c);
+    return n;
+}
+
+// Finds the captures of the rows that `l` changed, which is what the caller asks for next.
+static void capture_late(Late *l) {
+    if (!l->len || yc_ts_ready((uint32_t)(l->grammar - g_table) + 1, 0) != READY) return;
+    uint32_t from = l->from < l->len ? l->from : (uint32_t)l->len - 1, to = l->to;
+    while (from > 0 && l->src[from - 1] != '\n') from--;
+    while (to < l->len && l->src[to] != '\n') to++;
+    if (to < l->len) to++;
+    size_t cap = (size_t)(to - from) + 1024;
+    uint32_t *out = malloc(cap * sizeof(*out));
+    if (!out) return;
+    size_t n = captures_in(l->grammar, l->tree, l->src, from, to, out, cap, &l->stop);
+    if (n * 3 > cap || atomic_load(&l->stop)) { free(out); return; }
+    uint32_t *fit = realloc(out, (n ? n * 3 : 1) * sizeof(*out));
+    l->found = (Found){.out = fit ? fit : out, .n = n, .from = from, .to = to};
+}
+
 static void *parse_late(void *arg) {
     Late *l = arg;
     l->tree = parse(l->parser, l->old, l->src, l->len, told_to_stop, l);
     ts_parser_delete(l->parser);
     if (l->tree) widen(l->old, l->tree, l->len, &l->from, &l->to);
     l->took = now_ms() - l->began;
+    if (l->tree) capture_late(l);
     atomic_store(&l->done, true);
     return NULL;
 }
@@ -487,9 +541,17 @@ static void *parse_late(void *arg) {
 // Takes the finished tree in, though the caller may have moved on to a newer text.
 static void take_late(Held *t) {
     Late *l = t->late;
-    if (l && atomic_load(&l->done) && l->tree) {
+    if (!l) return;
+    // A tree that is there is of use, even if its captures aren't.
+    atomic_store(&l->stop, true);
+    pthread_join(l->thread, NULL);
+    l->joined = true;
+    if (l->tree) {
         ts_tree_delete(t->tree);
         free(t->src);
+        free(t->found.out);
+        t->found = l->found;
+        l->found = (Found){0};
         t->tree = l->tree;
         t->src = l->src;
         t->len = l->len;
@@ -569,7 +631,7 @@ uint32_t yc_ts_update(uint32_t h, uint32_t text, const uint8_t *src, size_t len,
         TSParser *next = ts_parser_new();
         Late *l = next && ts_parser_set_language(next, g->lang) ? calloc(1, sizeof(Late)) : NULL;
         if (l) {
-            *l = (Late){.parser = next, .old = old, .src = copy, .len = len, .from = from, .to = to, .began = began};
+            *l = (Late){.grammar = g, .parser = next, .old = old, .src = copy, .len = len, .from = from, .to = to, .began = began};
             pthread_attr_t attr;
             pthread_attr_init(&attr);
             pthread_attr_setstacksize(&attr, 4u << 20);
@@ -609,24 +671,14 @@ size_t yc_ts_captures(uint32_t text, uint32_t from, uint32_t to, uint32_t *out, 
     Held *t = held_at(text);
     Grammar *g = t ? grammar_at(t->grammar) : NULL;
     if (!g || !g->query || !t->tree) return 0;
-    TSQueryCursor *c = ts_query_cursor_new();
-    ts_query_cursor_set_byte_range(c, from, to);
-    ts_query_cursor_exec(c, g->query, ts_tree_root_node(t->tree));
-    TSQueryMatch m;
-    uint32_t ci = 0;
-    size_t n = 0;
-    while (ts_query_cursor_next_capture(c, &m, &ci)) {
-        TSNode node = m.captures[ci].node;
-        uint32_t a = ts_node_start_byte(node), b = ts_node_end_byte(node);
-        if (b <= from || a >= to || !predicates_hold(g, &m, t->src)) continue;
-        if ((n + 1) * 3 <= cap) {
-            out[n * 3] = a;
-            out[n * 3 + 1] = b;
-            out[n * 3 + 2] = m.captures[ci].index;
-        }
-        n++;
+    Found *f = &t->found;
+    if (!f->out || f->from != from || f->to != to) return captures_in(g, t->tree, t->src, from, to, out, cap, NULL);
+    size_t n = f->n;
+    if (n * 3 <= cap) {
+        memcpy(out, f->out, n * 3 * sizeof(*out));
+        free(f->out);
+        *f = (Found){0};
     }
-    ts_query_cursor_delete(c);
     return n;
 }
 
