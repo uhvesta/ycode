@@ -9,13 +9,18 @@ priv fn skipped(name: str) -> bool {
     false
 }
 
-priv fn walk(dir: str, depth: u64, mut out: Vec<Entry>) needs { std.sys.Fs } {
+/// What the project shows of a folder, in order.
+pub fn listing(dir: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } {
     let list = (try std.sys.Fs.list(dir)).ok() ?? []
+    list.retain { e => !e.name.starts_with(".") && !skipped(e.name) }
     // Folders and files together, by name without case, as Finder sorts them.
     list.sort_by { a, b => std.text.lower(a.name).cmp(std.text.lower(b.name)) }
-    for e in list {
+    list
+}
+
+priv fn walk(dir: str, depth: u64, mut out: Vec<Entry>) needs { std.sys.Fs } {
+    for e in listing(dir) {
         if out.len() >= MOST_ENTRIES { return }
-        if e.name.starts_with(".") || skipped(e.name) { continue }
         let path = "$dir/${e.name}"
         let is_dir = e.kind is .Dir
         out.push(Entry { path: path.clone(), name: e.name.clone(), depth, is_dir, open: depth == 0 })
@@ -27,6 +32,42 @@ pub fn read_tree(root: str) -> Vec<Entry> needs { std.sys.Fs } {
     let out: Vec<Entry> = []
     walk(root, 0, mut out)
     out
+}
+
+/// Whether no file has come or gone since the last call. `entries` is the tree as it was read. A folder's time changes with its files, so this lists only the
+/// folders where something did, such as where a file was saved by putting a new one in its place.
+pub fn same_folders(root: str, entries: Vec<Entry>, mut folders: Vec<(str, i64)>) -> bool needs { std.sys.Fs } {
+    let first = folders.is_empty()
+    if first {
+        folders.push((root.clone(), -1))
+        for e in entries { if e.is_dir { folders.push((e.path.clone(), -1)) } }
+    }
+    let same = true
+    for i in 0..folders.len() {
+        let at = match stamp_of(folders[i].0) { .Some(s) => s.mtime, .None => 0 }
+        if at == folders[i].1 { continue }
+        folders[i].1 = at
+        // The folder's own entries follow it, among those of the folders in it.
+        let dir = folders[i].0.clone()
+        let k: u64 = 0
+        let depth: u64 = 0
+        if i > 0 {
+            let .Some(own) = entries.find_index({ e => e.path == dir }) else { same = false; break }
+            depth = entries[own].depth + 1
+            k = own + 1
+        }
+        for e in listing(dir) {
+            while k < entries.len() && entries[k].depth > depth { k += 1 }
+            if k >= entries.len() || entries[k].depth < depth || entries[k].name != e.name || entries[k].is_dir != (e.kind is .Dir) { same = false; break }
+            k += 1
+        }
+        while k < entries.len() && entries[k].depth > depth { k += 1 }
+        if k < entries.len() && entries[k].depth == depth { same = false }
+        if !same { break }
+    }
+    // The tree is read whole then, and the folders anew after it.
+    if !same { folders.clear() }
+    same
 }
 
 /// The checked-out branch, from the nearest `.git/HEAD` above `root`.

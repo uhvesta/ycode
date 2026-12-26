@@ -153,7 +153,7 @@ pub fn prepare(o: Options) -> Driver needs { ts.Sys, std.sys.Fs, std.sys.Env, st
     let far = far_folder()
     if far_of(far, state.root) is .Some((host, path)) { state.far_host = host; state.far_root = path }
     let top = state.top.clone()
-    let d = Driver { top, store: tca.Store.new(move state, reduce), syntax: Syntax.new(resources), servers: Vec.new_linear(), running: Vec.new_linear(), partial: std.bytes.Bytes.new(), debuggers: Vec.new_linear(), bases: Map.new(), stamps: Map.new(), git: Vec.new_linear(), git_out: std.bytes.Bytes.new(), crew: ts.Crew.new(), asked: Map.new(), jobs: Vec.new_linear(), wires: Vec.new_linear(), far, helpers: Vec.new_linear(), recall: Recall { noted: Map.new() } }
+    let d = Driver { top, store: tca.Store.new(move state, reduce), syntax: Syntax.new(resources), servers: Vec.new_linear(), running: Vec.new_linear(), partial: std.bytes.Bytes.new(), debuggers: Vec.new_linear(), bases: Map.new(), stamps: Map.new(), synced: Map.new(), git: Vec.new_linear(), git_out: std.bytes.Bytes.new(), crew: ts.Crew.new(), asked: Map.new(), jobs: Vec.new_linear(), wires: Vec.new_linear(), far, helpers: Vec.new_linear(), recall: Recall { noted: Map.new() } }
     // A window goes on without colours; a picture waits for them.
     if o.snapshot.is_empty() { d.syntax.patience = 25 }
     // Reversed, because the next file comes off the end.
@@ -170,10 +170,14 @@ pub struct Driver {
     priv servers: Vec<Server>
     /// Languages whose server could not start, so it isn't tried on every keystroke.
     priv absent: Vec<str> = []
-    /// Each open file's text in the last commit, once asked for; empty for a file not in it.
-    priv bases: Map<str, str>
+    /// Each open file's lines in the last commit, once asked for; none for a file not in it.
+    priv bases: Map<str, Vec<str>>
     /// The open files as they were on disk at the last look, and when that was.
     priv stamps: Map<str, Stamp>
+    /// The project's folders, and when each last got or lost a file.
+    priv folders: Vec<(str, i64)> = []
+    /// The revision of each open file that its language server knows.
+    priv synced: Map<str, u64>
     priv looked: u64 = 0
     priv walked: u64 = 0
     /// The command that Run, Build or Test started: none or one.
@@ -311,7 +315,7 @@ priv fn Driver.colour_all(mut d: Driver) needs { ts.Sys, std.sys.Fs } {
         let paint = d.syntax.follow(d.store.state.langs[l], doc, d.store.state.docs[i].buffer.lines, 0, d.store.state.index)
         paint.old_to = d.store.state.docs[i].spans.len()
         let rev = d.store.state.docs[i].buffer.rev
-        d.store.send(.Highlighted { path: doc, rev, paint })
+        if !paint.is_shown(d.store.state.docs[i].spans, d.store.state.docs[i].symbols) { d.store.send(.Highlighted { path: doc, rev, paint }) }
     }
 }
 
@@ -577,7 +581,10 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
                 d.begin_job(.Fetch { path: path.clone(), at: .None }, std.sys.Command { args: ["far", "fetch", host, there], ..std.sys.command(d.launcher[0]) })
                 return
             }
+            let stamp = stamp_of(path)
             let text: Option<str> = try std.sys.Fs.read_text(path)
+            let _ = d.synced.remove(path)
+            if stamp is .Some(s) && text is .Some(_) { d.stamps.insert(path.clone(), s) }
             match text {
                 .Some(t) => d.store.send(.Loaded { path: path.clone(), text: t.clone() })
                 .None => d.store.send(.Printed("can't read $path as text"))
@@ -586,6 +593,8 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
         .Save { path, text, rev } => {
             match try std.sys.Fs.write_atomic(path, std.bytes.of_str(text)) {
                 .Ok(_) => {
+                    // What we wrote needs no reading back.
+                    if stamp_of(path) is .Some(s) && s.size == text.len() { d.stamps.insert(path.clone(), s) }
                     if !(far_of(d.far, path) is .None) {
                         mark_unsent(d.far, path, std.sys.Clock.wall().ns.to_u64())
                         if !d.sends.contains(path) || d.jobs_send(path) { d.sends.push(path.clone()) }
@@ -607,7 +616,7 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
             for doc in d.store.state.docs { open.push(doc.path.clone()) }
             d.syntax.keep(open)
             let paint = d.syntax.follow(d.store.state.langs[l], path, d.store.state.docs[i].buffer.lines, d.store.state.docs[i].spans.len(), d.store.state.index)
-            d.store.send(.Highlighted { path: path.clone(), rev, paint })
+            if !paint.is_shown(d.store.state.docs[i].spans, d.store.state.docs[i].symbols) { d.store.send(.Highlighted { path: path.clone(), rev, paint }) }
         }
         // What was found before stays on show until this finds something.
         .Search(needle) => d.hunt = .Some(Hunt.new(needle))
@@ -615,6 +624,9 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
             let .Some(i) = d.server_of(path) else { return }
             let .Some(k) = d.store.state.find_doc(path) else { return }
             let .Some(l) = d.store.state.docs[k].lang else { return }
+            let rev = d.store.state.docs[k].buffer.rev
+            if d.synced.get_view(path) is .Some(r) && r == rev { return }
+            d.synced.insert(path.clone(), rev)
             d.servers[i].sync(d.store.state.langs[l].lsp_id, path, d.store.state.docs[k].buffer.text())
         }
         .Complete { path, at } => {
@@ -692,10 +704,13 @@ priv fn Driver.server_at(mut d: Driver, path: str, at: Pos) -> Option<(u64, u64)
 
 priv fn Driver.compare(mut d: Driver, path: str) needs { std.sys.Process } {
     let .Some(i) = d.store.state.find_doc(path) else { return }
-    if d.bases.get_view(path) is .None { d.bases.insert(path.clone(), read_base(d.far, d.store.state.root, path)) }
-    let base = match d.bases.get_view(path) { .Some(t) => t.to_owned(), .None => "" }
+    if d.bases.get_view(path) is .None { 
+        let text = read_base(d.far, d.store.state.root, path)
+        let lines: Vec<str> = if text.is_empty() { [] } else { Buffer.from_text(text).lines.clone() }
+        d.bases.insert(path.clone(), move lines)
+    }
     let rev = d.store.state.docs[i].buffer.rev
-    let bars = if base.is_empty() { [] } else { bars_of(Buffer.from_text(base).lines, d.store.state.docs[i].buffer.lines) }
+    let bars = match d.bases.get_view(path) { .Some(base) => if base.is_empty() { [] } else { bars_of(base, d.store.state.docs[i].buffer.lines) }, .None => [] }
     d.store.send(.Compared { path: path.clone(), rev, bars })
 }
 
@@ -716,6 +731,10 @@ pub fn Driver.watch(mut d: Driver, now: u64) needs { std.sys.Fs, std.sys.Clock }
         if Buffer.from_text(text).lines != d.store.state.docs[i].buffer.lines { d.reread.push(path.clone()); d.store.send(.DiskChanged { path, text }) }
     }
     if now < d.walked { return }
+    if same_folders(d.store.state.root, d.store.state.entries, mut d.folders) {
+        d.walked = now + greater(std.sys.Clock.now().saturating_sub(now) * 50, 3_000_000_000)
+        return
+    }
     let list = read_tree(d.store.state.root)
     let took = std.sys.Clock.now().saturating_sub(now)
     d.walked = now + greater(took * 50, 3_000_000_000)
@@ -881,16 +900,16 @@ priv fn Driver.hear_debugger(mut d: Driver) -> bool needs { std.sys.Env, std.sys
 }
 
 /// A driver without its reducer: data that a host's handle can hold between calls.
-pub struct ParkedDriver { store: tca.Parked<State, Request>, syntax: Syntax, servers: Vec<Server>, absent: Vec<str>, bases: Map<str, str>, stamps: Map<str, Stamp>, looked: u64, walked: u64, running: Vec<std.sys.IoChild>, partial: std.bytes.Bytes, debuggers: Vec<Debugger>, plan: Option<Plan>, clip: Option<str>, want_paste: bool, saved: Vec<str>, asks: Vec<str>, unread: Vec<str>, reread: Vec<str>, recolour: bool, hunt: Option<Hunt>, top: str, head: str, git: Vec<std.sys.IoChild>, git_out: std.bytes.Bytes, git_again: bool, jobs: Vec<Job>, tint: Option<u64>, crew: ts.Crew, asked: Map<u64, (str, bool)>, next_ask: u64, wires: Vec<Wire>, launcher: Vec<str>, far: str, sends: Vec<str>, helpers: Vec<std.sys.IoChild>, helper_said: std.bytes.Bytes, recall: Recall, gathered: u64 }
+pub struct ParkedDriver { store: tca.Parked<State, Request>, syntax: Syntax, servers: Vec<Server>, absent: Vec<str>, bases: Map<str, Vec<str>>, stamps: Map<str, Stamp>, folders: Vec<(str, i64)>, synced: Map<str, u64>, looked: u64, walked: u64, running: Vec<std.sys.IoChild>, partial: std.bytes.Bytes, debuggers: Vec<Debugger>, plan: Option<Plan>, clip: Option<str>, want_paste: bool, saved: Vec<str>, asks: Vec<str>, unread: Vec<str>, reread: Vec<str>, recolour: bool, hunt: Option<Hunt>, top: str, head: str, git: Vec<std.sys.IoChild>, git_out: std.bytes.Bytes, git_again: bool, jobs: Vec<Job>, tint: Option<u64>, crew: ts.Crew, asked: Map<u64, (str, bool)>, next_ask: u64, wires: Vec<Wire>, launcher: Vec<str>, far: str, sends: Vec<str>, helpers: Vec<std.sys.IoChild>, helper_said: std.bytes.Bytes, recall: Recall, gathered: u64 }
 
 pub fn Driver.park(move d: Driver) -> ParkedDriver {
-    let Driver { store, syntax, servers, absent, bases, stamps, looked, walked, running, partial, debuggers, plan, clip, want_paste, saved, asks, unread, reread, recolour, hunt, top, head, git, git_out, git_again, jobs, tint, crew, asked, next_ask, wires, launcher, far, sends, helpers, helper_said, recall, gathered } = move d
-    ParkedDriver { store: store.park(), syntax, servers, absent, bases, stamps, looked, walked, running, partial, debuggers, plan, clip, want_paste, saved, asks, unread, reread, recolour, hunt, top, head, git, git_out, git_again, jobs, tint, crew, asked, next_ask, wires, launcher, far, sends, helpers, helper_said, recall, gathered }
+    let Driver { store, syntax, servers, absent, bases, stamps, folders, synced, looked, walked, running, partial, debuggers, plan, clip, want_paste, saved, asks, unread, reread, recolour, hunt, top, head, git, git_out, git_again, jobs, tint, crew, asked, next_ask, wires, launcher, far, sends, helpers, helper_said, recall, gathered } = move d
+    ParkedDriver { store: store.park(), syntax, servers, absent, bases, stamps, folders, synced, looked, walked, running, partial, debuggers, plan, clip, want_paste, saved, asks, unread, reread, recolour, hunt, top, head, git, git_out, git_again, jobs, tint, crew, asked, next_ask, wires, launcher, far, sends, helpers, helper_said, recall, gathered }
 }
 
 pub fn ParkedDriver.wake(move p: ParkedDriver) -> Driver {
-    let ParkedDriver { store, syntax, servers, absent, bases, stamps, looked, walked, running, partial, debuggers, plan, clip, want_paste, saved, asks, unread, reread, recolour, hunt, top, head, git, git_out, git_again, jobs, tint, crew, asked, next_ask, wires, launcher, far, sends, helpers, helper_said, recall, gathered } = move p
-    Driver { store: store.wake(reduce), syntax, servers, absent, bases, stamps, looked, walked, running, partial, debuggers, plan, clip, want_paste, saved, asks, unread, reread, recolour, hunt, top, head, git, git_out, git_again, jobs, tint, crew, asked, next_ask, wires, launcher, far, sends, helpers, helper_said, recall, gathered }
+    let ParkedDriver { store, syntax, servers, absent, bases, stamps, folders, synced, looked, walked, running, partial, debuggers, plan, clip, want_paste, saved, asks, unread, reread, recolour, hunt, top, head, git, git_out, git_again, jobs, tint, crew, asked, next_ask, wires, launcher, far, sends, helpers, helper_said, recall, gathered } = move p
+    Driver { store: store.wake(reduce), syntax, servers, absent, bases, stamps, folders, synced, looked, walked, running, partial, debuggers, plan, clip, want_paste, saved, asks, unread, reread, recolour, hunt, top, head, git, git_out, git_again, jobs, tint, crew, asked, next_ask, wires, launcher, far, sends, helpers, helper_said, recall, gathered }
 }
 
 /// Takes what was copied since the last call.
@@ -1243,7 +1262,7 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { std.sys.Stdio, ui.WindowHo
     let low_id = ui.key("root").child("window").child("middle").child("below").child("pane")
     let side_id = ui.key("root").child("window").child("beside").child("pane")
     let size = ui.app.Size { w: o.width, h: o.height }
-    let inbox: Vec<Action> = []
+    let typed = false
     // Which code font there is, only an open window can tell, so the first turn draws nothing.
     let measured = false
     let began = now()
@@ -1257,6 +1276,8 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { std.sys.Stdio, ui.WindowHo
     let worked = true
     let quiet: Option<u64> = .Some(now() + SETTLED)
     let look: Option<u64> = .None
+    // What the state was when it was last drawn.
+    let drawn: u64 = 0
     loop {
         // Servers answer quickly after input, and rarely otherwise.
         let soon = d.store.pending() > 0 || !d.git.is_empty_linear() || !d.jobs.is_empty_linear() || !d.running.is_empty_linear() || !d.debuggers.is_empty_linear() || (!d.servers.is_empty_linear() && now() - active < 3_000_000_000)
@@ -1264,33 +1285,85 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { std.sys.Stdio, ui.WindowHo
         if d.terms_due(now()) is .Some(at) { wait = lesser(wait, at.saturating_sub(now()) / 1_000_000 + 1) }
         if look is .Some(at) { wait = lesser(wait, at.saturating_sub(now()) / 1_000_000 + 1) }
         r.set_idle_wait_ms(wait)
-        let drawn = d.store.rev
         let caret = d.store.state.typing_at()
         if caret != ime_at && r.with_window(.Main, { mut w => let _ = w.set_ime_cursor(ui.ImeCursor.at(ui.Rect.new(caret.0, caret.1, 1.5, caret.2), 0, 0)) }) { ime_at = caret }
         let moved = keyed != (match d.store.state.focus { .Terminal(true) => side_id, .Terminal(false) => low_id, _ => editor_id })
-        let open = r.next(mut inbox,
-            { _, mut sh =>
+        typed = false
+        // `Runner.next`, a step at a time: its closures can't share the driver, which holds
+        // processes. A message is acted on in full before the library asks for the view again, so
+        // that view is the one to show, and not one to throw away.
+        let open = true
+        let retries: u64 = 0
+        let ask = true
+        let probe: Option<(u64, ui.WindowInfo)> = .None
+        let pump = ui.app.TurnPump<Action>.Done
+        loop {
+            if r.should_exit() { open = false; break }
+            if ask || probe is .Some(_) {
+                if probe is .Some((slot, info)) { r.sh.begin_change_probe(r.slot_id(slot), info) } else { r.sh.clear() }
                 let theme: ui.tokens.Theme = if d.store.state.colors().dark { .Dark } else { .Light }
-                sh.window_with(.Main, d.store.state.project, ui.app.WindowSpec {
+                r.sh.window_with(.Main, d.store.state.project, ui.app.WindowSpec {
                     kind: .Standard { initial_size: size, min: .Some(ui.app.Size { w: 760.0, h: 420.0 }), toolbar: .Unified {} }, theme, capacity: 2048,
                 })
-                sh.on_change { info => .Resize { w: info.w, h: info.h, scale: info.scale } }
-                for fd in d.term_fds() { sh.fd(fd, .Tick) }
-                if moved { sh.at("focus", 0, .Tick) }
-                for i in 0..door.len_linear() { sh.fd(door[i].raw_fd(), .Tick) }
-                for i in 0..calls.len_linear() { sh.fd(calls[i].raw_fd(), .Tick) }
-            },
-            { _, _, mut v => if measured { draw(d.store.state, mut v) } },
-            { mut all, move msg, mut cmds =>
-                match msg {
-                    .Command(c) => if c is .Fullscreen { cmds.fullscreen() } else if c is .Quit { cmds.quit() }
-                    _ => ()
+                r.sh.on_change { info => .Resize { w: info.w, h: info.h, scale: info.scale } }
+                for fd in d.term_fds() { r.sh.fd(fd, .Tick) }
+                if moved { r.sh.at("focus", 0, .Tick) }
+                for i in 0..door.len_linear() { r.sh.fd(door[i].raw_fd(), .Tick) }
+                for i in 0..calls.len_linear() { r.sh.fd(calls[i].raw_fd(), .Tick) }
+                if probe is .Some((slot, info)) { pump = r.finish_shell_change(slot, info) } else {
+                    r.reconcile_windows()
+                    pump = r.begin_pre_shell()
                 }
-                all.push(move msg)
-                keyed = match d.store.state.focus { .Terminal(true) => side_id, .Terminal(false) => low_id, _ => editor_id }
-                cmds.focus(keyed)
-            },
-        )
+                ask = false
+                probe = .None
+            }
+            match move pump {
+                .Done => {
+                    if r.is_post_route() { break }
+                    if r.should_exit() { open = false; break }
+                    pump = .Done
+                    if r.take_shell_dirty() {
+                        if retries < 4 { retries += 1; ask = true; continue }
+                        r.wake_now()
+                    }
+                    if r.take_shell_then_step() {
+                        pump = r.begin_step()
+                        if !(pump is .Done) { continue }
+                    }
+                    if r.check_quit_after_step() { open = false; break }
+                    if r.open_count() == 0 { r.sample_clock() }
+                    pump = r.maybe_queue_quit()
+                    if !(pump is .Done) { continue }
+                    r.reconcile_wakes()
+                    r.begin_post_route()
+                    pump = r.poll_and_begin_route()
+                }
+                .Draw { slot } => {
+                    drawn = d.store.rev
+                    if move r.take_slot(slot) is .Some(lw) {
+                        defer r.restore_slot(slot, move lw)
+                        if measured { draw(d.store.state, mut lw.session.scene.draft) }
+                    }
+                    pump = r.after_draw()
+                }
+                .On { slot, msg } => {
+                    let cmds = r.begin_on_any(slot)
+                    match msg {
+                        .Command(c) => if c is .Fullscreen { cmds.fullscreen() } else if c is .Quit { cmds.quit() }
+                        _ => ()
+                    }
+                    if !(msg is .Tick | .TermInput { .. } | .TermWheel { .. }) { active = now() }
+                    if msg is .TermInput { .. } { d.store.state.now = now(); typed = true }
+                    d.store.send(move msg)
+                    d.settle(now())
+                    keyed = match d.store.state.focus { .Terminal(true) => side_id, .Terminal(false) => low_id, _ => editor_id }
+                    cmds.focus(keyed)
+                    pump = r.end_on_any(slot, move cmds)
+                }
+                .ShellChange { slot, info } => { probe = .Some((slot, info)); pump = .Done }
+            }
+        }
+        open = open && !r.should_exit()
         // The window library tries again at once, so this waits for it.
         if !measured && now() - began > 300_000_000 { std.sys.Clock.sleep(std.time.millis(250)) }
         if !measured && now() - began > 3_000_000_000 { std.sys.Stdio.eprintln("ycode: no window could be opened"); return 1 }
@@ -1306,13 +1379,6 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { std.sys.Stdio, ui.WindowHo
                 r.invalidate(.Main)
             }
         }
-        for msg in inbox {
-            if !(msg is .Tick | .TermInput { .. } | .TermWheel { .. }) { active = now() }
-            if msg is .TermInput { .. } { d.store.state.now = now() }
-            d.store.send(msg.clone())
-        }
-        let typed = inbox.any({ m => m is .TermInput { .. } })
-        inbox.clear()
         if !open {
             // Closing keeps the work, as Xcode does.
             for i in 0..d.store.state.docs.len() {

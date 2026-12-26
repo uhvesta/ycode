@@ -340,6 +340,8 @@ typedef struct {
     uint32_t from, to;
     // A parse that is taking too long to wait for.
     struct Late *late;
+    // How many milliseconds the last parse took.
+    uint64_t took;
 } Held;
 
 // Its thread owns all of this until `done`.
@@ -350,6 +352,7 @@ typedef struct Late {
     uint8_t *src;
     size_t len;
     uint32_t from, to;
+    uint64_t began, took;
     atomic_bool stop, done;
 } Late;
 
@@ -434,7 +437,8 @@ static bool past(TSParseState *s) { return now_ms() >= *(const uint64_t *)s->pay
 
 static bool told_to_stop(TSParseState *s) { return atomic_load(&((Late *)s->payload)->stop); }
 
-// When `stop` says so this returns NULL, and the same call again goes on from there.
+// When `stop` says so this returns NULL. The parser could go on from there, but what it makes of broken
+// code then isn't always what it makes of it in one go, so it is to be reset.
 static TSTree *parse(TSParser *p, const TSTree *old, const uint8_t *src, size_t len, bool (*stop)(TSParseState *), void *payload) {
     Text text = {src, len};
     TSInput in = {.payload = &text, .read = read_text, .encoding = TSInputEncodingUTF8};
@@ -475,6 +479,7 @@ static void *parse_late(void *arg) {
     l->tree = parse(l->parser, l->old, l->src, l->len, told_to_stop, l);
     ts_parser_delete(l->parser);
     if (l->tree) widen(l->old, l->tree, l->len, &l->from, &l->to);
+    l->took = now_ms() - l->began;
     atomic_store(&l->done, true);
     return NULL;
 }
@@ -490,6 +495,7 @@ static void take_late(Held *t) {
         t->len = l->len;
         t->from = l->from;
         t->to = l->to;
+        t->took = l->took;
         l->tree = NULL;
         l->src = NULL;
     }
@@ -504,7 +510,7 @@ uint32_t yc_ts_late(uint32_t text) {
 
 // Parses `src`, which replaces what `text` held. `out` gets the bytes whose captures may differ.
 // Returns 1 when that is part of the text, 2 when it is all of it, and 0 on failure. When an edit
-// takes more than `ms` to parse (UINT32_MAX is no limit), the parsing goes on on a thread: this returns 3,
+// takes more than `ms` to parse (UINT32_MAX is no limit), a thread does it: this returns 3,
 // and `out` gets the bytes that differ from the text of the call before. Call again with the
 // same text once yc_ts_late says 2.
 uint32_t yc_ts_update(uint32_t h, uint32_t text, const uint8_t *src, size_t len, uint32_t ms, uint32_t *out, size_t cap) {
@@ -532,6 +538,13 @@ uint32_t yc_ts_update(uint32_t h, uint32_t text, const uint8_t *src, size_t len,
     take_late(t);
 
     differ(src, len, t->src, t->len, &a, &z);
+    if (a == len && len == t->len) {
+        // This very text is parsed, on the side as a rule. All there is to tell is what that changed.
+        free(copy);
+        if (t->to > t->from) { out[0] = t->from; out[1] = t->to; }
+        t->from = t->to = 0;
+        return 1;
+    }
     TSTree *old = ts_tree_copy(t->tree);
     uint32_t from = (uint32_t)a, to = (uint32_t)(len - z);
     if (a + z < len || len != t->len) {
@@ -546,23 +559,23 @@ uint32_t yc_ts_update(uint32_t h, uint32_t text, const uint8_t *src, size_t len,
         uint32_t end = t->to > t->len - z ? (uint32_t)(t->to + len - t->len) : t->to;
         if (t->from < from) from = t->from;
         if (end > to) to = end;
-        if (a + z == len && len == t->len) { from = t->from; to = t->to; }
     }
-    uint64_t due = now_ms() + ms;
+    // Half-typed code can take long at every key. After one that did, the next goes to a thread at once.
+    if (ms != UINT32_MAX && t->took > ms) ms = 0;
+    uint64_t began = now_ms(), due = began + ms;
     TSTree *tree = parse(g->parser, old, src, len, ms == UINT32_MAX ? NULL : past, &due);
     if (!tree) {
-        // The thread gets the parser, with what it has done so far.
+        ts_parser_reset(g->parser);
         TSParser *next = ts_parser_new();
         Late *l = next && ts_parser_set_language(next, g->lang) ? calloc(1, sizeof(Late)) : NULL;
         if (l) {
-            *l = (Late){.parser = g->parser, .old = old, .src = copy, .len = len, .from = from, .to = to};
+            *l = (Late){.parser = next, .old = old, .src = copy, .len = len, .from = from, .to = to, .began = began};
             pthread_attr_t attr;
             pthread_attr_init(&attr);
             pthread_attr_setstacksize(&attr, 4u << 20);
             bool went = pthread_create(&l->thread, &attr, parse_late, l) == 0;
             pthread_attr_destroy(&attr);
             if (went) {
-                g->parser = next;
                 // The caller guesses at these bytes for now, so they are to be told of later even
                 // if the text goes back to what it was.
                 uint32_t end = (uint32_t)(t->len - z), begin = (uint32_t)a;
@@ -576,7 +589,6 @@ uint32_t yc_ts_update(uint32_t h, uint32_t text, const uint8_t *src, size_t len,
             free(l);
         }
         if (next) ts_parser_delete(next);
-        ts_parser_reset(g->parser);
         ts_tree_delete(old);
         free(copy);
         return 0;
@@ -584,7 +596,7 @@ uint32_t yc_ts_update(uint32_t h, uint32_t text, const uint8_t *src, size_t len,
     widen(old, tree, len, &from, &to);
     ts_tree_delete(old);
     forget(t);
-    *t = (Held){.tree = tree, .src = copy, .len = len, .grammar = h, .used = true};
+    *t = (Held){.tree = tree, .src = copy, .len = len, .grammar = h, .used = true, .took = now_ms() - began};
     out[0] = from;
     out[1] = to;
     return 1;

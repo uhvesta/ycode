@@ -77,7 +77,7 @@ pub fn take_rows(text: [u8], mut at: u64, count: u64, wanted: bool, mut into: Ba
     }
 }
 
-priv fn stamp_of(path: str) -> Option<Stamp> needs { std.sys.Fs } {
+pub fn stamp_of(path: str) -> Option<Stamp> needs { std.sys.Fs } {
     let .Ok(st) = try std.sys.Fs.stat(path) else { return .None }
     .Some(Stamp { mtime: st.modified.ns, size: st.len })
 }
@@ -89,8 +89,9 @@ pub fn Driver.recall_symbols(mut d: Driver) needs { std.sys.Fs, std.sys.Env } {
     let made = std.bytes.Bytes.new()
     made.push_bytes(std.bytes.of_str("2 ${(try std.sys.Fs.read_text("${d.syntax.resources}/languages.json")).ok() ?? ""}").view_of())
     for l in d.store.state.langs {
-        made.push_bytes(std.bytes.of_str((try std.sys.Fs.read_text("${d.syntax.resources}/queries/${l.query}.scm")).ok() ?? "").view_of())
-        if stamp_of("${d.syntax.resources}/grammars/${l.grammar}${library_suffix()}") is .Some(s) { made.push_bytes(std.bytes.of_str("${s.mtime} ${s.size}\n").view_of()) }
+        for file in ["queries/${l.query}.scm", "grammars/${l.grammar}${library_suffix()}"] {
+            if stamp_of("${d.syntax.resources}/$file") is .Some(s) { made.push_bytes(std.bytes.of_str("${s.mtime} ${s.size}\n").view_of()) }
+        }
     }
     d.recall.key = "${std.hash.xxh64(made.view_of(), 0)}"
     d.recall.place = "$cache/ycode/symbols/${std.hash.xxh64(std.bytes.of_str(d.store.state.root).view_of(), 0)}"

@@ -30,7 +30,8 @@ priv fn meaning_of(name: str) -> Meaning {
     Meaning { tok: T_PLAIN, skip: true }
 }
 
-priv struct Loaded { lang: str, name: str, grammar: Option<ts.Grammar>, meanings: Vec<Meaning>, coming: Option<ts.Grammar> }
+/// A grammar and its query, which languages such as Bazel and Starlark share.
+priv struct Loaded { grammar_of: str, query: str, name: str, grammar: Option<ts.Grammar>, meanings: Vec<Meaning>, coming: Option<ts.Grammar> }
 
 /// The grammars loaded so far, and the names the project defines.
 pub struct Syntax {
@@ -66,7 +67,7 @@ priv fn library_suffix() -> str { if std.os.macos() { ".dylib" } else { ".so" } 
 /// Loads a language's grammar once. A grammar that can't load is a problem to show, not an
 /// error: the file still opens, uncoloured.
 priv fn Syntax.need(mut x: Syntax, lang: Lang, ms: u32) -> u64 needs { ts.Sys, std.sys.Fs } {
-    let at = x.loaded.find_index({ l => l.lang == lang.id })
+    let at = x.loaded.find_index({ l => l.grammar_of == lang.grammar && l.query == lang.query })
     if at is .Some(i) { return i }
     let coming: Option<ts.Grammar> = .None
     let query = (try std.sys.Fs.read_text("${x.resources}/queries/${lang.query}.scm")).ok()
@@ -81,7 +82,7 @@ priv fn Syntax.need(mut x: Syntax, lang: Lang, ms: u32) -> u64 needs { ts.Sys, s
         }
         .None => ()
     }
-    x.loaded.push(Loaded { lang: lang.id.clone(), name: lang.name.clone(), grammar: .None, meanings: [], coming: move coming })
+    x.loaded.push(Loaded { grammar_of: lang.grammar.clone(), query: lang.query.clone(), name: lang.name.clone(), grammar: .None, meanings: [], coming: move coming })
     let i = x.loaded.len() - 1
     x.settle(i, ms)
     i
@@ -160,7 +161,6 @@ pub fn Syntax.follow(mut x: Syntax, lang: Lang, path: str, lines: Vec<str>, had:
         return Paint { from: 0, to: lines.len(), old_to: had, spans, symbols }
     }
     let at = x.held.find_index({ h => h.0 == path })
-    if at is .Some(i) && had == 0 { x.held[i].1.drop(); let _ = x.held.try_remove(i); at = .None }
     let t = match at {
         .Some(i) => x.held[i].1
         .None => {
@@ -351,6 +351,19 @@ priv fn guessed(g: Guess, first: Vec<Span>, last: Vec<Span>) -> Vec<Vec<Span>> {
         rows.push(move row)
     }
     rows
+}
+
+/// Whether the file shows all of this already, as when a guess was right.
+pub fn Paint.is_shown(p: Paint, spans: Vec<Vec<Span>>, symbols: Vec<Symbol>) -> bool {
+    if p.guess is .Some(_) || p.to != p.old_to || p.to > spans.len() { return false }
+    for i in p.from..p.to { if spans[i] != p.spans[i - p.from] { return false } }
+    let n: u64 = 0
+    for s in symbols {
+        if s.at.line < p.from || s.at.line >= p.to { continue }
+        if n >= p.symbols.len() || p.symbols[n] != s { return false }
+        n += 1
+    }
+    n == p.symbols.len()
 }
 
 /// Puts a file's new colours and symbols where the old ones stood.

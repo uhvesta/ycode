@@ -323,9 +323,12 @@ pub fn cells_at(line: str, i: u64) -> u64 {
 }
 
 /// The display column of byte `col`: tabs stop every [[TAB]] cells.
-pub fn display_col(line: str, col: u64) -> u64 {
-    let x: u64 = 0
-    for i in 0..lesser(col, line.len()) {
+pub fn display_col(line: str, col: u64) -> u64 { display_from(line, 0, 0, col) }
+
+/// The same, from byte column `at`, which is known to be display column `x`. For going along a line.
+pub fn display_from(line: str, at: u64, x: u64, col: u64) -> u64 {
+    let x = x
+    for i in at..lesser(col, line.len()) {
         let c = line.byte(i)
         if c == '\t' { x += TAB - x % TAB } else if c < 128 { x += 1 } else { x += cells_at(line, i) }
     }

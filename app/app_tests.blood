@@ -338,6 +338,40 @@ priv fn edit_at_random(hurried: bool) -> str needs { ts.Sys, std.sys.Fs, std.sys
     if x.problems.is_empty() { "" } else { x.problems[0].clone() }
 }
 
+test "colours that are shown already need no drawing" {
+    let one: Vec<Span> = [Span { start: 0, end: 3, tok: 2 }]
+    let two: Vec<Span> = [Span { start: 0, end: 3, tok: 5 }]
+    let at = Symbol { name: "f", kind: .Function, at: Pos { line: 1, col: 0 } }
+    let p = Paint { from: 1, to: 2, old_to: 2, spans: [one.clone()], symbols: [at.clone()] }
+    assert p.is_shown([two.clone(), one.clone()], [at.clone()])
+    assert !p.is_shown([two.clone(), two.clone()], [at.clone()]) && !p.is_shown([two.clone(), one.clone()], []) && !p.is_shown([one.clone()], [at.clone()])
+    assert !p.is_shown([two.clone(), one.clone()], [at.clone(), at.clone()])
+}
+
+priv fn put(path: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.write_atomic(path, std.bytes.of_str("x")) }
+
+test "a new file is noticed without reading every folder" {
+    provide { std.os.Libc, std.sys.Host } {
+        let root = "${(try std.sys.Fs.resolve(std.sys.Env.var("TMPDIR") ?? "/tmp")).ok() ?? "/tmp"}/ycode-test-${std.sys.Process.pid()}"
+        make_folders("$root/a/b")
+        make_folders("$root/c")
+        defer { let _ = try std.sys.Fs.remove_tree(root) }
+        for f in ["$root/a/one.go", "$root/a/b/two.go", "$root/c/three.go", "$root/z.go"] { put(f) }
+        let list = read_tree(root)
+        let folders: Vec<(str, i64)> = []
+        assert same_folders(root, list, mut folders) && folders.len() == 4
+        // Saved by putting a new file in its place: the folder's time changes, and nothing else.
+        put("$root/a/one.go")
+        assert same_folders(root, list, mut folders)
+        put("$root/a/b/zero.go")
+        assert !same_folders(root, list, mut folders)
+        list = read_tree(root)
+        assert same_folders(root, list, mut folders)
+        let _ = try std.sys.Fs.remove_tree("$root/c")
+        assert !same_folders(root, list, mut folders)
+    }
+}
+
 test "a chart's templates are Helm's, and other YAML is not" {
     let langs = provide { std.sys.Host } { (try parse_languages((try std.sys.Fs.read_text("resources/languages.json")).ok() ?? "")).ok() ?? [] }
     find_roots(mut langs, ["/p/web/Chart.yaml", "/p/web/templates/a.yaml", "/p/other/templates/b.yaml"])

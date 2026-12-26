@@ -409,7 +409,7 @@ priv fn paint_code(s: State, c: Chrome, d: Doc, w: f32, h: f32, mut v: ui.View<A
             let x: u64 = 0
             for sp in d.spans[line] {
                 let part = text[sp.start.to_u64()..sp.end.to_u64()].clone()
-                let end = display_col(text, sp.end.to_u64())
+                let end = display_from(text, sp.start.to_u64(), x, sp.end.to_u64())
                 run_rows(mut v, d, wrap, h, gutter, y, lh, cell, shown, x, part, t.colors[sp.tok.to_u64()], if t.bold[sp.tok.to_u64()] { code_bold } else { code })
                 x = end
             }
@@ -583,13 +583,18 @@ priv fn minimap(s: State, c: Chrome, d: Doc, x: f32, h: f32, mut v: ui.View<Acti
         if line >= d.spans.len() || line >= d.buffer.lines.len() { break }
         let y = 6.0 + row.to_f32() * MINI_LINE - shift
         let text = d.buffer.lines[line].clone()
+        let at: u64 = 0
+        let col: u64 = 0
         for sp in d.spans[line] {
             let a = sp.start.to_u64()
             let b = lesser(sp.end.to_u64(), text.len())
             while a < b && (text.byte(a) == ' ' || text.byte(a) == '\t') { a += 1 }
             if a >= b { continue }
-            let c0 = greater(display_col(text, a), from)
-            let c1 = lesser(display_col(text, b), to)
+            let start = display_from(text, at, col, a)
+            col = display_from(text, a, start, b)
+            at = b
+            let c0 = greater(start, from)
+            let c1 = lesser(col, to)
             if c1 <= c0 { continue }
             let x0 = (c0 - from + inset).to_f32() * 0.95
             let x1 = (c1 - from + inset).to_f32() * 0.95
