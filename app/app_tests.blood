@@ -836,3 +836,19 @@ test "what comes packed is unpacked, whichever way" {
     cut.push_bytes(whole.view_of()[0..whole.len() - 3])
     assert (try unpacked(move cut)) is .Err(_)
 }
+
+priv fn listed(name: str, kind: Kind, line: u64) -> Indexed { Indexed { symbol: Symbol { name: name.clone(), kind, at: Pos { line, col: 4 } }, path: "/p/a b.go" } }
+
+test "remembered symbols come back as they were" {
+    let out = std.bytes.Bytes.new()
+    put_scan(mut out, "/p/a b.go", Stamp { mtime: 7, size: 9 }, [listed("Run", .Function, 1), listed("operator + (a)", .Method, 3)])
+    put_scan(mut out, "/p/empty.go", Stamp { mtime: 8, size: 0 }, [])
+    let lines = std.text.from_utf8_lossy(out.view_of()).split("\n")
+    assert lines.try_pop() == .Some("")
+    let .Some((none, s)) = take_scan(mut lines) else { assert false; return }
+    assert none.path == "/p/empty.go" && none.symbols.is_empty() && s == Stamp { mtime: 8, size: 0 }
+    let .Some((two, _)) = take_scan(mut lines) else { assert false; return }
+    assert two.path == "/p/a b.go"
+    assert two.symbols == [listed("Run", .Function, 1).symbol, listed("operator + (a)", .Method, 3).symbol]
+    assert take_scan(mut lines) is .None
+}

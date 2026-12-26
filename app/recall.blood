@@ -1,0 +1,120 @@
+/// Remembers a project's symbols between launches, so that only files that changed are read again,
+/// and only the grammars that they need are loaded.
+namespace ycode
+
+/// What is known of the project's files so far this launch, and what the last one left.
+pub struct Recall {
+    /// Where it is kept, or "" to remember nothing.
+    priv place: str = ""
+    /// What the symbols depend on besides the files.
+    priv key: str = ""
+    /// The last launch's lines that haven't been looked at, last first.
+    priv lines: Vec<str> = []
+    /// The files whose symbols are in the index, as they were when those were read.
+    priv noted: Map<str, Stamp>
+    /// Whether that differs from what is kept.
+    priv stale: bool = false
+}
+
+priv const KINDS: [Kind; 16] = [.Struct, .Class, .Enum, .Protocol, .Type, .Extension, .Function, .Method, .Property, .Case, .Constant, .Target, .Keyword, .Text, .Module, .File]
+
+/// A file and its symbols, a line each. Names never hold a line break.
+pub fn put_scan(mut out: std.bytes.Bytes, path: str, stamp: Stamp, symbols: [Indexed]) {
+    // The symbols come first, because the lines are read from the end.
+    for x in symbols { let s = x.symbol; out.push_bytes(std.bytes.of_str("${KINDS.find_index({ k => k == s.kind }) ?? 0} ${s.at.line} ${s.at.col} ${s.name}\n").view_of()) }
+    out.push_bytes(std.bytes.of_str("F ${stamp.mtime} ${stamp.size} $path\n").view_of())
+}
+
+/// Takes the last file off the end of `lines`.
+pub fn take_scan(mut lines: Vec<str>) -> Option<(Scan, Stamp)> {
+    let .Some(head) = lines.try_pop() else { return .None }
+    let part = head.splitn(" ", 4)
+    if part.len() < 4 || part[0] != "F" { lines.clear(); return .None }
+    let mtime: Option<i64> = try std.text.parse_i64(part[1])
+    let size: Option<u64> = try std.text.parse_u64(part[2])
+    let symbols: Vec<Symbol> = []
+    while !lines.is_empty() && !lines[lines.len() - 1].starts_with("F ") {
+        let .Some(line) = lines.try_pop() else { break }
+        let p = line.splitn(" ", 4)
+        if p.len() < 4 { continue }
+        let kind = (try std.text.parse_u64(p[0])).ok() ?? 0
+        symbols.push(Symbol { name: p[3].clone(), kind: KINDS[kind % 16], at: Pos { line: (try std.text.parse_u64(p[1])).ok() ?? 0, col: (try std.text.parse_u64(p[2])).ok() ?? 0 } })
+    }
+    symbols.reverse()
+    .Some((Scan { path: part[3].clone(), symbols }, Stamp { mtime: mtime ?? 0, size: size ?? 0 }))
+}
+
+priv fn stamp_of(path: str) -> Option<Stamp> needs { std.sys.Fs } {
+    let .Ok(st) = try std.sys.Fs.stat(path) else { return .None }
+    .Some(Stamp { mtime: st.modified.ns, size: st.len })
+}
+
+/// Reads what the last launch left. From now on this one's symbols are remembered too.
+pub fn Driver.recall_symbols(mut d: Driver) needs { std.sys.Fs, std.sys.Env } {
+    let set = std.sys.Env.var("XDG_CACHE_HOME") ?? ""
+    let cache = if set.starts_with("/") { set } else { "${std.sys.Env.var("HOME") ?? ""}/.cache" }
+    let made = std.bytes.Bytes.new()
+    made.push_bytes(std.bytes.of_str("1 ${(try std.sys.Fs.read_text("${d.syntax.resources}/languages.json")).ok() ?? ""}").view_of())
+    for l in d.store.state.langs {
+        made.push_bytes(std.bytes.of_str((try std.sys.Fs.read_text("${d.syntax.resources}/queries/${l.query}.scm")).ok() ?? "").view_of())
+        if stamp_of("${d.syntax.resources}/grammars/${l.grammar}${library_suffix()}") is .Some(s) { made.push_bytes(std.bytes.of_str("${s.mtime} ${s.size}\n").view_of()) }
+    }
+    d.recall.key = "${std.hash.xxh64(made.view_of(), 0)}"
+    d.recall.place = "$cache/ycode/symbols/${std.hash.xxh64(std.bytes.of_str(d.store.state.root).view_of(), 0)}"
+    let .Ok(packed) = try std.sys.Fs.read(d.recall.place) else { return }
+    let .Ok(plain) = try std.compress.zstd.decompress(packed.view_of(), 256_000_000) else { return }
+    let lines = std.text.from_utf8_lossy(plain.view_of()).split("\n")
+    // It ends with its key, so one that was cut short isn't used.
+    if lines.len() < 2 || lines.try_pop() != .Some("") || lines.try_pop() != .Some("K ${d.recall.key} ${d.store.state.root}") { return }
+    d.recall.lines = lines
+}
+
+/// Goes through what the last launch left, and takes in the files that are still the same.
+pub fn Driver.remind(mut d: Driver, until: u64) needs { std.sys.Fs, std.sys.Clock } {
+    if d.recall.lines.is_empty() { return }
+    let files: Vec<Scan> = []
+    let left: Map<str, u8> = Map.new()
+    for p in d.unread { left.insert(p.clone(), 1) }
+    while std.sys.Clock.now() < until {
+        let .Some((scan, stamp)) = take_scan(mut d.recall.lines) else { break }
+        if !left.contains(scan.path) || stamp_of(scan.path) != .Some(stamp) { d.recall.stale = true; continue }
+        let _ = left.remove(scan.path)
+        d.syntax.learn(scan.symbols)
+        d.recall.noted.insert(scan.path.clone(), stamp)
+        files.push(move scan)
+    }
+    d.unread.retain { p => left.contains(p) }
+    if !files.is_empty() { d.store.send(.Scanned { files: move files, fresh: true }) }
+}
+
+/// Notes how a file is just before its symbols are read, or that it changed since.
+pub fn Recall.note(mut r: Recall, path: str, first: bool) needs { std.sys.Fs } {
+    if r.place.is_empty() { return }
+    r.stale = true
+    if first && !path.contains("\n") && stamp_of(path) is .Some(s) { r.noted.insert(path.clone(), s) } else { let _ = r.noted.remove(path) }
+}
+
+/// Keeps what is known for the next launch. For a moment when nothing else is going on.
+pub fn Driver.remember_symbols(mut d: Driver) needs { std.sys.Fs, std.sys.Env } {
+    if d.recall.place.is_empty() || !d.unread.is_empty() || !d.reread.is_empty() || d.asked.len() > 0 { return }
+    if d.recall.stale {
+        let out = std.bytes.Bytes.new()
+        // A file's symbols stand together in the index.
+        let index = d.store.state.index
+        let i: u64 = 0
+        while i < index.len() {
+            let from = i
+            while i < index.len() && index[i].path == index[from].path { i += 1 }
+            let path = index[from].path.clone()
+            let stamp: Option<Stamp> = d.recall.noted.remove(path)
+            if stamp is .Some(s) { put_scan(mut out, path, s, index[from..i]) }
+        }
+        // The rest have none.
+        for path in d.recall.noted.keys_view() { put_scan(mut out, path, d.recall.noted.get(path) ?? Stamp { mtime: 0, size: 0 }, []) }
+        out.push_bytes(std.bytes.of_str("K ${d.recall.key} ${d.store.state.root}\n").view_of())
+        make_folders(folder_of(d.recall.place))
+        let _ = try std.sys.Fs.write_atomic(d.recall.place, std.compress.zstd.compress(out.view_of()).view_of())
+    }
+    // Once is enough: what changes from here on is read at the next launch.
+    d.recall = Recall { noted: Map.new() }
+}

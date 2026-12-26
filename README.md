@@ -180,6 +180,10 @@ A keystroke costs about 0.5 ms before drawing in a file of 100 lines, and 12 ms 
 whose syntax an edit breaks is parsed on a thread, and its colours follow. A terminal takes in about
 85 MB of text a second.
 
+Symbols are remembered in `~/.cache/ycode/symbols`, so opening a project again reads only the files that
+changed, and loads only the grammars they need. That takes CPU time, all threads together, from 1.4 s to 0.2 s for
+this repository, and from 3 s to 0.3 s for 672 Python files.
+
 What reading a project needed goes back to the system 1.5 seconds later: 34 MB of 85 for this repository.
 
 Memory there is 150 MB, of which at least 87 MB is the software renderer's: LLVM, Vulkan and shared

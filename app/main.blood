@@ -151,7 +151,7 @@ pub fn prepare(o: Options) -> Driver needs { ts.Sys, std.sys.Fs, std.sys.Env, st
     let far = far_folder()
     if far_of(far, state.root) is .Some((host, path)) { state.far_host = host; state.far_root = path }
     let top = state.top.clone()
-    let d = Driver { top, store: tca.Store.new(move state, reduce), syntax: Syntax.new(resources), servers: Vec.new_linear(), running: Vec.new_linear(), partial: std.bytes.Bytes.new(), debuggers: Vec.new_linear(), bases: Map.new(), stamps: Map.new(), git: Vec.new_linear(), git_out: std.bytes.Bytes.new(), crew: ts.Crew.new(), asked: Map.new(), jobs: Vec.new_linear(), wires: Vec.new_linear(), far, helpers: Vec.new_linear() }
+    let d = Driver { top, store: tca.Store.new(move state, reduce), syntax: Syntax.new(resources), servers: Vec.new_linear(), running: Vec.new_linear(), partial: std.bytes.Bytes.new(), debuggers: Vec.new_linear(), bases: Map.new(), stamps: Map.new(), git: Vec.new_linear(), git_out: std.bytes.Bytes.new(), crew: ts.Crew.new(), asked: Map.new(), jobs: Vec.new_linear(), wires: Vec.new_linear(), far, helpers: Vec.new_linear(), recall: Recall { noted: Map.new() } }
     // A window goes on without colours; a picture waits for them.
     if o.snapshot.is_empty() { d.syntax.patience = 25 }
     // Reversed, because the next file comes off the end.
@@ -192,6 +192,9 @@ pub struct Driver {
     /// Files that changed since theirs were, or went.
     priv reread: Vec<str> = []
     priv crew: ts.Crew
+    priv recall: Recall
+    /// When the crew's answers were last taken.
+    priv gathered: u64 = 0
     /// Files the crew has now, and whether each is read for the first time.
     priv asked: Map<u64, (str, bool)>
     priv next_ask: u64 = 1
@@ -225,6 +228,10 @@ pub fn Driver.has_work(d: Driver) -> bool needs { ts.Sys } { d.hunt is .Some(_) 
 
 /// Files the crew may have at once: enough to keep it busy between two looks.
 priv const MOST_ASKED: u64 = 256
+priv const GATHER: u64 = 66_000_000
+
+/// Whether all there is to do is to wait for the crew.
+priv fn Driver.only_waits(d: Driver) -> bool needs { ts.Sys } { d.asked.len() > 0 && d.unread.is_empty() && d.reread.is_empty() && d.hunt is .None && d.tint is .None && !d.syntax.waits() && !d.syntax.is_late() }
 
 /// Goes on with a project search, and hands files to the crew that reads their symbols. Those feed
 /// Open Quickly, and tell the project's names from a library's when colouring. Stops at `until`,
@@ -246,8 +253,11 @@ pub fn Driver.work(mut d: Driver, until: u64) needs { std.sys.Net, std.sys.Env, 
         if d.store.state.review is .Some(_) { d.tint = .Some(0) }
     }
     while d.tint is .Some(_) && std.sys.Clock.now() < until { d.tint_file() }
+    d.remind(until)
     let later: Vec<str> = []
-    while d.asked.len() < MOST_ASKED {
+    // Files whose grammar is still on its way.
+    let early: Vec<str> = []
+    while d.recall.lines.is_empty() && d.asked.len() < MOST_ASKED {
         let again = d.reread.try_pop()
         let first = again is .None
         let .Some(path) = (if first { d.unread.try_pop() } else { move again }) else { break }
@@ -259,17 +269,22 @@ pub fn Driver.work(mut d: Driver, until: u64) needs { std.sys.Net, std.sys.Env, 
             if busy { later.push(move path); continue }
         }
         let .Some(l) = lang_for(d.store.state.langs, path) else { continue }
-        if !d.syntax.has(d.store.state.langs[l]) { later.push(move path); continue }
+        if !d.syntax.has(d.store.state.langs[l]) { if first { early.push(move path) } else { later.push(move path) }; continue }
         let id = d.next_ask
         d.next_ask += 1
+        d.recall.note(path, first)
         d.asked.insert(id, (path.clone(), first))
         if !d.syntax.ask(d.crew, d.store.state.langs[l], id.to_u32(), path) { let _ = d.asked.remove(id) }
     }
     d.reread.append_move(move later)
+    early.reverse()
+    d.unread.append_move(move early)
     let fresh: Vec<Scan> = []
     let again: Vec<Scan> = []
-    while std.sys.Clock.now() < until {
-        let .Some((id, found)) = d.crew.answer() else { break }
+    // What the crew found is shown some fifteen times a second, because each time draws the window.
+    let due = std.sys.Clock.now() >= d.gathered + GATHER
+    while due && std.sys.Clock.now() < until {
+        let .Some((id, found)) = d.crew.answer() else { d.gathered = std.sys.Clock.now(); break }
         let .Some((path, first)) = d.asked.remove(id.to_u64()) else { continue }
         let .Some(l) = lang_for(d.store.state.langs, path) else { continue }
         let symbols = d.syntax.symbols_from(d.store.state.langs[l], found)
@@ -280,7 +295,7 @@ pub fn Driver.work(mut d: Driver, until: u64) needs { std.sys.Net, std.sys.Env, 
     if !fresh.is_empty() { d.store.send(.Scanned { files: move fresh, fresh: true }) }
     if !again.is_empty() { d.store.send(.Scanned { files: move again, fresh: false }) }
     let left = d.unread.len() + d.asked.len() + d.reread.len()
-    if d.store.state.unread != left { d.store.send(.Indexing(left)) }
+    if (due || left == 0) && d.store.state.unread != left { d.store.send(.Indexing(left)) }
     if d.recolour && left == 0 {
         // Now that every name is known, the open files can be coloured right.
         d.recolour = false
@@ -866,16 +881,16 @@ priv fn Driver.hear_debugger(mut d: Driver) -> bool needs { std.sys.Env, std.sys
 }
 
 /// A driver without its reducer: data that a host's handle can hold between calls.
-pub struct ParkedDriver { store: tca.Parked<State, Request>, syntax: Syntax, servers: Vec<Server>, absent: Vec<str>, bases: Map<str, str>, stamps: Map<str, Stamp>, looked: u64, walked: u64, running: Vec<std.sys.IoChild>, partial: std.bytes.Bytes, debuggers: Vec<Debugger>, plan: Option<Plan>, clip: Option<str>, want_paste: bool, saved: Vec<str>, asks: Vec<str>, unread: Vec<str>, reread: Vec<str>, recolour: bool, hunt: Option<Hunt>, top: str, head: str, git: Vec<std.sys.IoChild>, git_out: std.bytes.Bytes, git_again: bool, jobs: Vec<Job>, tint: Option<u64>, crew: ts.Crew, asked: Map<u64, (str, bool)>, next_ask: u64, wires: Vec<Wire>, launcher: Vec<str>, far: str, sends: Vec<str>, helpers: Vec<std.sys.IoChild>, helper_said: std.bytes.Bytes }
+pub struct ParkedDriver { store: tca.Parked<State, Request>, syntax: Syntax, servers: Vec<Server>, absent: Vec<str>, bases: Map<str, str>, stamps: Map<str, Stamp>, looked: u64, walked: u64, running: Vec<std.sys.IoChild>, partial: std.bytes.Bytes, debuggers: Vec<Debugger>, plan: Option<Plan>, clip: Option<str>, want_paste: bool, saved: Vec<str>, asks: Vec<str>, unread: Vec<str>, reread: Vec<str>, recolour: bool, hunt: Option<Hunt>, top: str, head: str, git: Vec<std.sys.IoChild>, git_out: std.bytes.Bytes, git_again: bool, jobs: Vec<Job>, tint: Option<u64>, crew: ts.Crew, asked: Map<u64, (str, bool)>, next_ask: u64, wires: Vec<Wire>, launcher: Vec<str>, far: str, sends: Vec<str>, helpers: Vec<std.sys.IoChild>, helper_said: std.bytes.Bytes, recall: Recall, gathered: u64 }
 
 pub fn Driver.park(move d: Driver) -> ParkedDriver {
-    let Driver { store, syntax, servers, absent, bases, stamps, looked, walked, running, partial, debuggers, plan, clip, want_paste, saved, asks, unread, reread, recolour, hunt, top, head, git, git_out, git_again, jobs, tint, crew, asked, next_ask, wires, launcher, far, sends, helpers, helper_said } = move d
-    ParkedDriver { store: store.park(), syntax, servers, absent, bases, stamps, looked, walked, running, partial, debuggers, plan, clip, want_paste, saved, asks, unread, reread, recolour, hunt, top, head, git, git_out, git_again, jobs, tint, crew, asked, next_ask, wires, launcher, far, sends, helpers, helper_said }
+    let Driver { store, syntax, servers, absent, bases, stamps, looked, walked, running, partial, debuggers, plan, clip, want_paste, saved, asks, unread, reread, recolour, hunt, top, head, git, git_out, git_again, jobs, tint, crew, asked, next_ask, wires, launcher, far, sends, helpers, helper_said, recall, gathered } = move d
+    ParkedDriver { store: store.park(), syntax, servers, absent, bases, stamps, looked, walked, running, partial, debuggers, plan, clip, want_paste, saved, asks, unread, reread, recolour, hunt, top, head, git, git_out, git_again, jobs, tint, crew, asked, next_ask, wires, launcher, far, sends, helpers, helper_said, recall, gathered }
 }
 
 pub fn ParkedDriver.wake(move p: ParkedDriver) -> Driver {
-    let ParkedDriver { store, syntax, servers, absent, bases, stamps, looked, walked, running, partial, debuggers, plan, clip, want_paste, saved, asks, unread, reread, recolour, hunt, top, head, git, git_out, git_again, jobs, tint, crew, asked, next_ask, wires, launcher, far, sends, helpers, helper_said } = move p
-    Driver { store: store.wake(reduce), syntax, servers, absent, bases, stamps, looked, walked, running, partial, debuggers, plan, clip, want_paste, saved, asks, unread, reread, recolour, hunt, top, head, git, git_out, git_again, jobs, tint, crew, asked, next_ask, wires, launcher, far, sends, helpers, helper_said }
+    let ParkedDriver { store, syntax, servers, absent, bases, stamps, looked, walked, running, partial, debuggers, plan, clip, want_paste, saved, asks, unread, reread, recolour, hunt, top, head, git, git_out, git_again, jobs, tint, crew, asked, next_ask, wires, launcher, far, sends, helpers, helper_said, recall, gathered } = move p
+    Driver { store: store.wake(reduce), syntax, servers, absent, bases, stamps, looked, walked, running, partial, debuggers, plan, clip, want_paste, saved, asks, unread, reread, recolour, hunt, top, head, git, git_out, git_again, jobs, tint, crew, asked, next_ask, wires, launcher, far, sends, helpers, helper_said, recall, gathered }
 }
 
 /// Takes what was copied since the last call.
@@ -1200,7 +1215,7 @@ priv fn now() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() }
 /// Runs the window until it closes. A turn draws the state, then collects input; the reducer and
 /// the driver see that input before the next turn draws. It draws only when something changed:
 /// between, it sleeps, and wakes to look at the language servers without drawing.
-priv fn live(mut d: Driver, o: Options) -> u8 needs { ui.WindowHost, ts.Sys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Unix, std.sys.Net } {
+priv fn live(mut d: Driver, o: Options) -> u8 needs { std.sys.Stdio, ui.WindowHost, ts.Sys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Unix, std.sys.Net } {
     let r = ui.app.Runner.open<Win, Action>()
     defer r.close()
     d.follow_far()
@@ -1219,19 +1234,21 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { ui.WindowHost, ts.Sys, std
     let inbox: Vec<Action> = []
     // Which code font there is, only an open window can tell, so the first turn draws nothing.
     let measured = false
+    let began = now()
     // Where the keys go, which only a message can change.
     let keyed = editor_id
     let ime_at: (f32, f32, f32) = (0.0, 0.0, 0.0)
     let active = now()
     d.store.state.mouse = std.hot.box_new(NOWHERE)
     let mouser = Mouser {}
+    d.recall_symbols()
     let worked = true
     let quiet: Option<u64> = .Some(now() + SETTLED)
     let look: Option<u64> = .None
     loop {
         // Servers answer quickly after input, and rarely otherwise.
         let soon = d.store.pending() > 0 || !d.git.is_empty_linear() || !d.jobs.is_empty_linear() || !d.running.is_empty_linear() || !d.debuggers.is_empty_linear() || (!d.servers.is_empty_linear() && now() - active < 3_000_000_000)
-        let wait: u64 = if !measured || d.has_work() { 1 } else if soon { 16 } else if d.servers.is_empty_linear() { 1_000 } else { 250 }
+        let wait: u64 = if measured && d.only_waits() { 16 } else if !measured || d.has_work() { 1 } else if soon { 16 } else if d.servers.is_empty_linear() { 1_000 } else { 250 }
         if d.terms_due(now()) is .Some(at) { wait = lesser(wait, at.saturating_sub(now()) / 1_000_000 + 1) }
         if look is .Some(at) { wait = lesser(wait, at.saturating_sub(now()) / 1_000_000 + 1) }
         r.set_idle_wait_ms(wait)
@@ -1261,6 +1278,9 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { ui.WindowHost, ts.Sys, std
                 cmds.focus(keyed)
             },
         )
+        // The window library tries again at once, so this waits for it.
+        if !measured && now() - began > 300_000_000 { std.sys.Clock.sleep(std.time.millis(250)) }
+        if !measured && now() - began > 3_000_000_000 { std.sys.Stdio.eprintln("ycode: no window could be opened"); return 1 }
         if !measured {
             let found: (str, f32) = ("monospace", 0.6)
             measured = r.with_window(.Main) { mut w => found = code_font(mut w) }
@@ -1293,7 +1313,7 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { ui.WindowHost, ts.Sys, std
         let works = d.has_work()
         if worked && !works { quiet = .Some(now() + SETTLED) }
         worked = works
-        if !works && quiet is .Some(at) && now() >= at { quiet = .None; ts.tidy() }
+        if !works && quiet is .Some(at) && now() >= at { quiet = .None; d.remember_symbols(); ts.tidy() }
         look = d.watch_mouse(mut mouser, now())
         for i in 0..door.len_linear() { d.greet(door[i], mut guests) }
         d.see_off(mut guests, false)
