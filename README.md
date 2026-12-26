@@ -165,9 +165,9 @@ are menus: a folder lists what is in it, and typing narrows the list.
 
 Nothing about a language is in the code.
 
-- **Languages:** `resources/languages.json` names each one's extensions, grammar, query, server, and
-  build, run and test commands. A new language is an entry there, a grammar library in
-  `resources/grammars/` and a query in `resources/queries/`.
+- **Languages:** `resources/languages.json` names each one's extensions, the programs in a script's
+  `#!` line, grammar, query, server, and build, run and test commands. A new language is an entry
+  there, a grammar library in `resources/grammars/` and a query in `resources/queries/`.
 - **Build, run and test:** an `ycode.json` at the top of a project replaces the language's commands. Each is
   a shell command, and one that is left out stays as it was. With breakpoints set, ⌘R still starts the
   language's debugger.

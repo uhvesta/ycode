@@ -382,6 +382,21 @@ test "a chart's templates are Helm's, and other YAML is not" {
 
 priv fn id_of(langs: Vec<Lang>, path: str) -> str { match lang_for(langs, path) { .Some(i) => langs[i].id.clone(), .None => "" } }
 
+test "a file without an extension is known by its first line" {
+    let langs = (try parse_languages("[{\"id\":\"python\",\"extensions\":[\"py\"],\"interpreters\":[\"python\",\"uv\"]},{\"id\":\"bash\",\"extensions\":[\"sh\"],\"interpreters\":[\"sh\",\"bash\"]}]")).ok() ?? []
+    let of: fn(Vec<Lang>, str) -> str = { langs, line => match lang_of_line(langs, line) { .Some(i) => langs[i].id.clone(), .None => "" } }
+    assert of(langs, "#!/usr/bin/env python3") == "python" && of(langs, "#!/usr/bin/python3.12 -u") == "python" && of(langs, "#! /bin/sh") == "bash"
+    assert of(langs, "#!/usr/bin/env -S uv run --script") == "python" && of(langs, "#!/usr/bin/perl") == "" && of(langs, "# python") == ""
+    assert learn_script(mut langs, "/p/tools/bq", "#!/usr/bin/env python3") && id_of(langs, "/p/tools/bq") == "python" && id_of(langs, "/p/bq") == ""
+    // Its name comes first.
+    assert !learn_script(mut langs, "/p/a.sh", "#!/usr/bin/env python3") && id_of(langs, "/p/a.sh") == "bash"
+    let st = opened("#!/usr/bin/env python3\nx = 1\n")
+    st.state.langs = langs
+    st.state.docs[0].path = "/p/new"
+    st.send(.Command(.Save))
+    assert st.state.docs[0].lang == .Some(0)
+}
+
 test "a template's marks are blanked without moving anything" {
     assert without_marks(["a: {{ .B }}-c", "  {{- if .X }}", "d: {{ f", "  g }} e"]) == ["a: xxxxxxxx-c", "              ", "d: xxxx", "xxxxxx e"]
 }

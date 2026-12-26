@@ -10,6 +10,10 @@ pub struct Lang {
     pub tint: ui.Color
     pub extensions: Vec<str>
     pub filenames: Vec<str>
+    /// What a file's `#!` line runs when it is of this language, versions aside.
+    pub interpreters: Vec<str> = []
+    /// The files that are known by that line, since nothing in their names tells.
+    pub scripts: Vec<str> = []
     pub grammar: str
     pub query: str
     pub comment: str
@@ -111,7 +115,7 @@ pub fn parse_languages(text: str) -> Vec<Lang> fails { std.json.Bad } {
         let tabs = if v.get_view("tabs") is .Some(b) { b.as_bool() ?? false } else { false }
         out.push(Lang {
             name: text_at(v, "name", id), badge: text_at(v, "badge", ""), tint: hex_color(text_at(v, "tint", "8E8E93")),
-            extensions: texts_at(v, "extensions"), filenames: texts_at(v, "filenames"), query: text_at(v, "query", grammar),
+            extensions: texts_at(v, "extensions"), filenames: texts_at(v, "filenames"), interpreters: texts_at(v, "interpreters"), query: text_at(v, "query", grammar),
             comment: text_at(v, "comment", ""), indent, tabs, lsp: texts_at(v, "lsp"), lsp_id: text_at(v, "lsp_id", id),
             build: text_at(v, "build", ""), run: text_at(v, "run", ""), check: text_at(v, "test", ""), debug: debugging_at(v), under: text_at(v, "under", ""), within: within_at(v), prose: if v.get_view("prose") is .Some(b) { b.as_bool() ?? false } else { false }, grammar, id,
         })
@@ -121,13 +125,13 @@ pub fn parse_languages(text: str) -> Vec<Lang> fails { std.json.Bad } {
 
 pub fn base_name(path: str) -> str { (std.path.file_name_view_in(.Posix, path) ?? "").to_owned() }
 
-/// Picks a language by the folder it is in, by whole file name, then by extension.
+/// Picks a language by the folder it is in, by whole file name, by extension, then by what is known of its first line.
 pub fn lang_for(langs: Vec<Lang>, path: str) -> Option<u64> {
     let name = base_name(path)
     for i in 0..langs.len() {
         if langs[i].filenames.contains(name) { return .Some(i) }
     }
-    let .Some(dot) = (try name.rfind(".")).ok() else { return .None }
+    let .Some(dot) = (try name.rfind(".")).ok() else { return langs.find_index({ l => l.scripts.contains(path) }) }
     let ext = name[dot + 1..]
     for i in 0..langs.len() {
         if langs[i].within is .Some(w) && w.extensions.contains(ext) && w.roots.find_index({ r => path.starts_with(r) }) is .Some(_) { return .Some(i) }
@@ -135,5 +139,42 @@ pub fn lang_for(langs: Vec<Lang>, path: str) -> Option<u64> {
     for i in 0..langs.len() {
         if langs[i].extensions.contains(ext) { return .Some(i) }
     }
+    langs.find_index({ l => l.scripts.contains(path) })
+}
+
+/// The language that a file's first line names, as `#!/usr/bin/env python3` does.
+pub fn lang_of_line(langs: Vec<Lang>, line: str) -> Option<u64> {
+    if !line.starts_with("#!") { return .None }
+    // `env` can come before it, and so can its settings and a program that runs others, such as `uv`.
+    for word in line[2..line.len()].trim().split(" ") {
+        let name = base_name(word)
+        let n = name.len()
+        while n > 0 && (name.byte(n - 1) >= '0' && name.byte(n - 1) <= '9' || name.byte(n - 1) == '.') { n -= 1 }
+        let bare = name[0..n].clone()
+        if bare.is_empty() { continue }
+        if langs.find_index({ l => l.interpreters.contains(bare) }) is .Some(i) { return .Some(i) }
+    }
     .None
+}
+
+/// Learns a file's language from its first line, if its name doesn't tell. Returns whether it did.
+pub fn learn_script(mut langs: Vec<Lang>, path: str, line: str) -> bool {
+    if lang_for(langs, path) is .Some(_) { return false }
+    let .Some(i) = lang_of_line(langs, line) else { return false }
+    langs[i].scripts.push(path.clone())
+    true
+}
+
+/// Reads how the files start that have no extension, of those in `paths`.
+pub fn find_scripts(mut langs: Vec<Lang>, paths: Vec<str>) needs { std.sys.Fs } {
+    let left: u64 = 2000
+    for path in paths {
+        if base_name(path).contains(".") || lang_for(langs, path) is .Some(_) { continue }
+        if left == 0 { return }
+        left -= 1
+        let head = std.bytes.Bytes.new()
+        if (try std.sys.Fs.open(path, .ReadNonBlock)).ok() is .Some(fd) { let _ = try std.sys.Fs.read_at(fd, 0, 128, mut head); let _ = try std.sys.Fs.close(move fd) }
+        if head.len() < 3 || head.view_of()[0] != '#' || head.view_of()[1] != '!' { continue }
+        let _ = learn_script(mut langs, path, std.text.from_utf8_lossy(head.view_of()).split("\n")[0])
+    }
 }

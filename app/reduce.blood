@@ -678,6 +678,8 @@ priv fn loaded(mut s: State, path: str, text: str, mut fx: tca.Effect<Action, Re
     if s.find_doc(path) is .None {
         let passing = !s.keeps.contains(path)
         s.keeps.retain { p => p != path }
+        let head = match (try text.find("\n")).ok() { .Some(k) => text[0..k].clone(), .None => text.clone() }
+        let _ = learn_script(mut s.langs, path, head)
         let doc = Doc { path: path.clone(), name: base_name(path), lang: lang_for(s.langs, path), buffer: Buffer.from_text(text), passing }
         // It takes the place of a file that was only looked at.
         let last = s.docs.len()
@@ -1341,6 +1343,14 @@ priv fn save(mut s: State, mut fx: tca.Effect<Action, Request>) {
     // The build that this save may be for goes by the new commands.
     if s.docs[s.active].path == "${s.root}/$OWN_FILE" { s.own = (try parse_own(b)).ok() ?? s.own.clone() }
     let rev = s.docs[s.active].buffer.rev
+    // A script can get its first line after it was opened.
+    let path = s.docs[s.active].path.clone()
+    let head = s.docs[s.active].buffer.lines[0].clone()
+    if learn_script(mut s.langs, path, head) {
+        s.docs[s.active].lang = lang_for(s.langs, path)
+        fx.run(.Highlight(path.clone()))
+        fx.run(.Sync(path.clone()))
+    }
     fx.run(.Save { path: s.docs[s.active].path.clone(), text: b, rev })
 }
 

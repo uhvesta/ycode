@@ -153,6 +153,7 @@ pub fn prepare(o: Options) -> Driver needs { ts.Sys, std.sys.Fs, std.sys.Env, st
     }
     state.top = repository_of(state.root)
     state.find_languages()
+    find_scripts(mut state.langs, files_in(state.entries))
     state.hosts = ssh_hosts((try std.sys.Fs.read_text("$home/.ssh/config")).ok() ?? "")
     let far = far_folder()
     if far_of(far, state.root) is .Some((host, path)) { state.far_host = host; state.far_root = path }
@@ -169,6 +170,12 @@ pub fn prepare(o: Options) -> Driver needs { ts.Sys, std.sys.Fs, std.sys.Env, st
     d.read_own()
     d.status()
     d
+}
+
+priv fn files_in(entries: Vec<Entry>) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in entries { if !e.is_dir { out.push(e.path.clone()) } }
+    out
 }
 
 /// Everything outside the state: grammars, language servers and the running command.
@@ -778,6 +785,7 @@ pub fn Driver.watch(mut d: Driver, now: u64) needs { std.sys.Fs, std.sys.Clock }
     for e in list { if !e.is_dir && old.remove(e.path) is .None { d.reread.push(e.path.clone()) } }
     for path in old.keys_view() { d.reread.push(path.clone()) }
     d.store.send(.Tree(move list))
+    find_scripts(mut d.store.state.langs, d.reread)
 }
 
 /// The server for a file's language, started on first use.
