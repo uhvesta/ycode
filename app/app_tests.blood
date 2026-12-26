@@ -902,3 +902,44 @@ test "remembered symbols come back as they were" {
         while take_file(out.view_of()[0..n], mut at) is .Some((path, _, count)) { let b = Batch {}; b.open(path); take_rows(out.view_of()[0..n], mut at, count, true, mut b) }
     }
 }
+
+priv fn said(mut st: tca.Store<State, Action, Request>, mut c: Caller, method: str, params: str) -> str needs { std.sys.Fs } { answer_call(mut st, mut c, "{\"id\":1,\"method\":\"$method\",\"params\":$params}") }
+
+test "another tool sets breakpoints and shows where its program stopped" {
+    provide { std.os.Libc, std.sys.Host } {
+        let root = (try std.sys.Fs.resolve("samples/ember")).ok() ?? ""
+        let path = "$root/src/cache.rs"
+        let st = tca.Store.new<State, Action, Request>(State { root: root.clone(), ..sample() }, reduce)
+        let c = Caller {}
+        let mine = Caller { watches: true }
+        assert said(mut st, mut c, "hello", "{\"name\":\"claude\",\"root\":${quote("$root/src")}}") == "{\"id\":1,\"result\":{\"name\":\"ycode\",\"api\":1,\"root\":${quote(root)}}}\n"
+        assert said(mut st, mut c, "hello", "{\"root\":\"/elsewhere\"}").contains("\"error\"")
+        // A file without a tab has them too, and setting one twice doesn't take it away.
+        for _ in 0..2 { assert said(mut st, mut c, "add", "{\"breakpoints\":[{\"file\":\"src/cache.rs\",\"line\":3},{\"file\":${quote(path)},\"line\":5}]}").contains("\"line\":5,\"by\":\"claude\"") }
+        let all: Vec<(str, Vec<u64>)> = [(path.clone(), [2, 4])]
+        assert st.state.stops() == all
+        assert news_for(st.state, mut mine) is .Some(_) && news_for(st.state, mut mine) is .None
+        for bad in ["{\"file\":\"src/cache.rs\"}", "{\"file\":\"src/none.rs\",\"line\":1}", "{\"file\":\"../../README.md\",\"line\":1}", "{\"breakpoints\":7}", "[]", "null"] { assert said(mut st, mut c, "add", bad).contains("\"error\"") }
+        assert said(mut st, mut c, "fly", "{}").contains("no method fly") && answer_call(mut st, mut c, "nonsense").contains("\"error\"")
+        // They move with the text, and the person can take one away.
+        st.send(.OpenAt { path: path.clone(), at: Pos {} })
+        while st.next_request(0) is .Some(_) {}
+        st.send(.Loaded { path: path.clone(), text: "a\nb\nc\nd\ne" })
+        assert st.state.docs[0].breakpoints == [2, 4] && st.state.docs[0].placed.len() == 2
+        st.send(.Command(.Newline))
+        assert st.state.docs[0].breakpoints == [3, 5] && st.state.docs[0].placed[0] == (3, "claude")
+        st.send(.Command(.Go { how: .Down, extend: false }))
+        st.send(.Command(.Go { how: .Down, extend: false }))
+        st.send(.Command(.Breakpoint))
+        assert st.state.docs[0].breakpoints == [5] && st.state.docs[0].placed.len() == 1
+        st.send(.Command(.Breakpoint))
+        // Its own go with `clear`; the person's stay.
+        assert said(mut st, mut c, "clear", "{}").contains("\"line\":4,\"by\":null}]")
+        assert said(mut st, mut c, "stopped", "{\"file\":\"src/cache.rs\",\"line\":2,\"reason\":\"breakpoint\"}").contains("result")
+        assert st.state.visits == [Visit { by: "claude", path: path.clone(), line: 1, reason: "breakpoint" }]
+        c.keeps = false
+        let _ = said(mut st, mut c, "add", "{\"file\":\"src/cache.rs\",\"line\":1}")
+        see_out(mut st, c)
+        assert st.state.visits.is_empty() && st.state.docs[0].breakpoints == [3]
+    }
+}

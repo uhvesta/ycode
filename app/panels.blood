@@ -315,34 +315,62 @@ priv fn reviewed_files(s: State, c: Chrome, r: Review, mut v: ui.View<Action>) {
     v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.ScrollList(dy)), _ => .Pass } }
 }
 
-/// The open files' bookmarks, or their breakpoints.
+/// The open files' bookmarks, or every breakpoint.
 priv fn mark_list(s: State, c: Chrome, bookmarks: bool, mut v: ui.View<Action>) {
-    let any = false
-    for d in s.docs { if !(if bookmarks { d.bookmarks.is_empty() } else { d.breakpoints.is_empty() }) { any = true } }
-    if !any { empty(s, c, if bookmarks { "No Bookmarks" } else { "No Breakpoints" }, mut v); return }
+    // A file, its lines, who set them, and its place among the open ones.
+    let files: Vec<(str, Vec<u64>, Vec<(u64, str)>, Option<u64>)> = []
+    for i in 0..s.docs.len() {
+        let d = s.docs[i]
+        if bookmarks { files.push((d.path.clone(), d.bookmarks.clone(), [], .Some(i))) } else { files.push((d.path.clone(), d.breakpoints.clone(), d.placed.clone(), .Some(i))) }
+    }
+    if !bookmarks { for p in s.parked { if s.find_doc(p.path) is .None { files.push((p.path.clone(), p.lines.clone(), p.placed.clone(), .None)) } } }
+    files.retain { f => !f.1.is_empty() }
+    if files.is_empty() { empty(s, c, if bookmarks { "No Bookmarks" } else { "No Breakpoints" }, mut v); return }
     v.col("marks", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: 6.0 } }) { mut v =>
-        for k in 0..s.docs.len() {
-            let marks = if bookmarks { s.docs[k].bookmarks.clone() } else { s.docs[k].breakpoints.clone() }
-            if marks.is_empty() { continue }
-            file_header(s, c, s.docs[k].path, marks.len(), mut v, k)
+        for k in 0..files.len() {
+            let (path, marks, placed, open) = files[k].clone()
+            file_header(s, c, path, marks.len(), mut v, k)
             for line in marks {
-                if line >= s.docs[k].buffer.lines.len() { continue }
+                let words = if open is .Some(i) { if line >= s.docs[i].buffer.lines.len() { continue }; s.docs[i].buffer.lines[line].trim().clone() } else { "" }
+                let by = if placed.find_index({ p => p.0 == line }) is .Some(i) { placed[i].1.clone() } else { "" }
                 v.row_at("mark", k * 1000000 + line, ui.Box { w: .Fill, h: fixed(ROW) }) { mut v =>
                     write_right(mut v, 20.0, 0.0, 44.0, ROW, "${line + 1}", c.dim, 11.0)
-                    let text = fit(mut v, s.docs[k].buffer.lines[line].trim(), NAVIGATOR - 116.0, ink(12.0, 0))
-                    write(mut v, 72.0, 0.0, NAVIGATOR - 110.0, ROW, text, c.text, ink(12.0, 0))
-                    if !bookmarks { fill(mut v, NAVIGATOR - 38.0, 7.0, 20.0, 10.0, c.accent, 3.0) }
+                    let small = ink(11.0, 0)
+                    let who = fit(mut v, by, 90.0, small)
+                    let room = if who.is_empty() { 0.0 } else { v.measure_text(who, small) + 10.0 }
+                    let text = fit(mut v, words, NAVIGATOR - 116.0 - room, ink(12.0, 0))
+                    write(mut v, 72.0, 0.0, NAVIGATOR - 110.0 - room, ROW, text, c.text, ink(12.0, 0))
+                    if !who.is_empty() { write(mut v, NAVIGATOR - 38.0 - room, 0.0, room, ROW, who, c.agent, small) }
+                    if !bookmarks { fill(mut v, NAVIGATOR - 38.0, 7.0, 20.0, 10.0, if who.is_empty() { c.accent } else { c.agent }, 3.0) }
                     v.spacer("pad", fixed(1.0), .Fill)
                 }
-                v.on_click(.OpenAt { path: s.docs[k].path.clone(), at: Pos { line, col: 0 } })
+                v.on_click(.OpenAt { path: path.clone(), at: Pos { line, col: 0 } })
             }
         }
     }
 }
 
+/// Programs that other tools debug, where they have stopped.
+priv fn visitors(s: State, c: Chrome, mut v: ui.View<Action>) {
+    for i in 0..s.visits.len() {
+        let x = s.visits[i]
+        v.row_at("visit", i, ui.Box { w: .Fill, h: fixed(40.0) }) { mut v =>
+            fill(mut v, 14.0, 12.0, 16.0, 16.0, c.agent, 4.0)
+            let why = fit(mut v, if x.reason.is_empty() { x.by } else { "${x.by}: ${x.reason}" }, NAVIGATOR - 60.0, ink(12.5, 1))
+            write(mut v, 38.0, 5.0, NAVIGATOR - 50.0, 16.0, why, c.text, ink(12.5, 1))
+            write(mut v, 38.0, 20.0, NAVIGATOR - 50.0, 15.0, "${base_name(x.path)}:${x.line + 1}", c.dim, ink(11.0, 0))
+            v.spacer("pad", fixed(1.0), .Fill)
+        }
+        v.on_click(.OpenAt { path: x.path.clone(), at: Pos { line: x.line, col: 0 } })
+    }
+}
+
 priv fn process_list(s: State, c: Chrome, mut v: ui.View<Action>) {
-    if !(s.activity is .Building | .Running | .Testing) { empty(s, c, "Nothing Running", mut v); return }
+    let busy = s.activity is .Building | .Running | .Testing
+    if !busy && s.visits.is_empty() { empty(s, c, "Nothing Running", mut v); return }
     v.col("process", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: 6.0 } }) { mut v =>
+        visitors(s, c, mut v)
+        if !busy { return }
         v.row("row", ui.Box { w: .Fill, h: fixed(40.0), align: .Center, justify: .End, pad: ui.Insets { right: 10.0 } }) { mut v =>
             fill(mut v, 14.0, 12.0, 16.0, 16.0, c.ok, 4.0)
             write(mut v, 38.0, 5.0, 170.0, 16.0, s.project, c.text, ink(12.5, 1))

@@ -33,6 +33,8 @@ pub struct Doc {
     pub across: u64 = 0
     /// Marked lines. They move with the text around them.
     pub breakpoints: Vec<u64> = []
+    /// Those of them that another tool set, and which one.
+    pub placed: Vec<(u64, str)> = []
     pub bookmarks: Vec<u64> = []
     /// Folded blocks: the line that stays on show, and the last line hidden under it.
     pub folds: Vec<(u64, u64)> = []
@@ -125,6 +127,10 @@ pub struct Calls { pub incoming: bool, pub nodes: Vec<CallNode> = [], pub next_i
 /// list and are skipped when drawing.
 @derive(Eq, Show)
 pub struct Entry { pub path: str, pub name: str, pub depth: u64, pub is_dir: bool, pub open: bool = false }
+
+/// The breakpoints of a file without a tab.
+@derive(Eq, Show)
+pub struct Parked { pub path: str, pub lines: Vec<u64>, pub placed: Vec<(u64, str)> = [] }
 
 /// A line that a project search found, and the matching bytes in it.
 @derive(Eq, Show)
@@ -270,7 +276,9 @@ pub struct State {
     pub debug: Option<Session> = .None
     pub debug_scroll: f32 = 0.0
     /// The breakpoints of files that no tab has, and whether any of them count.
-    pub parked: Vec<(str, Vec<u64>)> = []
+    pub parked: Vec<Parked> = []
+    /// Where programs that other tools debug have stopped.
+    pub visits: Vec<Visit> = []
     pub stops_off: bool = false
     pub paste_patch: bool = false
     /// The terminals, at the bottom and beside the code, and which of each shows.
@@ -370,6 +378,13 @@ pub enum Action {
     Highlighted { path: str, rev: u64, paint: Paint }
     /// Symbols of files; `fresh` ones were never listed before.
     Scanned { files: Batch, fresh: bool }
+    /// Another tool sets a breakpoint, or takes one away.
+    Mark { path: str, line: u64, by: str, on: bool }
+    /// It takes away all that it set.
+    Unmark(str)
+    /// Its program stopped somewhere, or went on.
+    Visited(Visit)
+    VisitOver(str)
     /// How many files still wait to be read for their symbols.
     Indexing(u64)
     Diagnosed { path: str, list: Vec<Diagnostic> }
@@ -717,7 +732,7 @@ pub fn State.stops(s: State) -> Vec<(str, Vec<u64>)> {
     let out: Vec<(str, Vec<u64>)> = []
     if s.stops_off { return out }
     for d in s.docs { if !d.breakpoints.is_empty() { out.push((d.path.clone(), d.breakpoints.clone())) } }
-    for p in s.parked { if s.find_doc(p.0) is .None { out.push(p.clone()) } }
+    for p in s.parked { if s.find_doc(p.path) is .None { out.push((p.path.clone(), p.lines.clone())) } }
     out
 }
 

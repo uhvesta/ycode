@@ -78,7 +78,7 @@ pub fn new_window(o: Options, root: str, file: Option<Spot>, launcher: Vec<str>)
     match move child.detach() { .Ok(_) => (), .Err(e) => { let std.sys.IoDetachError { child, .. } = move e; std.sys.IoChild.abort(move child) } }
 }
 
-priv fn doors() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+pub fn doors() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
     let out: Vec<str> = []
     let .Some(list) = (try std.sys.Fs.list(door_folder())).ok() else { return out }
     for e in list { if e.name.ends_with(".sock") { out.push("${door_folder()}/${e.name}") } }
@@ -142,12 +142,17 @@ pub fn Door.close(move d: Door) needs { std.sys.Fs, std.sys.Net } {
 }
 
 /// Takes in the shells at the door: what is in this window's project opens here.
-pub fn Driver.greet(mut d: Driver, door: Door, mut guests: Vec<Guest>) needs { std.sys.Net, std.sys.Fs, std.sys.Clock } {
+pub fn Driver.greet(mut d: Driver, door: Door, mut guests: Vec<Guest>, mut calls: Vec<Call>) needs { std.sys.Net, std.sys.Fs, std.sys.Clock } {
     while move (try std.sys.Net.accept_nonblocking(door.listener)).ok() is .Some(fd) {
         let said = std.bytes.Bytes.new()
         let until = std.sys.Clock.now() + 100_000_000
-        while std.sys.Clock.now() < until && !std.text.from_utf8_lossy(said.view_of()).ends_with("\n\n") {
+        while std.sys.Clock.now() < until && (said.is_empty() || said.view_of()[0] != '{') && !std.text.from_utf8_lossy(said.view_of()).ends_with("\n\n") {
             if ((try std.sys.Net.readable(fd)).ok() ?? 0) > 0 { if ((try std.sys.Net.recv(fd, mut said)).ok() ?? 0) == 0 { break } } else { std.sys.Clock.sleep(std.time.millis(1)) }
+        }
+        // Another program that uses the API, which stays.
+        if !said.is_empty() && said.view_of()[0] == '{' {
+            if calls.len_linear() < MOST_CALLS { calls.push_linear(Call.new(move fd, move said)) } else { std.sys.Net.close_quiet(move fd) }
+            continue
         }
         let lines = std.text.from_utf8_lossy(said.view_of()).split("\n")
         let path = lines[0].clone()

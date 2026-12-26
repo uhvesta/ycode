@@ -65,6 +65,14 @@ ycode src/main.go:12:4
 A file goes to the window that has its project open, or starts one. A folder is a project. `--wait`
 returns when the file's tab closes, so `EDITOR="ycode --wait"` works for commit messages.
 
+## For agents
+
+![An agent's breakpoints](docs/agent.png)
+
+Agents and scripts can set breakpoints in an open window, see the ones you set, and show where a
+program they debug stopped: `ycode break add FILE:LINE --by claude`, or JSON over a local socket. See
+[docs/api.md](docs/api.md).
+
 ## Terminals
 
 ⌃` opens one at the bottom, ⌥⌃` beside the code, and ⇧⌘T another. They keep running when the window
@@ -185,6 +193,7 @@ changed, and loads only the grammars they need. That takes CPU time, all threads
 this repository, and from 3 s to 0.3 s for 672 Python files.
 
 What reading a project needed goes back to the system 1.5 seconds later: 34 MB of 85 for this repository.
+With 6,300 files and 300,000 symbols, all but 61 MB does, and a letter in Open Quickly takes 2 ms there.
 
 On an Apple silicon Mac, GitHub's runner with macOS 26, a small project takes 35 MB (`footprint`), and 10 ms of CPU in
 10 seconds at rest. A key is on its way to the screen in 11 ms, of which drawing is 9.

@@ -152,6 +152,8 @@ pub struct Chrome {
     pub warning: ui.Color
     pub ok: ui.Color
     pub folder: ui.Color
+    /// What another tool put there.
+    pub agent: ui.Color
 }
 
 pub fn Chrome.of(dark: bool) -> Chrome {
@@ -162,7 +164,7 @@ pub fn Chrome.of(dark: bool) -> Chrome {
             text: c(0xDFDFE0), dim: c(0x9A999D), faint: c(0x6A696D), accent: c(0x0A84FF), row: c(0x0059D1),
             pill: c(0x47464B), hover: c(0x414045),
             popup: c(0x323136), popup_line: c(0x55545A), error: c(0xFF5F57), warning: c(0xF5C543), ok: c(0x32D74B),
-            folder: c(0x5AA7E8),
+            folder: c(0x5AA7E8), agent: c(0xAF52DE),
         }
     }
     Chrome {
@@ -170,6 +172,6 @@ pub fn Chrome.of(dark: bool) -> Chrome {
         text: c(0x262626), dim: c(0x6E6D72), faint: c(0xA3A2A7), accent: c(0x007AFF), row: c(0x0063E1),
         pill: c(0xE4E3E7), hover: c(0xDFDEE2),
         popup: c(0xF5F4F6), popup_line: c(0xC4C3C7), error: c(0xE0383E), warning: c(0xE2A400), ok: c(0x28A745),
-        folder: c(0x3D9BE9),
+        folder: c(0x3D9BE9), agent: c(0x9B4DCA),
     }
 }

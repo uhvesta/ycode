@@ -76,6 +76,7 @@ priv fn say(text: str) needs { std.sys.Stdio } {
 priv const HELP: str = "ycode [FILE[:LINE[:COLUMN]] | FOLDER | HOST:FOLDER]...   open in the window that has it, or a new one
 ycode --wait FILE         return once the file's tab is closed, for EDITOR
 ycode review [PATCH | - | BRANCH] [FOLDER]
+ycode break ...           breakpoints, for agents and scripts; see `ycode break help`
 ycode hold ...            terminal sessions; see `ycode hold help`
 "
 
@@ -84,6 +85,7 @@ priv fn start_up() -> u8 needs { Host } {
     let args = std.os.args()
     let launcher: Vec<str> = [(try std.sys.Process.self_path()).ok() ?? "ycode", "hold"]
     if !args.is_empty() && args[0] == "hold" { return hold.command(args.slice(1, args.len()), launcher) }
+    if !args.is_empty() && args[0] == "break" { return break_command(args.slice(1, args.len())) }
     if !args.is_empty() && args[0] == "far" { return far_command(args.slice(1, args.len())) }
     if args.contains("--help") || args.contains("-h") { std.sys.Stdio.write_out(std.bytes.of_str(HELP)) catch { _ => () }; return 0 }
     let o = parse_options(args)
@@ -1231,8 +1233,10 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { std.sys.Stdio, ui.WindowHo
     let door: Vec<Door> = Vec.new_linear()
     if move open_door() is .Some(x) { door.push_linear(move x) }
     let guests: Vec<Guest> = Vec.new_linear()
+    let calls: Vec<Call> = Vec.new_linear()
     defer {
         for g in move guests { let Guest { fd, .. } = move g; std.sys.Net.close_quiet(move fd) }
+        for x in move calls { x.close() }
         for x in move door { x.close() }
     }
     let editor_id = ui.key("root").child("window").child("middle").child("editor")
@@ -1274,6 +1278,7 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { std.sys.Stdio, ui.WindowHo
                 for fd in d.term_fds() { sh.fd(fd, .Tick) }
                 if moved { sh.at("focus", 0, .Tick) }
                 for i in 0..door.len_linear() { sh.fd(door[i].raw_fd(), .Tick) }
+                for i in 0..calls.len_linear() { sh.fd(calls[i].raw_fd(), .Tick) }
             },
             { _, _, mut v => if measured { draw(d.store.state, mut v) } },
             { mut all, move msg, mut cmds =>
@@ -1323,7 +1328,8 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { std.sys.Stdio, ui.WindowHo
         worked = works
         if !works && quiet is .Some(at) && now() >= at { quiet = .None; d.remember_symbols(); ts.tidy() }
         look = d.watch_mouse(mut mouser, now())
-        for i in 0..door.len_linear() { d.greet(door[i], mut guests) }
+        for i in 0..door.len_linear() { d.greet(door[i], mut guests, mut calls) }
+        d.hear_calls(mut calls)
         d.see_off(mut guests, false)
         d.watch(now())
         d.tick_terms(now())

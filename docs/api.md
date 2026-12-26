@@ -1,0 +1,77 @@
+# The window's API
+
+Other programs can set breakpoints in an open ycode window, hear when they change, and show where a
+program they debug has stopped. It is made for agents: an MCP server that debugs can let the person
+see what it does, and use the breakpoints that the person sets.
+
+What another tool set is purple and has its name beside it. The person can take it away like any
+other, and Run stops at it too.
+
+## From a shell
+
+```bash
+ycode break add src/cache.rs:24 src/lib.rs:3 --by claude
+```
+
+`ycode break` lists every breakpoint as JSON, `ycode break remove FILE:LINE` takes some away, and
+`ycode break clear --by claude` takes away what that name set. `ycode FILE:LINE` opens a place.
+It exits with 1 when no window has the project open.
+
+## Over the socket
+
+Each window listens on a Unix socket, `~/.local/state/ycode/PID.sock` (in `$XDG_STATE_HOME/ycode` if
+that is set). Only the user who runs the window can open it. Connect to each `*.sock` there and say
+`hello` with your project's folder; the window that has it answers with a result, others with an
+error. A socket that refuses the connection was left by a window that was killed.
+
+Messages are JSON objects, one a line, both ways. A request has an `id`, a `method` and `params`;
+its answer has the same `id` and either a `result` or an `error`, which is text. Lines count from 1.
+A file is a full path or one relative to the project, and must be in the project.
+
+The API is on the machine that shows the window. A project on another machine is a copy here, which is
+the `root` that `hello` answers with, so say file names relative to it.
+
+```json
+{"id":1,"method":"hello","params":{"name":"claude","root":"/home/me/ember","keep":false}}
+{"id":1,"result":{"name":"ycode","api":1,"root":"/home/me/ember"}}
+{"id":2,"method":"add","params":{"breakpoints":[{"file":"src/cache.rs","line":24}]}}
+{"id":2,"result":{"active":true,"breakpoints":[{"file":"/home/me/ember/src/cache.rs","line":24,"by":"claude"}]}}
+```
+
+| Method | Params | What it does |
+|---|---|---|
+| `hello` | `name`, `root`, `keep` | Says who you are. With `keep` false, your breakpoints go when you disconnect |
+| `breakpoints` | | Answers with every breakpoint. `by` is null for one that the person set |
+| `add` | `breakpoints`, or `file` and `line` | Sets them. One that is there already stays whose it is |
+| `remove` | the same | Takes them away, whoever set them |
+| `clear` | | Takes away all that your name set |
+| `watch` | | From now on you hear of every change, the person's and your own |
+| `stopped` | `file`, `line`, `reason`, `show` | Marks where your program stopped. With `show` true the window goes there |
+| `running` | | Your program went on, or ended |
+| `open` | `file`, `line` | Opens a file |
+
+`add`, `remove`, `clear` and `watch` answer with every breakpoint, as `breakpoints` does. `active` is
+false while the person has breakpoints switched off.
+
+After `watch`, the window sends this whenever the breakpoints differ from what it last told you. It
+has no `id`, and it moves with the text: a line added above a breakpoint changes its number.
+
+```json
+{"method":"breakpoints","params":{"active":true,"breakpoints":[]}}
+```
+
+What `stopped` marked goes when you disconnect. A caller that doesn't read its answers is
+disconnected.
+
+## In an MCP server that debugs
+
+Connect when a session starts, and go on without the window if there is none. Then:
+
+- **Breakpoints set or removed by the agent:** `add` or `remove`, with the lines that the debugger
+  settled on.
+- **The program stops:** `stopped`, with the innermost frame that is in the project.
+- **It goes on or ends:** `running`.
+- **A `breakpoints` message comes:** set or remove in the debugger what the person changed.
+
+Conditions, hit counts, log points and watchpoints aren't shown, and Run in ycode stops at such a
+breakpoint every time.

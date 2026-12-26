@@ -194,6 +194,14 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             s.index.take(files)
             if s.palette is .Some(p) && p.mode is .Files && !p.query.is_empty() { refill(mut s) }
         }
+        .Mark { path, line, by, on } => mark(mut s, path, line, by, on)
+        .Unmark(by) => {
+            for d in mut s.docs { let (lines, placed) = without(d.breakpoints, d.placed, by); d.breakpoints = lines; d.placed = placed }
+            for p in mut s.parked { let (lines, placed) = without(p.lines, p.placed, by); p.lines = lines; p.placed = placed }
+            s.parked.retain { p => !p.lines.is_empty() }
+        }
+        .Visited(at) => { s.visits.retain { x => x.by != at.by }; s.visits.push(move at) }
+        .VisitOver(by) => s.visits.retain { x => x.by != by }
         .Diagnosed { path, list } => {
             if list.is_empty() { let _ = s.diagnostics.remove(path) } else { s.diagnostics.insert(path.clone(), move list) }
         }
@@ -508,6 +516,9 @@ priv fn edit(mut s: State, mut fx: tca.Effect<Action, Request>, change: (mut Buf
     let kept = if bare && start.col == 0 && now > lines { start.line } else { start.line + 1 }
     if now != lines {
         s.docs[s.active].breakpoints = moved(s.docs[s.active].breakpoints, kept, lines, now)
+        let placed: Vec<(u64, str)> = []
+        for p in s.docs[s.active].placed { let to = moved_line(p.0, kept, lines, now); if placed.find_index({ q => q.0 == to }) is .None { placed.push((to, p.1.clone())) } }
+        s.docs[s.active].placed = placed
         s.docs[s.active].bookmarks = moved(s.docs[s.active].bookmarks, kept, lines, now)
     }
     if now != lines && !s.docs[s.active].folds.is_empty() {
@@ -566,6 +577,34 @@ priv fn activate(mut s: State, i: u64) {
     refresh_find(mut s)
 }
 
+/// Sets a breakpoint for another tool, or takes one away. One that stands already stays whose it is.
+priv fn mark(mut s: State, path: str, line: u64, by: str, on: bool) {
+    let i = s.find_doc(path)
+    if i is .None && s.parked.find_index({ p => p.path == path }) is .None { s.parked.push(Parked { path: path.clone(), lines: [] }) }
+    let k = s.parked.find_index({ p => p.path == path }) ?? 0
+    let (lines, placed) = match i { .Some(i) => (s.docs[i].breakpoints.clone(), s.docs[i].placed.clone()), .None => (s.parked[k].lines.clone(), s.parked[k].placed.clone()) }
+    // A line past the end of an open file isn't one.
+    let fits = match i { .Some(i) => line < s.docs[i].buffer.lines.len(), .None => true }
+    if on != lines.contains(line) && (fits || !on) {
+        lines = toggled(lines, line)
+        placed.retain { p => p.0 != line }
+        if on { placed.push((line, by.clone())) }
+    }
+    if i is .Some(i) { s.docs[i].breakpoints = lines; s.docs[i].placed = placed } else {
+        s.parked[k].lines = lines
+        s.parked[k].placed = placed
+        s.parked.retain { p => !p.lines.is_empty() }
+    }
+}
+
+/// Breakpoints without those that `by` set.
+priv fn without(lines: Vec<u64>, placed: Vec<(u64, str)>, by: str) -> (Vec<u64>, Vec<(u64, str)>) {
+    let left = lines.clone()
+    let others: Vec<(u64, str)> = []
+    for p in placed { if p.1 == by { left.retain { x => x != p.0 } } else { others.push(p.clone()) } }
+    (left, others)
+}
+
 /// Closes a tab, saving it first so no edit is lost.
 priv fn close(mut s: State, i: u64, mut fx: tca.Effect<Action, Request>) {
     if i < s.docs.len() && s.docs[i].buffer.is_dirty() {
@@ -573,8 +612,8 @@ priv fn close(mut s: State, i: u64, mut fx: tca.Effect<Action, Request>) {
     }
     if i < s.docs.len() {
         let path = s.docs[i].path.clone()
-        s.parked.retain { p => p.0 != path }
-        if !s.docs[i].breakpoints.is_empty() { s.parked.push((path, s.docs[i].breakpoints.clone())) }
+        s.parked.retain { p => p.path != path }
+        if !s.docs[i].breakpoints.is_empty() { s.parked.push(Parked { path, lines: s.docs[i].breakpoints.clone(), placed: s.docs[i].placed.clone() }) }
     }
     if s.docs.try_remove(i) is .None { return }
     if s.active > i || s.active >= s.docs.len() { s.active = s.active.saturating_sub(1) }
@@ -613,9 +652,10 @@ priv fn loaded(mut s: State, path: str, text: str, mut fx: tca.Effect<Action, Re
         }
         let _ = try s.docs.insert(last, move doc)
         // Its breakpoints come back with it, but for those past its end.
-        if s.parked.find_index({ p => p.0 == path }) is .Some(i) {
-            for line in s.parked[i].1.clone() { if line < s.docs[last].buffer.lines.len() { s.docs[last].breakpoints.push(line) } }
-            s.parked.retain { p => p.0 != path }
+        if s.parked.find_index({ p => p.path == path }) is .Some(i) {
+            for line in s.parked[i].lines.clone() { if line < s.docs[last].buffer.lines.len() { s.docs[last].breakpoints.push(line) } }
+            s.docs[last].placed = s.parked[i].placed.clone()
+            s.parked.retain { p => p.path != path }
         }
     }
     activate(mut s, s.find_doc(path) ?? 0)
@@ -794,6 +834,7 @@ priv fn pointer(mut s: State, press: Press, x: f32, y: f32, mut fx: tca.Effect<A
     }
     if press is .Down { .. } && x < gutter - 8.0 {
         s.docs[i].breakpoints = toggled(s.docs[i].breakpoints, line)
+        s.docs[i].placed.retain { p => p.0 != line }
         return
     }
     if press is .Down { .. } && s.docs[i].folds.find_index({ f => f.0 == line }) is .Some(k) {
@@ -1532,7 +1573,11 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
         .Reveal => reveal(mut s)
         .Save => save(mut s, mut fx)
         .Quit => ()
-        .Breakpoint => if has_doc { s.docs[s.active].breakpoints = toggled(s.docs[s.active].breakpoints, s.docs[s.active].buffer.cursor.line) }
+        .Breakpoint => if has_doc {
+            let line = s.docs[s.active].buffer.cursor.line
+            s.docs[s.active].breakpoints = toggled(s.docs[s.active].breakpoints, line)
+            s.docs[s.active].placed.retain { p => p.0 != line }
+        }
         .Bookmark => if has_doc { s.docs[s.active].bookmarks = toggled(s.docs[s.active].bookmarks, s.docs[s.active].buffer.cursor.line) }
         .Find => {
             let seed = if has_doc && s.docs[s.active].buffer.cursor.line == s.docs[s.active].buffer.anchor.line { s.docs[s.active].buffer.selected() } else { "" }

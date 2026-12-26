@@ -1,0 +1,241 @@
+/// What other programs can say to a window, over the socket that `ycode FILE` uses too: an agent's
+/// debugger shows its breakpoints and where its program stopped. docs/api.md describes it.
+namespace ycode
+
+pub const API_VERSION: u64 = 1
+
+/// Where a program that another tool debugs has stopped.
+@derive(Eq, Show)
+pub struct Visit { pub by: str, pub path: str, pub line: u64, pub reason: str }
+
+/// A program at the other end of the socket.
+pub struct Caller {
+    /// What it goes by. The breakpoints it sets carry this.
+    pub name: str = "agent"
+    /// Whether it hears of every change to the breakpoints, and what it heard last.
+    pub watches: bool = false
+    pub told: str = ""
+    /// Whether its breakpoints stay when it goes.
+    pub keeps: bool = true
+}
+
+/// Every breakpoint as JSON, by file and line. Lines count from 1.
+pub fn breakpoints_json(s: State) -> str {
+    let list: Vec<str> = []
+    for d in s.docs { for line in d.breakpoints { list.push(one_json(d.path, line, d.placed)) } }
+    for p in s.parked { if s.find_doc(p.path) is .None { for line in p.lines { list.push(one_json(p.path, line, p.placed)) } } }
+    "{\"active\":${!s.stops_off},\"breakpoints\":[${std.text.join(list, ",")}]}"
+}
+
+priv fn one_json(path: str, line: u64, placed: Vec<(u64, str)>) -> str {
+    let by = match placed.find_index({ p => p.0 == line }) { .Some(i) => quote(placed[i].1), .None => "null" }
+    "{\"file\":${quote(path)},\"line\":${line + 1},\"by\":$by}"
+}
+
+/// A file of the project and a line in it, from 0.
+priv fn target(s: State, v: std.json.Value) -> (str, u64) needs { std.sys.Fs } fails { Lost } {
+    let file = field_str(v, "file")
+    let line = field_u64(v, "line")
+    if file.is_empty() { fail Lost.Because("file is missing") }
+    if line == 0 { fail Lost.Because("line is missing; lines count from 1") }
+    let whole = if file.starts_with("/") { file } else { "${s.root}/$file" }
+    let .Some(path) = (try std.sys.Fs.resolve(whole)).ok() else { fail Lost.Because("no file at $whole") }
+    // A missing file resolves too, as long as its folder is there.
+    if !here(path) { fail Lost.Because("no file at $path") }
+    if !path.starts_with("${s.root}/") { fail Lost.Because("$path is not in ${s.root}") }
+    (path, line - 1)
+}
+
+/// The places that a request names: `breakpoints`, or a single `file` and `line`.
+priv fn targets(s: State, v: std.json.Value) -> Vec<(str, u64)> needs { std.sys.Fs } fails { Lost } {
+    let out: Vec<(str, u64)> = []
+    if v.get_view("breakpoints") is .Some(list) {
+        if !list.is_array() { fail Lost.Because("breakpoints must be a list") }
+        for i in 0..list.len() { if list.at_view(i) is .Some(x) { out.push(target(s, x)?) } }
+    } else { out.push(target(s, v)?) }
+    out
+}
+
+/// Does what `method` asks, and returns the result as JSON.
+priv fn carry_out(mut st: tca.Store<State, Action, Request>, mut c: Caller, method: str, v: std.json.Value) -> str needs { std.sys.Fs } fails { Lost } {
+    match method {
+        "hello" => {
+            let root = field_str(v, "root")
+            if !root.is_empty() {
+                let whole = (try std.sys.Fs.resolve(root)).ok() ?? root
+                if whole != st.state.root && !whole.starts_with("${st.state.root}/") { fail Lost.Because("this window has ${st.state.root}") }
+            }
+            if !field_str(v, "name").is_empty() { c.name = printable(field_str(v, "name")) }
+            if v.get_view("keep") is .Some(k) { c.keeps = k.as_bool() ?? true }
+            return "{\"name\":\"ycode\",\"api\":$API_VERSION,\"root\":${quote(st.state.root)}}"
+        }
+        "breakpoints" => ()
+        "add" | "remove" => for t in targets(st.state, v)? { st.send(.Mark { path: t.0.clone(), line: t.1, by: c.name.clone(), on: method == "add" }) }
+        "clear" => st.send(.Unmark(c.name.clone()))
+        "watch" => c.watches = true
+        "open" => { let (path, line) = target(st.state, v)?; st.send(.OpenAt { path, at: Pos { line, col: 0 } }); return "{}" }
+        "stopped" => {
+            let (path, line) = target(st.state, v)?
+            st.send(.Visited(Visit { by: c.name.clone(), path: path.clone(), line, reason: printable(field_str(v, "reason")) }))
+            if v.get_view("show") is .Some(x) && (x.as_bool() ?? false) { st.send(.OpenAt { path, at: Pos { line, col: 0 } }) }
+            return "{}"
+        }
+        "running" => { st.send(.VisitOver(c.name.clone())); return "{}" }
+        _ => fail Lost.Because("there is no method $method; there is: hello, breakpoints, add, remove, clear, watch, stopped, running, open")
+    }
+    breakpoints_json(st.state)
+}
+
+/// Answers one line that a caller sent.
+pub fn answer_call(mut st: tca.Store<State, Action, Request>, mut c: Caller, line: str) -> str needs { std.sys.Fs } {
+    let v = (try std.json.Value.parse(line)).ok() ?? .Null
+    let id = match v.get_view("id") { .Some(x) => x.encode(), .None => "null" }
+    if !v.is_object() { return "{\"id\":null,\"error\":\"not a JSON object\"}\n" }
+    let params: std.json.Value = .Null
+    if v.get_view("params") is .Some(p) { params = p.to_owned() }
+    match try carry_out(mut st, mut c, field_str(v, "method"), params) {
+        .Ok(result) => "{\"id\":$id,\"result\":$result}\n"
+        .Err(Lost.Because(why)) => "{\"id\":$id,\"error\":${quote(why)}}\n"
+    }
+}
+
+/// What a caller that watches should hear, if anything changed since the last time.
+pub fn news_for(s: State, mut c: Caller) -> Option<str> {
+    if !c.watches { return .None }
+    let now = breakpoints_json(s)
+    if now == c.told { return .None }
+    c.told = now.clone()
+    .Some("{\"method\":\"breakpoints\",\"params\":$now}\n")
+}
+
+/// Forgets what only stood while the caller was there.
+pub fn see_out(mut st: tca.Store<State, Action, Request>, c: Caller) {
+    st.send(.VisitOver(c.name.clone()))
+    if !c.keeps { st.send(.Unmark(c.name.clone())) }
+}
+
+// ---- The window's side of the socket
+
+pub linear struct Call { fd: std.os.Fd, heard: std.bytes.Bytes, who: Caller, rev: u64 }
+
+pub const MOST_CALLS: u64 = 32
+priv const MOST_HEARD: u64 = 4_000_000
+
+pub fn Call.new(move fd: std.os.Fd, move heard: std.bytes.Bytes) -> Call needs { std.sys.Net } {
+    let _ = try std.sys.Net.set_nonblocking(fd, true)
+    Call { fd, heard, who: Caller {}, rev: 0 }
+}
+
+pub fn Call.raw_fd(c: Call) -> i32 { c.fd.borrow().raw_fd() }
+
+pub fn Call.close(move c: Call) needs { std.sys.Net } {
+    let Call { fd, .. } = move c
+    std.sys.Net.close_quiet(move fd)
+}
+
+/// Takes in what every caller said. One that went, or doesn't read its answers, is let go.
+pub fn Driver.hear_calls(mut d: Driver, mut calls: Vec<Call>) needs { std.sys.Net, std.sys.Fs } {
+    let i: u64 = 0
+    while i < calls.len_linear() {
+        let gone = false
+        loop {
+            let part = std.bytes.Bytes.new()
+            match try std.sys.Net.recv(calls[i].fd, mut part) {
+                .Ok(n) => if n == 0 { gone = true; break }
+                .Err(_) => break
+            }
+            calls[i].heard.push_bytes(part.view_of())
+            if calls[i].heard.len() > MOST_HEARD { gone = true; break }
+        }
+        // What was said before going still counts.
+        let text = std.text.from_utf8_lossy(calls[i].heard.view_of())
+        let from: u64 = 0
+        while (try text.find_from("\n", from)).ok() is .Some(at) {
+            let line = text[from..at].trim().clone()
+            from = at + 1
+            if line.is_empty() { continue }
+            let answer = answer_call(mut d.store, mut calls[i].who, line)
+            if !gone && (try std.sys.Net.send(calls[i].fd, std.bytes.of_str(answer))) is .Err(_) { gone = true }
+        }
+        if from > 0 {
+            let rest = std.bytes.Bytes.new()
+            rest.push_str(text[from..])
+            calls[i].heard = move rest
+        }
+        if !gone && calls[i].rev != d.store.rev {
+            calls[i].rev = d.store.rev
+            if news_for(d.store.state, mut calls[i].who) is .Some(news) { if (try std.sys.Net.send(calls[i].fd, std.bytes.of_str(news))) is .Err(_) { gone = true } }
+        }
+        if !gone { i += 1; continue }
+        see_out(mut d.store, calls[i].who)
+        match try calls.remove(i) { .Ok(c) => c.close(), .Err(_) => return }
+    }
+}
+
+// ---- The shell's side
+
+/// The socket of the window that has the project with `folder` in it.
+priv fn reach(folder: str, name: str) -> Option<std.os.Fd> needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    for door in doors() {
+        let .Some(fd) = (try std.sys.Unix.connect(door)).ok() else { continue }
+        let said = ask(fd, "{\"id\":0,\"method\":\"hello\",\"params\":{\"root\":${quote(folder)},\"name\":${quote(name)}}}")
+        if said is .Some(text) && !text.contains("\"error\"") { return .Some(fd) }
+        std.sys.Net.close_quiet(move fd)
+    }
+    .None
+}
+
+/// Sends a line and waits for the one that answers it.
+priv fn ask(fd: std.os.Fd, line: str) -> Option<str> needs { std.sys.Net, std.sys.Clock } {
+    if (try std.sys.Net.send(fd, std.bytes.of_str("$line\n"))) is .Err(_) { return .None }
+    let heard = std.bytes.Bytes.new()
+    let until = std.sys.Clock.now() + 3_000_000_000
+    while std.sys.Clock.now() < until {
+        if ((try std.sys.Net.readable(fd)).ok() ?? 0) == 0 { std.sys.Clock.sleep(std.time.millis(1)); continue }
+        if ((try std.sys.Net.recv(fd, mut heard)).ok() ?? 0) == 0 { return .None }
+        if heard.view_of()[heard.len() - 1] == '\n' { return .Some(std.text.from_utf8_lossy(heard.view_of()).trim().clone()) }
+    }
+    .None
+}
+
+pub const BREAK_HELP: str = "ycode break                        list the breakpoints of the project's window, as JSON
+ycode break add FILE:LINE...       set some
+ycode break remove FILE:LINE...    remove some
+ycode break clear                  remove those that --by NAME set
+  --by NAME                        who does this (default: agent)
+"
+
+/// `ycode break …`: the breakpoints of the window that has the folder this runs in, or the file.
+pub fn break_command(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio } {
+    let bare: Vec<str> = []
+    let name = "agent"
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] == "--by" && i + 1 < args.len() { name = args[i + 1].clone(); i += 1 } else { bare.push(args[i].clone()) }
+        i += 1
+    }
+    let verb = if bare.is_empty() { "list" } else { bare[0].clone() }
+    if !(verb is "list" | "add" | "remove" | "clear") || (bare.len() < 2 && (verb is "add" | "remove")) { let _ = try std.sys.Stdio.write_out(BREAK_HELP); return 2 }
+    let folder = (try std.sys.Fs.resolve(".")).ok() ?? "."
+    let params = "{}"
+    if verb is "add" | "remove" {
+        let list: Vec<str> = []
+        for text in bare.slice(1, bare.len()) {
+            let spot = spot_of(text)
+            let .Some(path) = (try std.sys.Fs.resolve(spot.path)).ok() else { std.sys.Stdio.eprintln("ycode: no file at ${spot.path}"); return 1 }
+            if !here(path) { std.sys.Stdio.eprintln("ycode: no file at ${spot.path}"); return 1 }
+            if spot.line == 0 { std.sys.Stdio.eprintln("ycode: $text has no line; write FILE:LINE"); return 1 }
+            folder = folder_of(path)
+            list.push("{\"file\":${quote(path)},\"line\":${spot.line}}")
+        }
+        params = "{\"breakpoints\":[${std.text.join(list, ",")}]}"
+    }
+    let .Some(fd) = reach(folder, name) else { std.sys.Stdio.eprintln("ycode: no window has $folder open"); return 1 }
+    let said = ask(fd, "{\"id\":1,\"method\":\"${if verb == "list" { "breakpoints" } else { verb }}\",\"params\":$params}")
+    std.sys.Net.close_quiet(move fd)
+    let .Some(text) = said else { std.sys.Stdio.eprintln("ycode: the window didn't answer"); return 1 }
+    let v = (try std.json.Value.parse(text)).ok() ?? .Null
+    if v.get_view("result") is .Some(r) { let _ = try std.sys.Stdio.write_out("${r.encode()}\n"); return 0 }
+    std.sys.Stdio.eprintln("ycode: ${field_str(v, "error")}")
+    1
+}
