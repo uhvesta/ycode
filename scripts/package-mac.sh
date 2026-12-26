@@ -3,35 +3,49 @@
 #
 #   scripts/package-mac.sh VERSION
 #
-# Needs a Mac with Blood on the PATH, and the grammars that scripts/grammars.sh builds.
+# Runs on a Mac with Apple silicon, or on Linux with BLOOD_CC=$PWD/scripts/cc, MACOS_SDK (see
+# scripts/mac-sdk.sh), LLVM 19 with lld, and rcodesign. Run scripts/grammars.sh first.
 set -euo pipefail
 
 version=${1:?usage: scripts/package-mac.sh VERSION}
 cd "$(dirname "$0")/.."
-[ "$(uname -sm)" = "Darwin arm64" ] || { echo "This needs a Mac with Apple silicon." >&2; exit 1; }
-[ -f resources/grammars/blood.dylib ] || { echo "Run scripts/grammars.sh first." >&2; exit 1; }
+[ -f resources/grammars/blood.dylib ] || { echo "Run scripts/grammars.sh first, on Linux with MACOS_SDK set." >&2; exit 1; }
+
+case $(uname -sm) in
+  "Darwin arm64")
+    otool=otool
+    sign() { codesign --force --sign - "$1"; }
+    pack() { ditto -c -k --keepParent "$1" "$2"; }
+    ;;
+  Linux*)
+    otool=llvm-otool-19
+    sign() { rcodesign sign "$1" >/dev/null; }
+    pack() { (cd "$(dirname "$1")" && zip -qry "$2" "$(basename "$1")"); }
+    ;;
+  *) echo "This needs Linux, or a Mac with Apple silicon." >&2; exit 1 ;;
+esac
 
 app=$PWD/dist/ycode.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-(cd app && blood build --release -o "$app/Contents/MacOS/ycode-bin")
+(cd app && blood build --release --target macos-arm64 -o "$app/Contents/MacOS/ycode-bin")
 cp packaging/mac/launch "$app/Contents/MacOS/ycode"
 chmod 755 "$app/Contents/MacOS/ycode"
 cp -R resources/. packaging/mac/icon.icns "$app/Contents/Resources/"
+rm -f "$app"/Contents/Resources/grammars/*.so
 cp treesitter/vendor/tree-sitter/LICENSE "$app/Contents/Resources/grammars/licenses/tree-sitter"
 
 # The oldest macOS that the compiler built for.
-minimum=$(vtool -show-build "$app/Contents/MacOS/ycode-bin" | awk '$1 == "minos" { print $2; exit }')
-sed -e "s/VERSION/$version/" -e "s/MINIMUM/${minimum:-14.0}/" packaging/mac/Info.plist > "$app/Contents/Info.plist"
-plutil -lint "$app/Contents/Info.plist"
+minimum=$("$otool" -l "$app/Contents/MacOS/ycode-bin" | awk '$1 == "minos" { print $2; exit }')
+sed -e "s/VERSION/$version/" -e "s/MINIMUM/${minimum:?no minimum macOS in the program}/" packaging/mac/Info.plist > "$app/Contents/Info.plist"
+python3 -c 'import plistlib, sys; plistlib.load(open(sys.argv[1], "rb"))' "$app/Contents/Info.plist"
 
 # Signed ad hoc: Apple silicon runs nothing unsigned.
-find "$app/Contents/Resources" -name '*.dylib' -exec codesign --force --sign - {} +
-codesign --force --sign - "$app/Contents/MacOS/ycode-bin"
-codesign --force --sign - "$app"
-codesign --verify --deep --strict "$app"
+for lib in "$app"/Contents/Resources/grammars/*.dylib; do sign "$lib"; done
+sign "$app/Contents/MacOS/ycode-bin"
+sign "$app"
 
 zip=$PWD/dist/ycode-$version-macos_arm64.zip
 rm -f "$zip"
-ditto -c -k --keepParent "$app" "$zip"
+pack "$app" "$zip"
 echo "$zip"

@@ -38,15 +38,10 @@ cd app && blood build -o ../build/ycode && cd ..
 It finds `resources/` beside `build/`; elsewhere, set `YCODE_RESOURCES`.
 
 **Linux.** The `ui` 0.0.23 package holds inline assembly that `blood build` tells clang to refuse. Until
-the next release, point `BLOOD_CC` at a wrapper that drops that flag:
+the next release, build with clang 19 and `export BLOOD_CC=$PWD/scripts/cc`, which drops that flag.
 
-```bash
-#!/usr/bin/env bash
-args=(); for a in "$@"; do [ "$a" = -fno-gnu-inline-asm ] || args+=("$a"); done
-exec clang-19 "${args[@]}"
-```
-
-It has only been built and run on Linux. macOS should work and is untested.
+**macOS.** The app for Apple silicon is built and tested on Linux, then installed with Homebrew and
+opened on a Mac, on every push. `scripts/package-mac.sh` builds it, on either system.
 
 ## From a shell
 

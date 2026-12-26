@@ -1,4 +1,4 @@
-# Builds the Mac app, tries it as Homebrew would install it, and keeps the zip. A tag such as v0.1.0
+# Builds the Mac app on Linux, tries it on a Mac as Homebrew would install it, and keeps the zip. A tag such as v0.1.0
 # also publishes it: the zip goes into a release here, and the cask into uhvesta/homebrew-tap.
 #
 # The tap takes pushes from a deploy key, in the secret HOMEBREW_TAP_DEPLOY_KEY. Without it the
@@ -16,15 +16,12 @@ concurrency:
   group: mac-${{ github.ref }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 jobs:
+  # Tested and built on Linux, for a tenth of a Mac runner's price.
   app:
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
     outputs:
       version: ${{ steps.version.outputs.version }}
-    env:
-      HOMEBREW_NO_AUTO_UPDATE: "1"
-      HOMEBREW_NO_INSTALL_CLEANUP: "1"
-      HOMEBREW_NO_ENV_HINTS: "1"
     steps:
       - uses: actions/checkout@v5
       - id: version
@@ -32,29 +29,60 @@ jobs:
           case $GITHUB_REF in refs/tags/v*) version=${GITHUB_REF#refs/tags/v} ;; *) version=0.0.0 ;; esac
           [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "A tag is v1.2.3, not $GITHUB_REF" >&2; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "BLOOD_CC=$PWD/scripts/cc" >> "$GITHUB_ENV"
+          echo "MACOS_SDK=$RUNNER_TEMP/macos.sdk" >> "$GITHUB_ENV"
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends clang-19 lld-19 llvm-19 libarchive-tools zip
+          mkdir -p "$HOME/.local/bin"
+          ln -s /usr/bin/ld64.lld-19 "$HOME/.local/bin/ld64.lld"
+          file=apple-codesign-0.29.0-x86_64-unknown-linux-musl
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/$file.tar.gz" "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/$file.tar.gz"
+          echo "dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002  $RUNNER_TEMP/$file.tar.gz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/$file.tar.gz" -C "$HOME/.local/bin" --strip-components=1 "$file/rcodesign"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       # v0.0.23, the version that workspace.blood names.
       - uses: anomalyco/blood/.github/actions/setup-blood@f3fc22cb0beab5bef698feaf274a7d472deb61af
+      - uses: actions/cache@v5
+        id: sdk
+        with:
+          path: ${{ runner.temp }}/macos.sdk
+          key: sdk-${{ hashFiles('scripts/mac-sdk.sh') }}
+      - if: steps.sdk.outputs.cache-hit != 'true'
+        run: scripts/mac-sdk.sh "$MACOS_SDK"
       - uses: actions/cache@v5
         id: grammars
         with:
           path: resources/grammars
-          key: grammars-${{ runner.os }}-${{ hashFiles('scripts/grammars.sh') }}
+          key: grammars-both-${{ hashFiles('scripts/grammars.sh', 'scripts/toml-1.1.patch', 'scripts/cc', 'scripts/mac-sdk.sh') }}
       - if: steps.grammars.outputs.cache-hit != 'true'
-        run: scripts/grammars.sh
+        run: CC=clang-19 scripts/grammars.sh
       - run: blood pkg fetch
       - run: blood check
       - run: blood test app/
-      - run: scripts/package-mac.sh "$VERSION"
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
+      - run: scripts/package-mac.sh "${{ steps.version.outputs.version }}"
       - uses: actions/upload-artifact@v4
         with:
           name: app
           path: dist/*.zip
           if-no-files-found: error
+  # What only a Mac can tell: that Homebrew installs it, macOS accepts its signature, and it draws.
+  try:
+    needs: app
+    runs-on: macos-15
+    timeout-minutes: 15
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      HOMEBREW_NO_ENV_HINTS: "1"
+      VERSION: ${{ needs.app.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          name: app
+          path: dist
       - name: Install it with Homebrew and draw a frame
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
         run: |
           mkdir pictures
           brew tap-new --no-git ycode/try >/dev/null
@@ -66,6 +94,7 @@ jobs:
           codesign --verify --deep --strict /Applications/ycode.app
           cd /
           ycode --snapshot "$GITHUB_WORKSPACE/pictures/frame.png" --do "open:src/cache.rs" "$GITHUB_WORKSPACE/samples/ember" </dev/null
+          ycode --snapshot "$GITHUB_WORKSPACE/pictures/helm.png" --do "open:templates/deployment.yaml" "$GITHUB_WORKSPACE/samples/beacon" </dev/null
       - name: Open the app
         run: |
           open -n -a /Applications/ycode.app --args "$PWD/samples/courier"
@@ -80,7 +109,7 @@ jobs:
           path: pictures/*.png
           if-no-files-found: ignore
   publish:
-    needs: app
+    needs: [app, try]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 10

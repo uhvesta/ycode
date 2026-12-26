@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# The C compiler for Blood on Linux: BLOOD_CC=$PWD/scripts/cc.
+#
+# The ui 0.0.23 package holds inline assembly, which Blood has clang refuse; that flag is dropped.
+# Code for a Mac is built against the SDK in $MACOS_SDK, which scripts/mac-sdk.sh fetches.
+args=()
+for a in "$@"; do
+  case $a in
+    -fno-gnu-inline-asm) ;;
+    --target=*-apple-macos*) args+=("$a" -isysroot "${MACOS_SDK:?set MACOS_SDK to build for a Mac}") ;;
+    *) args+=("$a") ;;
+  esac
+done
+exec "${CLANG:-clang-19}" "${args[@]}"

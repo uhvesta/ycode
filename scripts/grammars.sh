@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Fetches the pinned tree-sitter grammars and builds them into resources/grammars/.
 #
-#   scripts/grammars.sh          everything
+#   scripts/grammars.sh              everything
 #   scripts/grammars.sh --no-npx     without what npx generates: no Blood, and TOML 1.0 for 1.1
 #
 # Needs curl, tar, patch and a C compiler ($CC, else cc). Every download is checked against a SHA-256.
+# With MACOS_SDK set (see scripts/mac-sdk.sh) it builds each for a Mac too, with clang and lld 19.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -30,6 +31,9 @@ build() { # SOURCE_DIR NAME
   local files=("$1/src/parser.c")
   if [ -f "$1/src/scanner.c" ]; then files+=("$1/src/scanner.c"); fi
   "$cc" -O1 -w -shared -fPIC -I"$1/src" -o "$out/$2.$suffix" "${files[@]}"
+  if [ -n "${MACOS_SDK:-}" ] && [ "$suffix" != dylib ]; then
+    scripts/cc --target=arm64-apple-macosx15.0 -fuse-ld=lld -O1 -w -shared -fPIC -I"$1/src" -o "$out/$2.dylib" "${files[@]}"
+  fi
   echo "built $2"
 }
 
