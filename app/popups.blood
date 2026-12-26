@@ -1,0 +1,134 @@
+/// What floats over the window: Open Quickly and its relatives, and the completion list.
+namespace ycode
+
+priv fn popup_style(c: Chrome, radius: f32) -> ui.Style {
+    ui.Style { bg: .Some(c.popup), radius, border_w: 0.5, border: .Some(c.popup_line), overlay: true, shadow_blur: 30.0, shadow_dy: 10.0, shadow_alpha: 0.45, clip_children: true }
+}
+
+/// Writes `text` with the matched bytes in bold.
+priv fn write_matched(mut v: ui.View<Action>, x: f32, y: f32, h: f32, text: str, matched: Vec<u64>, plain: ui.Color, strong: ui.Color, size: f32) {
+    let at: u64 = 0
+    let left = x
+    while at < text.len() {
+        let hit = matched.contains(at)
+        let to = text.next_grapheme(at)
+        while to < text.len() && matched.contains(to) == hit { to = text.next_grapheme(to) }
+        let font = ink(size, if hit { 3 } else { 0 })
+        let part = text[at..to].clone()
+        let w = v.measure_text(part, font)
+        write(mut v, left, y, w + 4.0, h, part, if hit { strong } else { plain }, font)
+        left += w
+        at = to
+    }
+}
+
+pub fn palette(s: State, c: Chrome, p: Palette, mut v: ui.View<Action>) {
+    let w: f32 = 640.0
+    let row: f32 = 44.0
+    let shown = lesser(p.picks.len(), 9)
+    let first = if p.selected >= shown { p.selected - shown + 1 } else { 0 }
+    let h = 56.0 + (if shown > 0 { shown.to_f32() * row + 10.0 } else { 0.0 })
+    let hint = match p.mode { .Files => "Open Quickly", .Actions => "Quick Actions", .Themes => "Change Theme", .Line => "Jump to Line", .Scheme => "Scheme" }
+    v.col("palette", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: (s.width - w) * 0.5, top: s.height * 0.17 } }) { mut v =>
+        let style = v.style(popup_style(c, 14.0))
+        v.col("card", ui.Box { w: fixed(w), h: fixed(h), style }) { mut v =>
+            v.row("query", ui.Box { w: .Fill, h: fixed(56.0), align: .Center, pad: ui.Insets { left: 18.0 } }) { mut v =>
+                let font = ink(22.0, 0)
+                if p.query.is_empty() { write(mut v, 52.0, 0.0, w - 70.0, 56.0, hint, c.faint, font) } else { write(mut v, 52.0, 0.0, w - 70.0, 56.0, p.query, c.text, font) }
+                let tw = if p.query.is_empty() { 0.0 } else { v.measure_text(p.query, font) }
+                fill(mut v, 53.0 + tw, 15.0, 1.5, 26.0, c.accent, 0.5)
+                if shown > 0 { fill(mut v, 0.0, 55.5, w, 0.5, c.popup_line, 0.0) }
+                icon(mut v, "i", .Search, 22.0, c.dim)
+            }
+            v.spacer("gap", .Fill, fixed(5.0))
+            for i in first..first + shown {
+                let on = i == p.selected
+                v.row_ix(i, ui.Box { w: .Fill, h: fixed(row) }) { mut v =>
+                    if on { fill(mut v, 6.0, 0.0, w - 12.0, row, c.row, 8.0) }
+                    let e = p.picks[i].does.clone()
+                    match e {
+                        .Open { path, .. } if p.picks[i].kind is .File => file_icon(mut v, 18.0, 10.0, 24.0, s.langs, lang_for(s.langs, path))
+                        .Theme(t) => {
+                            fill(mut v, 18.0, 10.0, 24.0, 24.0, s.themes[t].bg, 5.0)
+                            let marks: [u8; 3] = [T_KEYWORD, T_STRING, T_TYPE]
+                            for k in 0..3 { fill(mut v, 22.0, 16.0 + k.to_f32() * 4.5, 8.0 + k.to_f32() * 3.0, 2.0, s.themes[t].colors[marks[k].to_u64()], 1.0) }
+                        }
+                        _ => badge(mut v, 18.0, 10.0, 24.0, p.picks[i].kind)
+                    }
+                    let plain = if on { WHITE } else { c.text }
+                    if p.mode is .Actions {
+                        write_matched(mut v, 54.0, 0.0, row, p.picks[i].title, p.picks[i].matched, plain, plain, 14.0)
+                        write_right(mut v, w - 180.0, 0.0, 160.0, row, p.picks[i].detail, if on { WHITE } else { c.dim }, 13.0)
+                    } else {
+                        write_matched(mut v, 54.0, 5.0, 18.0, p.picks[i].title, p.picks[i].matched, plain, plain, 14.0)
+                        write(mut v, 54.0, 23.0, w - 80.0, 15.0, p.picks[i].detail, if on { ui.Color.srgb(255, 255, 255, 0.75) } else { c.dim }, ink(11.0, 0))
+                    }
+                    v.spacer("pad", fixed(1.0), .Fill)
+                }
+                v.on_click(.Pick(i))
+                v.describe(0, p.picks[i].title)
+            }
+        }
+    }
+}
+
+pub fn completion_list(s: State, c: Chrome, done: Completion, mut v: ui.View<Action>) {
+    let .Some(d) = s.doc() else { return }
+    let row: f32 = 24.0
+    let shown = lesser(done.shown.len(), 8)
+    if shown == 0 { return }
+    let first = if done.selected >= shown { done.selected - shown + 1 } else { 0 }
+    let lh = s.line_height()
+    let w: f32 = 470.0
+    let foot: f32 = 30.0
+    let h = shown.to_f32() * row + 8.0 + foot
+    let top = TOOLBAR + TABS + JUMP + (if s.find is .Some(_) { FIND } else { 0.0 })
+    let x = (if s.show_navigator { NAVIGATOR } else { 0.0 }) + s.gutter() + display_col(d.buffer.lines[done.from.line], done.from.col).saturating_sub(d.across).to_f32() * s.cell() - 34.0
+    let y = top + (done.from.line.to_f32() + 1.0) * lh - d.scroll + 3.0
+    if y + h > s.height - STATUS { y = y - h - lh - 6.0 }
+    let word = if d.buffer.cursor.col >= done.from.col { d.buffer.lines[done.from.line][done.from.col..d.buffer.cursor.col].clone() } else { "" }
+    v.col("completion", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y } }) { mut v =>
+        let style = v.style(popup_style(c, 8.0))
+        v.col("card", ui.Box { w: fixed(w), h: fixed(h), style, pad: ui.Insets { top: 4.0 } }) { mut v =>
+            let font = ink(12.5, ui.FACE_MONO)
+            for i in first..first + shown {
+                let item = done.all[done.shown[i]].clone()
+                let on = i == done.selected
+                v.row_ix(i, ui.Box { w: .Fill, h: fixed(row) }) { mut v =>
+                    if on { fill(mut v, 4.0, 0.0, w - 8.0, row, c.row, 5.0) }
+                    badge(mut v, 11.0, 4.5, 15.0, item.kind)
+                    let label = fit(mut v, item.label, w * 0.62, font)
+                    let lw = v.measure_text(label, font)
+                    let hits: Vec<u64> = match fuzzy(word, label) { .Some(m) => m.at.clone(), .None => [] }
+                    let at: u64 = 0
+                    let cell = 12.5 * s.advance
+                    // Matched letters in bold, on the monospace grid.
+                    while at < label.len() {
+                        let hit = hits.contains(at)
+                        let to = label.next_grapheme(at)
+                        while to < label.len() && hits.contains(to) == hit { to = label.next_grapheme(to) }
+                        let from_col = display_col(label, at).to_f32()
+                        write(mut v, 34.0 + from_col * cell, 0.0, (to - at + 1).to_f32() * cell, row, label[at..to].clone(), if on { WHITE } else { c.text }, ink(12.5, if hit { FACE_CODE_BOLD } else { ui.FACE_MONO }))
+                        at = to
+                    }
+                    let room = w - lw - 60.0
+                    if room > 40.0 {
+                        let detail = fit(mut v, item.detail.split("\n")[0].clone(), room, ink(11.5, 0))
+                        write_right(mut v, w - room - 14.0, 0.0, room, row, detail, if on { ui.Color.srgb(255, 255, 255, 0.75) } else { c.dim }, 11.5)
+                    }
+                    v.spacer("pad", fixed(1.0), .Fill)
+                }
+                v.on_click(.Accept(i))
+                v.describe(0, item.label)
+            }
+            v.row("foot", ui.Box { w: .Fill, h: fixed(foot + 4.0) }) { mut v =>
+                fill(mut v, 0.0, 3.5, w, 0.5, c.popup_line, 0.0)
+                let item = done.all[done.shown[done.selected]].clone()
+                let text = if item.detail.is_empty() { item.label } else { item.detail.split("\n")[0].clone() }
+                let shown_text = fit(mut v, text, w - 24.0, ink(11.5, 0))
+                write(mut v, 12.0, 4.0, w - 24.0, foot, shown_text, c.dim, ink(11.5, 0))
+                v.spacer("pad", fixed(1.0), .Fill)
+            }
+        }
+    }
+}

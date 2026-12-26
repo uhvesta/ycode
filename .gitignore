@@ -1,0 +1,6 @@
+/build/
+/.blood/
+*.o
+*.so
+*.dylib
+/resources/grammars/

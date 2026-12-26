@@ -1,0 +1,336 @@
+/// The app's state, the actions that change it, and the requests a reducer can make.
+namespace ycode
+
+/// Bytes `start..end` of a line, drawn in one colour.
+@derive(Copy, Eq, Show)
+pub struct Span { pub start: u32, pub end: u32, pub tok: u8 }
+
+/// What a symbol is; it picks the badge beside its name.
+@derive(Copy, Eq, Show)
+pub enum Kind { Struct, Class, Enum, Protocol, Type, Extension, Function, Method, Property, Case, Constant, Target, Keyword, Text, Module, File }
+
+@derive(Eq, Show)
+pub struct Symbol { pub name: str, pub kind: Kind, pub at: ycode.Pos }
+
+@derive(Copy, Eq, Show)
+pub enum Severity { Error, Warning, Note }
+
+@derive(Eq, Show)
+pub struct Diagnostic { pub from: ycode.Pos, pub to: ycode.Pos, pub severity: Severity, pub message: str }
+
+pub struct Doc {
+    pub path: str
+    pub name: str
+    pub lang: Option<u64>
+    pub buffer: ycode.Buffer
+    pub spans: Vec<Vec<Span>> = []
+    pub symbols: Vec<Symbol> = []
+    /// Points scrolled down.
+    pub scroll: f32 = 0.0
+    /// Columns scrolled right.
+    pub across: u64 = 0
+    /// Marked lines. They move with the text around them.
+    pub breakpoints: Vec<u64> = []
+    pub bookmarks: Vec<u64> = []
+}
+
+/// One row of the project tree, in the order it shows. Rows under a closed folder stay in the
+/// list and are skipped when drawing.
+pub struct Entry { pub path: str, pub name: str, pub depth: u64, pub is_dir: bool, pub open: bool = false }
+
+/// A symbol somewhere in the project.
+pub struct Indexed { pub symbol: Symbol, pub path: str }
+
+/// A line that a project search found, and the matching bytes in it.
+@derive(Eq, Show)
+pub struct Hit { pub path: str, pub line: u64, pub text: str, pub from: u64, pub to: u64 }
+
+/// Where typed text goes.
+@derive(Copy, Eq, Show)
+pub enum Focus { Editor, Palette, Find, Filter, Search }
+
+@derive(Copy, Eq, Show)
+pub enum PaletteMode { Files, Actions, Themes, Line, Scheme }
+
+pub struct Pick {
+    pub title: str
+    pub detail: str
+    pub kind: Kind
+    /// The bytes of `title` that matched the query.
+    pub matched: Vec<u64>
+    pub score: i64
+    pub does: PickAction
+}
+
+@derive(Eq, Show)
+pub enum PickAction { Open { path: str, at: Option<ycode.Pos> }, Do(ycode.Cmd), Theme(u64), Line(u64) }
+
+pub struct Palette { pub mode: PaletteMode, pub query: str = "", pub selected: u64 = 0, pub picks: Vec<Pick> = [] }
+
+@derive(Eq, Show)
+pub struct Item { pub label: str, pub detail: str, pub kind: Kind, pub insert: str, pub sort: str }
+
+/// A file git sees as changed, and its status letter: M, A, D, R or ?.
+@derive(Eq, Show)
+pub struct FileChange { pub path: str, pub status: str }
+
+/// One finished Build, Run or Test.
+@derive(Eq, Show)
+pub struct Report { pub command: str, pub ok: bool, pub at: str, pub output: Vec<str> }
+
+pub struct Completion {
+    pub path: str
+    /// Where the word being completed starts.
+    pub from: ycode.Pos
+    pub all: Vec<Item>
+    /// Indexes into `all` that match what is typed so far.
+    pub shown: Vec<u64> = []
+    pub selected: u64 = 0
+}
+
+pub struct Find { pub needle: str = "", pub hits: Vec<ycode.Pos> = [], pub current: u64 = 0 }
+
+@derive(Copy, Eq, Show)
+pub enum Activity { Idle, Indexing, Building, Running, Testing, Succeeded, Failed, Stopped }
+
+pub struct State {
+    pub root: str
+    pub project: str
+    pub branch: str = ""
+    pub themes: Vec<ycode.Theme>
+    pub theme: u64 = 0
+    pub langs: Vec<ycode.Lang>
+    pub keymap: Vec<ycode.Binding>
+    pub entries: Vec<Entry> = []
+    pub index: Vec<Indexed> = []
+    pub docs: Vec<Doc> = []
+    pub active: u64 = 0
+    pub diagnostics: Map<str, Vec<Diagnostic>>
+    pub navigator: u8 = 0
+    pub changes: Vec<FileChange> = []
+    /// Newest first.
+    pub reports: Vec<Report> = []
+    /// The command running now, or the last to run.
+    pub command: str = ""
+    pub show_navigator: bool = true
+    pub show_inspector: bool = false
+    pub show_debug: bool = false
+    pub show_minimap: bool = true
+    pub focus: Focus = .Editor
+    pub filter: str = ""
+    pub search: str = ""
+    pub hits: Vec<Hit> = []
+    pub palette: Option<Palette> = .None
+    pub completion: Option<Completion> = .None
+    pub find: Option<Find> = .None
+    pub activity: Activity = .Idle
+    /// The time of the last build, such as `9:41 AM`.
+    pub activity_at: str = ""
+    pub servers: Vec<str> = []
+    pub console: Vec<str> = []
+    pub back: Vec<(str, ycode.Pos)> = []
+    pub forward: Vec<(str, ycode.Pos)> = []
+    /// Where to put the caret once a requested file arrives.
+    pub pending: Option<(str, ycode.Pos)> = .None
+    pub width: f32 = 1440.0
+    pub height: f32 = 900.0
+    pub font_size: f32 = 13.0
+    /// A monospace character's width, as a share of the font size.
+    pub advance: f32 = 0.6
+    pub tree_scroll: f32 = 0.0
+    pub console_scroll: f32 = 0.0
+    pub dragging: bool = false
+    /// Room at the top left for the window buttons macOS draws over the toolbar.
+    pub title_inset: f32 = 0.0
+}
+
+/// One file's symbols.
+@derive(Eq, Show)
+pub struct Scan { pub path: str, pub symbols: Vec<Symbol> }
+
+@derive(Copy, Eq, Show)
+pub enum Press { Down { clicks: u32, extend: bool }, Drag, Up }
+
+@derive(Eq, Show)
+pub enum Action {
+    /// The window's timer. It changes nothing; the redraw it brings shows what the driver changed.
+    Tick
+    Command(ycode.Cmd)
+    Text(str)
+    Resize { w: f32, h: f32 }
+    /// A pointer event over the editor, in points from its top left corner.
+    Editor { press: Press, x: f32, y: f32 }
+    Scroll(f32)
+    /// Points scrolled sideways.
+    ScrollAcross(f32)
+    ScrollTree(f32)
+    ScrollConsole(f32)
+    SelectTab(u64)
+    CloseTab(u64)
+    SelectEntry(u64)
+    OpenAt { path: str, at: ycode.Pos }
+    Pick(u64)
+    Accept(u64)
+    FocusOn(Focus)
+    PickScheme
+    // What the driver sends back.
+    Loaded { path: str, text: str }
+    Saved { path: str, rev: u64 }
+    Highlighted { path: str, rev: u64, spans: Vec<Vec<Span>>, symbols: Vec<Symbol> }
+    Scanned(Vec<Scan>)
+    Diagnosed { path: str, list: Vec<Diagnostic> }
+    Completed { path: str, at: ycode.Pos, items: Vec<Item> }
+    Defined { path: str, at: ycode.Pos }
+    Found(Vec<Hit>)
+    Changed(Vec<FileChange>)
+    /// Shows an old run's output again.
+    ShowReport(u64)
+    Pasted(str)
+    Printed(str)
+    Ended { ok: bool, at: str }
+    Server(str)
+}
+
+@derive(Eq, Show)
+pub enum Request {
+    Load(str)
+    Save { path: str, text: str, rev: u64 }
+    Highlight(str)
+    /// Tells the language server about an edit.
+    Sync(str)
+    Complete { path: str, at: ycode.Pos }
+    Define { path: str, at: ycode.Pos }
+    Search(str)
+    /// Asks git what has changed.
+    Status
+    Start { command: str }
+    Stop
+    Copy(str)
+    Paste
+    Fullscreen
+}
+
+/// Changes what an option holds, where it lies.
+pub fn change<T: std.Storable>(mut o: Option<T>, f: (mut T) -> ()) {
+    let taken = std.mem.replace(mut o, .None)
+    match move taken {
+        .Some(held) => {
+            let x = move held
+            f(mut x)
+            o = .Some(move x)
+        }
+        .None => ()
+    }
+}
+
+pub fn State.doc(s: State) -> Option<view Doc> { s.docs.get_view(s.active) }
+
+pub fn State.colors(s: State) -> view ycode.Theme { s.themes[s.theme] }
+
+pub fn State.find_doc(s: State, path: str) -> Option<u64> { s.docs.find_index({ d => d.path == path }) }
+
+/// The path below the project's folder.
+pub fn State.relative(s: State, path: str) -> str {
+    let n = s.root.len() + 1
+    if path.len() > n && path.starts_with(s.root) { path[n..].clone() } else { path.clone() }
+}
+
+pub fn State.lang(s: State) -> Option<view ycode.Lang> {
+    if s.active >= s.docs.len() { return .None }
+    let .Some(i) = s.docs[s.active].lang else { return .None }
+    s.langs.get_view(i)
+}
+
+/// How many errors and warnings the project has.
+pub fn State.issue_counts(s: State) -> (u64, u64) {
+    let errors: u64 = 0
+    let warnings: u64 = 0
+    let lists = s.diagnostics.values_view()
+    for i in 0..lists.len() {
+        for d in lists[i] {
+            match d.severity { .Error => errors += 1, .Warning => warnings += 1, .Note => () }
+        }
+    }
+    (errors, warnings)
+}
+
+/// The symbols around the caret, outermost first. Indentation says what holds what, which works
+/// in every language here without a query for each.
+pub fn State.enclosing(d: Doc) -> Vec<u64> {
+    let stack: Vec<(u64, u64)> = []
+    for i in 0..d.symbols.len() {
+        let line = d.symbols[i].at.line
+        if line > d.buffer.cursor.line || line >= d.buffer.lines.len() { break }
+        if d.symbols[i].kind is .Property | .Case && line != d.buffer.cursor.line { continue }
+        let depth = d.buffer.lines[line].skip_bytes(0, { b => b == ' ' || b == '\t' })
+        while stack.len() > 0 && stack[stack.len() - 1].1 >= depth { stack.truncate(stack.len() - 1) }
+        stack.push((i, depth))
+    }
+    let out: Vec<u64> = []
+    for s in stack { out.push(s.0) }
+    out
+}
+
+// Sizes in points, after Xcode 15's window.
+pub const TOOLBAR: f32 = 52.0
+pub const NAVIGATOR: f32 = 268.0
+pub const INSPECTOR: f32 = 260.0
+pub const TABS: f32 = 30.0
+pub const JUMP: f32 = 28.0
+pub const FIND: f32 = 34.0
+pub const STATUS: f32 = 26.0
+pub const DEBUG: f32 = 210.0
+pub const MINIMAP: f32 = 92.0
+pub const ROW: f32 = 24.0
+
+pub fn State.line_height(s: State) -> f32 { (s.font_size * 1.4).round() }
+
+pub fn State.cell(s: State) -> f32 { s.font_size * s.advance }
+
+/// The gutter, which holds the line numbers.
+/// How many columns of code fit beside the gutter and the minimap.
+pub fn State.columns(s: State) -> u64 {
+    let room = s.editor_width() - s.gutter() - (if s.show_minimap { MINIMAP } else { 0.0 })
+    if room > s.cell() { (room / s.cell()).to_u64() } else { 1 }
+}
+
+pub fn State.gutter(s: State) -> f32 {
+    let lines: u64 = if s.active < s.docs.len() { s.docs[s.active].buffer.lines.len() } else { 0 }
+    let digits: f32 = if lines >= 10000 { 5.0 } else if lines >= 1000 { 4.0 } else { 3.0 }
+    24.0 + digits * s.font_size * 0.56 + 10.0
+}
+
+pub fn State.editor_width(s: State) -> f32 {
+    s.width - (if s.show_navigator { NAVIGATOR } else { 0.0 }) - (if s.show_inspector { INSPECTOR } else { 0.0 })
+}
+
+pub fn State.editor_height(s: State) -> f32 {
+    let h = s.height - TOOLBAR - TABS - JUMP - STATUS - (if s.show_debug { DEBUG } else { 0.0 }) - (if s.find is .Some(_) { FIND } else { 0.0 })
+    if h > 40.0 { h } else { 40.0 }
+}
+
+/// Lines a page holds.
+pub fn State.page(s: State) -> u64 { greater((s.editor_height() / s.line_height()).to_u64(), 2) - 1 }
+
+/// Whether every folder above entry `i` is open. `stops` is the depth of the closed one so far.
+pub fn State.visible_entries(s: State) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if !s.filter.is_empty() {
+        let want = std.text.lower(s.filter)
+        for i in 0..s.entries.len() {
+            if !s.entries[i].is_dir && std.text.lower(s.entries[i].name).contains(want) { out.push(i) }
+        }
+        return out
+    }
+    let closed: Option<u64> = .None
+    for i in 0..s.entries.len() {
+        let depth = s.entries[i].depth
+        if closed is .Some(at) {
+            if depth > at { continue }
+            closed = .None
+        }
+        out.push(i)
+        if s.entries[i].is_dir && !s.entries[i].open { closed = .Some(depth) }
+    }
+    out
+}

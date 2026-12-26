@@ -1,0 +1,6 @@
+{
+  "name": "ripple",
+  "version": "2.1.0",
+  "type": "module",
+  "scripts": { "build": "tsc -p .", "test": "node --test" }
+}

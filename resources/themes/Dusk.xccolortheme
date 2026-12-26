@@ -1,0 +1,128 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>DVTSourceTextBackground</key>
+	<string>0.156863 0.168627 0.207843 1</string>
+	<key>DVTSourceTextCurrentLineHighlightColor</key>
+	<string>0.184314 0.196078 0.239216 1</string>
+	<key>DVTSourceTextInsertionPointColor</key>
+	<string>1 1 1 1</string>
+	<key>DVTSourceTextInvisiblesColor</key>
+	<string>0.337255 0.337255 0.337255 1</string>
+	<key>DVTSourceTextSelectionColor</key>
+	<string>0.329412 0.333333 0.352941 1</string>
+	<key>DVTSourceTextSyntaxColors</key>
+	<dict>
+		<key>xcode.syntax.attribute</key>
+		<string>0.176471 0.266667 0.607843 1</string>
+		<key>xcode.syntax.character</key>
+		<string>0.470588 0.427451 0.768627 1</string>
+		<key>xcode.syntax.comment</key>
+		<string>0.254902 0.713725 0.270588 1</string>
+		<key>xcode.syntax.comment.doc</key>
+		<string>0.254902 0.713725 0.270588 1</string>
+		<key>xcode.syntax.comment.doc.keyword</key>
+		<string>0.254902 0.713725 0.270588 1</string>
+		<key>xcode.syntax.declaration.other</key>
+		<string>0.513725 0.752941 0.341176 1</string>
+		<key>xcode.syntax.declaration.type</key>
+		<string>0.513725 0.752941 0.341176 1</string>
+		<key>xcode.syntax.identifier.class</key>
+		<string>0.513725 0.752941 0.341176 1</string>
+		<key>xcode.syntax.identifier.class.system</key>
+		<string>0 0.627451 0.745098 1</string>
+		<key>xcode.syntax.identifier.constant</key>
+		<string>0.513725 0.752941 0.341176 1</string>
+		<key>xcode.syntax.identifier.constant.system</key>
+		<string>0 0.627451 0.745098 1</string>
+		<key>xcode.syntax.identifier.function</key>
+		<string>0.513725 0.752941 0.341176 1</string>
+		<key>xcode.syntax.identifier.function.system</key>
+		<string>0 0.627451 0.745098 1</string>
+		<key>xcode.syntax.identifier.macro</key>
+		<string>0.776471 0.486275 0.282353 1</string>
+		<key>xcode.syntax.identifier.macro.system</key>
+		<string>0.776471 0.486275 0.282353 1</string>
+		<key>xcode.syntax.identifier.type</key>
+		<string>0.513725 0.752941 0.341176 1</string>
+		<key>xcode.syntax.identifier.type.system</key>
+		<string>0 0.627451 0.745098 1</string>
+		<key>xcode.syntax.identifier.variable</key>
+		<string>0.513725 0.752941 0.341176 1</string>
+		<key>xcode.syntax.identifier.variable.system</key>
+		<string>0 0.627451 0.745098 1</string>
+		<key>xcode.syntax.keyword</key>
+		<string>0.698039 0.0941176 0.537255 1</string>
+		<key>xcode.syntax.mark</key>
+		<string>0.254902 0.713725 0.270588 1</string>
+		<key>xcode.syntax.number</key>
+		<string>0.470588 0.427451 0.768627 1</string>
+		<key>xcode.syntax.plain</key>
+		<string>1 1 1 1</string>
+		<key>xcode.syntax.preprocessor</key>
+		<string>0.776471 0.486275 0.282353 1</string>
+		<key>xcode.syntax.string</key>
+		<string>0.858824 0.172549 0.219608 1</string>
+		<key>xcode.syntax.url</key>
+		<string>0.254902 0.392157 1 1</string>
+	</dict>
+	<key>DVTSourceTextSyntaxFonts</key>
+	<dict>
+		<key>xcode.syntax.attribute</key>
+		<string>SFMono-Regular - 13.0</string>
+		<key>xcode.syntax.character</key>
+		<string>SFMono-Regular - 13.0</string>
+		<key>xcode.syntax.comment</key>
+		<string>SFMono-Regular - 13.0</string>
+		<key>xcode.syntax.comment.doc</key>
+		<string>SFMono-Regular - 13.0</string>
+		<key>xcode.syntax.comment.doc.keyword</key>
+		<string>SFMono-Regular - 13.0</string>
+		<key>xcode.syntax.declaration.other</key>
+		<string>SFMono-Regular - 13.0</string>
+		<key>xcode.syntax.declaration.type</key>
+		<string>SFMono-Regular - 13.0</string>
+		<key>xcode.syntax.identifier.class</key>
+		<string>SFMono-Regular - 13.0</string>
+		<key>xcode.syntax.identifier.class.system</key>
+		<string>SFMono-Regular - 13.0</string>
+		<key>xcode.syntax.identifier.constant</key>
+		<string>SFMono-Regular - 13.0</string>
+		<key>xcode.syntax.identifier.constant.system</key>
+		<string>SFMono-Regular - 13.0</string>
+		<key>xcode.syntax.identifier.function</key>
+		<string>SFMono-Regular - 13.0</string>
+		<key>xcode.syntax.identifier.function.system</key>
+		<string>SFMono-Regular - 13.0</string>
+		<key>xcode.syntax.identifier.macro</key>
+		<string>SFMono-Regular - 13.0</string>
+		<key>xcode.syntax.identifier.macro.system</key>
+		<string>SFMono-Regular - 13.0</string>
+		<key>xcode.syntax.identifier.type</key>
+		<string>SFMono-Regular - 13.0</string>
+		<key>xcode.syntax.identifier.type.system</key>
+		<string>SFMono-Regular - 13.0</string>
+		<key>xcode.syntax.identifier.variable</key>
+		<string>SFMono-Regular - 13.0</string>
+		<key>xcode.syntax.identifier.variable.system</key>
+		<string>SFMono-Regular - 13.0</string>
+		<key>xcode.syntax.keyword</key>
+		<string>SFMono-Regular - 13.0</string>
+		<key>xcode.syntax.mark</key>
+		<string>SFMono-Regular - 13.0</string>
+		<key>xcode.syntax.number</key>
+		<string>SFMono-Regular - 13.0</string>
+		<key>xcode.syntax.plain</key>
+		<string>SFMono-Regular - 13.0</string>
+		<key>xcode.syntax.preprocessor</key>
+		<string>SFMono-Regular - 13.0</string>
+		<key>xcode.syntax.string</key>
+		<string>SFMono-Regular - 13.0</string>
+		<key>xcode.syntax.url</key>
+		<string>SFMono-Regular - 13.0</string>
+	</dict>
+	<key>DVTFontAndColorVersion</key>
+	<integer>1</integer>
+</dict>
+</plist>

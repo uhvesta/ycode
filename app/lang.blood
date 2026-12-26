@@ -1,0 +1,84 @@
+/// The languages table (`resources/languages.json`). Adding a language needs an entry there, a
+/// grammar library and a highlight query; nothing in the app knows a language by name.
+namespace ycode
+
+pub struct Lang {
+    pub id: str
+    pub name: str
+    /// The short label and colour of its file icon.
+    pub badge: str
+    pub tint: ui.Color
+    pub extensions: Vec<str>
+    pub filenames: Vec<str>
+    pub grammar: str
+    pub query: str
+    pub comment: str
+    pub indent: u64
+    pub tabs: bool
+    pub lsp: Vec<str>
+    pub lsp_id: str
+    pub build: str
+    pub run: str
+    pub check: str
+}
+
+priv fn text_at(v: std.json.Value, key: str, fallback: str) -> str {
+    if v.get_view(key) is .Some(x) && x.as_str() is .Some(s) { return s }
+    fallback.clone()
+}
+
+priv fn texts_at(v: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(list) = v.get_view(key) else { return out }
+    for i in 0..list.len() {
+        if list.at_view(i) is .Some(x) && x.as_str() is .Some(s) { out.push(s) }
+    }
+    out
+}
+
+priv fn hex_color(s: str) -> ui.Color {
+    let n: u32 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let d: u32 = if b >= '0' && b <= '9' { (b - '0').to_u32() } else if b >= 'a' { (b - 'a').to_u32() + 10 } else { (b - 'A').to_u32() + 10 }
+        n = n * 16 + (d & 15)
+    }
+    ui.Color.from_rgb(n, 1.0)
+}
+
+/// Reads the table, skipping entries without an `id`.
+pub fn parse_languages(text: str) -> Vec<Lang> fails { std.json.Bad } {
+    let root = std.json.Value.parse(text)?
+    let out: Vec<Lang> = []
+    for i in 0..root.len() {
+        let .Some(v) = root.at_view(i) else { continue }
+        let id = text_at(v, "id", "")
+        if id.is_empty() { continue }
+        let grammar = text_at(v, "grammar", id)
+        let indent = if v.get_view("indent") is .Some(n) { n.as_u64() ?? 4 } else { 4 }
+        let tabs = if v.get_view("tabs") is .Some(b) { b.as_bool() ?? false } else { false }
+        out.push(Lang {
+            name: text_at(v, "name", id), badge: text_at(v, "badge", ""), tint: hex_color(text_at(v, "tint", "8E8E93")),
+            extensions: texts_at(v, "extensions"), filenames: texts_at(v, "filenames"), query: text_at(v, "query", grammar),
+            comment: text_at(v, "comment", ""), indent, tabs, lsp: texts_at(v, "lsp"), lsp_id: text_at(v, "lsp_id", id),
+            build: text_at(v, "build", ""), run: text_at(v, "run", ""), check: text_at(v, "test", ""), grammar, id,
+        })
+    }
+    out
+}
+
+pub fn base_name(path: str) -> str { (std.path.file_name_view_in(.Posix, path) ?? "").to_owned() }
+
+/// Picks a language by whole file name, then by extension.
+pub fn lang_for(langs: Vec<Lang>, path: str) -> Option<u64> {
+    let name = base_name(path)
+    for i in 0..langs.len() {
+        if langs[i].filenames.contains(name) { return .Some(i) }
+    }
+    let .Some(dot) = (try name.rfind(".")).ok() else { return .None }
+    let ext = name[dot + 1..]
+    for i in 0..langs.len() {
+        if langs[i].extensions.contains(ext) { return .Some(i) }
+    }
+    .None
+}

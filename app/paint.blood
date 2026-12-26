@@ -1,0 +1,220 @@
+/// Small drawing helpers. Most of the window is painted straight onto its containers, so a frame
+/// has a node for each thing you can click and none for the rest.
+namespace ycode
+
+/// JetBrains Mono (or Menlo) Bold, registered at start-up.
+pub const FACE_CODE_BOLD: u8 = 16
+
+pub fn ink(size: f32, face: u8) -> ui.Font { ui.Font { size_pt: size, face, explicit_face: true } }
+
+pub fn fill(mut v: ui.View<Action>, x: f32, y: f32, w: f32, h: f32, color: ui.Color, radius: f32) {
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: color, radius })
+}
+
+pub fn outline(mut v: ui.View<Action>, x: f32, y: f32, w: f32, h: f32, color: ui.Color, border: ui.Color, radius: f32) {
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: color, radius, border_w: 0.5, border_color: border })
+}
+
+pub fn write(mut v: ui.View<Action>, x: f32, y: f32, w: f32, h: f32, text: str, color: ui.Color, font: ui.Font) {
+    if text.is_empty() { return }
+    // A box two lines tall sets its text from the top, so the box is always one line, centred.
+    let line = font.size_pt * 1.6
+    let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(x, y + (h - line) * 0.5, w, line), color, font })
+}
+
+pub fn write_right(mut v: ui.View<Action>, x: f32, y: f32, w: f32, h: f32, text: str, color: ui.Color, size: f32) {
+    let font = ui.Font { size_pt: size, explicit_face: true, align: .Right }
+    write(mut v, x, y, w, h, text, color, font)
+}
+
+pub fn write_center(mut v: ui.View<Action>, x: f32, y: f32, w: f32, h: f32, text: str, color: ui.Color, size: f32, face: u8) {
+    let font = ui.Font { size_pt: size, face, explicit_face: true, align: .Center }
+    write(mut v, x, y, w, h, text, color, font)
+}
+
+/// Cuts `text` to about `room` points, ending in an ellipsis.
+pub fn fit(mut v: ui.View<Action>, text: str, room: f32, font: ui.Font) -> str {
+    if v.measure_text(text, font) <= room { return text.clone() }
+    let to = text.len()
+    while to > 0 {
+        to = text.prev_grapheme(to)
+        let cut = "${text[0..to]}…"
+        if v.measure_text(cut, font) <= room { return cut }
+    }
+    ""
+}
+
+pub fn fixed(pt: f32) -> ui.Sizing { ui.Sizing.Fixed { pt } }
+
+pub const WHITE: ui.Color = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+
+/// The letter and colour of a symbol's badge, as in Xcode's jump bar.
+pub fn badge_of(kind: Kind) -> (str, u32) {
+    match kind {
+        .Struct => ("S", 0x7E57C2), .Class => ("C", 0x7E57C2), .Enum => ("E", 0xC77D2E), .Protocol => ("Pr", 0x8E5BD0), .Type => ("T", 0x4A7FB5)
+        .Extension => ("Ex", 0x6D6D72), .Function => ("ƒ", 0x3E9A51), .Method => ("M", 0x3478C6), .Property => ("P", 0x2E9C9C), .Case => ("K", 0xC77D2E)
+        .Constant => ("V", 0x2E9C9C), .Target => ("◎", 0x43A047), .Keyword => ("⌘", 0x6D6D72), .Text => ("a", 0x6D6D72), .Module => ("N", 0x8D6E63), .File => ("", 0x6D6D72)
+    }
+}
+
+pub fn badge(mut v: ui.View<Action>, x: f32, y: f32, size: f32, kind: Kind) {
+    let (letter, rgb) = badge_of(kind)
+    fill(mut v, x, y, size, size, ui.Color.from_rgb(rgb, 1.0), size * 0.24)
+    write_center(mut v, x - 4.0, y, size + 8.0, size, letter, WHITE, if letter.len() == 2 && letter.byte(0) < 128 { size * 0.55 } else { size * 0.7 }, 2)
+}
+
+/// A page with the language's colour and initials.
+pub fn file_icon(mut v: ui.View<Action>, x: f32, y: f32, size: f32, langs: Vec<Lang>, lang: Option<u64>) {
+    match lang {
+        .Some(l) if langs[l].badge.len() > 0 => {
+            fill(mut v, x, y, size, size, langs[l].tint, size * 0.22)
+            write_center(mut v, x - 6.0, y, size + 12.0, size, langs[l].badge, WHITE, size * 0.58, 3)
+        }
+        _ => {
+            let w = size * 0.8
+            fill(mut v, x + size * 0.1, y, w, size, ui.Color.srgb(150, 150, 156, 1.0), 2.0)
+            for i in 0..3 { fill(mut v, x + size * 0.25, y + size * (0.28 + i.to_f32() * 0.2), size * 0.5, 1.0, ui.Color.srgb(255, 255, 255, 0.85), 0.0) }
+        }
+    }
+}
+
+pub fn folder_icon(mut v: ui.View<Action>, x: f32, y: f32, size: f32, color: ui.Color) {
+    fill(mut v, x, y + size * 0.12, size * 0.48, size * 0.4, color, size * 0.12)
+    fill(mut v, x, y + size * 0.24, size * 1.12, size * 0.68, color, size * 0.14)
+    fill(mut v, x, y + size * 0.36, size * 1.12, 0.75, ui.Color.srgb(0, 0, 0, 0.18), 0.0)
+}
+
+/// The line icons, drawn here so the app ships no symbol font.
+@derive(Copy, Eq, Show)
+pub enum Icon {
+    Folder, Branch, Bookmark, Search, Warning, Diamond, Spray, Tag, List, SidebarLeft, SidebarRight, SidebarBottom, Play, StopSquare, Plus, Back, Forward,
+    ChevronRight, ChevronDown, Close, Filter, Trash, Lines
+}
+
+pub fn icon(mut v: ui.View<Action>, key: str, which: Icon, size: f32, color: ui.Color) {
+    v.canvas_static(key, ui.Size { w: size, h: size }) { mut c =>
+        let k = size / 16.0
+        let st = ui.canvas.StrokeStyle { width: 1.25 * k, ink: color, caps: ui.CAP_ROUND }
+        draw_icon(mut c, which, k, color, st)
+    }
+}
+
+priv fn poly(mut c: ui.canvas.Ctx, k: f32, st: ui.canvas.StrokeStyle, pts: Vec<(f32, f32)>, closed: bool) {
+    let n = pts.len()
+    for i in 0..n {
+        if i + 1 == n && !closed { break }
+        let a = pts[i]
+        let b = pts[(i + 1) % n]
+        c.line(ui.canvas.Pt.new(a.0 * k, a.1 * k), ui.canvas.Pt.new(b.0 * k, b.1 * k), st)
+    }
+}
+
+/// A rectangle with rounded corners.
+priv fn frame(mut c: ui.canvas.Ctx, k: f32, st: ui.canvas.StrokeStyle, x: f32, y: f32, w: f32, h: f32, r: f32) {
+    let q: f32 = 1.5707964
+    c.line(ui.canvas.Pt.new((x + r) * k, y * k), ui.canvas.Pt.new((x + w - r) * k, y * k), st)
+    c.line(ui.canvas.Pt.new((x + r) * k, (y + h) * k), ui.canvas.Pt.new((x + w - r) * k, (y + h) * k), st)
+    c.line(ui.canvas.Pt.new(x * k, (y + r) * k), ui.canvas.Pt.new(x * k, (y + h - r) * k), st)
+    c.line(ui.canvas.Pt.new((x + w) * k, (y + r) * k), ui.canvas.Pt.new((x + w) * k, (y + h - r) * k), st)
+    c.arc(ui.canvas.Pt.new((x + r) * k, (y + r) * k), r * k, q * 2.0, q * 3.0, st)
+    c.arc(ui.canvas.Pt.new((x + w - r) * k, (y + r) * k), r * k, q * 3.0, q * 4.0, st)
+    c.arc(ui.canvas.Pt.new((x + w - r) * k, (y + h - r) * k), r * k, 0.0, q, st)
+    c.arc(ui.canvas.Pt.new((x + r) * k, (y + h - r) * k), r * k, q, q * 2.0, st)
+}
+
+priv fn tri(mut c: ui.canvas.Ctx, k: f32, color: ui.Color, a: (f32, f32), b: (f32, f32), p: (f32, f32)) {
+    c.tri_solid(ui.canvas.Pt.new(a.0 * k, a.1 * k), ui.canvas.Pt.new(b.0 * k, b.1 * k), ui.canvas.Pt.new(p.0 * k, p.1 * k), color, 0)
+}
+
+priv fn draw_icon(mut c: ui.canvas.Ctx, which: Icon, k: f32, color: ui.Color, st: ui.canvas.StrokeStyle) {
+    match which {
+        .Folder => {
+            poly(mut c, k, st, [(1.8, 4.2), (1.8, 12.4), (14.2, 12.4), (14.2, 4.8), (7.6, 4.8), (6.2, 3.3), (2.4, 3.3)], true)
+            poly(mut c, k, st, [(1.8, 7.0), (14.2, 7.0)], false)
+        }
+        .Branch => {
+            frame(mut c, k, st, 2.4, 2.8, 11.2, 10.4, 1.6)
+            poly(mut c, k, st, [(5.4, 10.4), (5.4, 6.0), (8.0, 8.4), (10.6, 6.0), (10.6, 10.4)], false)
+        }
+        .Bookmark => poly(mut c, k, st, [(4.4, 2.6), (11.6, 2.6), (11.6, 13.4), (8.0, 10.2), (4.4, 13.4)], true)
+        .Spray => {
+            frame(mut c, k, st, 3.4, 6.6, 6.0, 7.2, 1.0)
+            poly(mut c, k, st, [(4.8, 6.4), (4.8, 4.0), (8.0, 4.0), (8.0, 6.4)], false)
+            poly(mut c, k, st, [(10.8, 3.6), (13.2, 2.4)], false)
+            poly(mut c, k, st, [(10.8, 5.0), (13.4, 5.0)], false)
+            poly(mut c, k, st, [(10.8, 6.4), (13.2, 7.6)], false)
+        }
+        .Tag => poly(mut c, k, st, [(1.8, 4.6), (10.4, 4.6), (14.4, 8.0), (10.4, 11.4), (1.8, 11.4)], true)
+        .List => {
+            frame(mut c, k, st, 2.0, 2.6, 12.0, 10.8, 1.6)
+            for y in [5.6f32, 8.0, 10.4] { poly(mut c, k, st, [(5.0, y), (11.0, y)], false) }
+        }
+        .Plus => {
+            poly(mut c, k, st, [(8.0, 2.6), (8.0, 13.4)], false)
+            poly(mut c, k, st, [(2.6, 8.0), (13.4, 8.0)], false)
+        }
+        .Search => {
+            c.arc(ui.canvas.Pt.new(6.8 * k, 6.8 * k), 4.3 * k, 0.0, 6.2831, st)
+            poly(mut c, k, st, [(10.1, 10.1), (13.6, 13.6)], false)
+        }
+        .Warning => {
+            poly(mut c, k, st, [(8.0, 2.4), (14.4, 13.2), (1.6, 13.2)], true)
+            poly(mut c, k, st, [(8.0, 6.4), (8.0, 9.4)], false)
+            poly(mut c, k, st, [(8.0, 11.3), (8.0, 11.4)], false)
+        }
+        .Diamond => {
+            poly(mut c, k, st, [(8.0, 1.8), (14.2, 8.0), (8.0, 14.2), (1.8, 8.0)], true)
+            poly(mut c, k, st, [(5.6, 8.1), (7.4, 9.9), (10.6, 6.3)], false)
+        }
+        .SidebarLeft => {
+            frame(mut c, k, st, 1.6, 2.8, 12.8, 10.4, 2.0)
+            poly(mut c, k, st, [(6.0, 2.8), (6.0, 13.2)], false)
+            for y in [5.2f32, 7.0, 8.8] { poly(mut c, k, st, [(3.2, y), (4.3, y)], false) }
+        }
+        .SidebarRight => {
+            frame(mut c, k, st, 1.6, 2.8, 12.8, 10.4, 2.0)
+            poly(mut c, k, st, [(10.0, 2.8), (10.0, 13.2)], false)
+            for y in [5.2f32, 7.0, 8.8] { poly(mut c, k, st, [(11.7, y), (12.8, y)], false) }
+        }
+        .SidebarBottom => {
+            frame(mut c, k, st, 1.6, 2.8, 12.8, 10.4, 2.0)
+            poly(mut c, k, st, [(1.6, 9.6), (14.4, 9.6)], false)
+        }
+        .Play => {
+            tri(mut c, k, color, (4.2, 2.6), (13.6, 8.0), (4.2, 13.4))
+            poly(mut c, k, st, [(4.2, 2.8), (13.4, 8.0), (4.2, 13.2)], true)
+        }
+        .StopSquare => {
+            tri(mut c, k, color, (3.6, 3.6), (12.4, 3.6), (12.4, 12.4))
+            tri(mut c, k, color, (3.6, 3.6), (12.4, 12.4), (3.6, 12.4))
+            poly(mut c, k, st, [(3.6, 3.6), (12.4, 3.6), (12.4, 12.4), (3.6, 12.4)], true)
+        }
+        .Back => poly(mut c, k, st, [(10.0, 3.4), (5.4, 8.0), (10.0, 12.6)], false)
+        .Forward | .ChevronRight => poly(mut c, k, st, [(6.0, 3.4), (10.6, 8.0), (6.0, 12.6)], false)
+        .ChevronDown => poly(mut c, k, st, [(3.4, 6.0), (8.0, 10.6), (12.6, 6.0)], false)
+        .Close => {
+            poly(mut c, k, st, [(4.0, 4.0), (12.0, 12.0)], false)
+            poly(mut c, k, st, [(12.0, 4.0), (4.0, 12.0)], false)
+        }
+        .Filter => {
+            c.arc(ui.canvas.Pt.new(8.0 * k, 8.0 * k), 6.4 * k, 0.0, 6.2831, st)
+            poly(mut c, k, st, [(4.8, 6.2), (11.2, 6.2)], false)
+            poly(mut c, k, st, [(5.9, 8.4), (10.1, 8.4)], false)
+            poly(mut c, k, st, [(7.2, 10.6), (8.8, 10.6)], false)
+        }
+        .Trash => {
+            poly(mut c, k, st, [(2.8, 4.4), (13.2, 4.4)], false)
+            poly(mut c, k, st, [(6.0, 4.2), (6.4, 2.6), (9.6, 2.6), (10.0, 4.2)], false)
+            poly(mut c, k, st, [(4.0, 4.6), (4.7, 13.6), (11.3, 13.6), (12.0, 4.6)], false)
+        }
+        .Lines => for y in [4.0f32, 8.0, 12.0] { poly(mut c, k, st, [(2.6, y), (13.4, y)], false) }
+    }
+}
+
+/// An icon you can click.
+pub fn icon_button(mut v: ui.View<Action>, key: str, which: Icon, size: f32, w: f32, h: f32, color: ui.Color, hover: ui.Color, name: str, move msg: Action) {
+    let style = v.style(ui.Style { hover_bg: .Some(hover), radius: 5.0 })
+    v.row(key, ui.Box { w: fixed(w), h: fixed(h), align: .Center, justify: .Center, style }) { mut v => icon(mut v, "i", which, size, color) }
+    v.on_click(move msg)
+    v.describe(0, name)
+}

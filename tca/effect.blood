@@ -1,0 +1,60 @@
+/// What a reducer asks to happen after it changes the state.
+///
+/// `tca-rs` effects hold futures. Here an effect is plain data: `Run` carries a request `R` that
+/// your app defines, and only the store's driver (the one place with `needs`) performs it. So a
+/// reducer cannot reach the file system or a process even by accident, and a test compares
+/// effects with `==`.
+namespace tca
+
+/// One step of an [[Effect]].
+@derive(Eq, Show)
+pub enum Op<A, R> {
+    /// Feeds an action straight back to the reducer.
+    Send(A)
+    /// Performs a request. An empty `id` can't be cancelled.
+    Run { id: str, request: R }
+    /// Performs a request after `ns`; a later `Later` with the same `id` replaces it (debounce).
+    Later { id: str, ns: u64, request: R }
+    /// Drops the queued or delayed work with this id.
+    Cancel(str)
+}
+
+/// The work that follows an action, in order. A reducer gets an empty one and adds to it.
+@derive(Eq, Show)
+pub struct Effect<A, R> { pub ops: Vec<Op<A, R>> = [] }
+
+pub fn Effect.new<A, R>() -> Effect<A, R> { Effect<A, R> {} }
+
+/// Sends `action` back to the reducer.
+pub fn Effect.send<A, R>(mut e: Effect<A, R>, move action: A) { e.ops.push(.Send(move action)) }
+
+/// Performs `request`.
+pub fn Effect.run<A, R>(mut e: Effect<A, R>, move request: R) { e.ops.push(.Run { id: "", request }) }
+
+/// Performs `request`, unless [[Effect.cancel]] drops it first.
+pub fn Effect.run_as<A, R>(mut e: Effect<A, R>, id: str, move request: R) {
+    e.ops.push(.Run { id: id.clone(), request })
+}
+
+/// Performs `request` once `ns` pass with no other debounced effect of the same `id`.
+pub fn Effect.debounce<A, R>(mut e: Effect<A, R>, id: str, ns: u64, move request: R) {
+    e.ops.push(.Later { id: id.clone(), ns, request })
+}
+
+/// Drops queued work by id.
+pub fn Effect.cancel<A, R>(mut e: Effect<A, R>, id: str) { e.ops.push(.Cancel(id.clone())) }
+
+/// Adds a child's effect, lifting its actions into this one's:
+/// `fx.lift(move child_fx) { move a => .Child(move a) }`.
+pub fn Effect.lift<A: std.Storable, B: std.Storable, R: std.Storable>(mut e: Effect<B, R>, move child: Effect<A, R>, f: (move A) -> B) {
+    for op in move child.ops {
+        match move op {
+            .Send(a) => e.ops.push(.Send(f(move a)))
+            .Run { id, request } => e.ops.push(.Run { id, request })
+            .Later { id, ns, request } => e.ops.push(.Later { id, ns, request })
+            .Cancel(id) => e.ops.push(.Cancel(move id))
+        }
+    }
+}
+
+pub fn Effect.is_empty<A, R>(e: Effect<A, R>) -> bool { e.ops.is_empty() }

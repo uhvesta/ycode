@@ -1,0 +1,134 @@
+/// Reads the project from disk: its tree, its git branch, and the app's own resources.
+namespace ycode
+
+priv const SKIPPED: [str; 8] = ["node_modules", "target", "build", "dist", "__pycache__", ".git", ".blood", "DerivedData"]
+priv const MOST_ENTRIES: u64 = 20000
+
+priv fn skipped(name: str) -> bool {
+    for s in SKIPPED { if s == name { return true } }
+    false
+}
+
+priv fn walk(dir: str, depth: u64, mut out: Vec<Entry>) needs { std.sys.Fs } {
+    let list = (try std.sys.Fs.list(dir)).ok() ?? []
+    // Folders and files together, by name without case, as Finder sorts them.
+    list.sort_by { a, b => std.text.lower(a.name).cmp(std.text.lower(b.name)) }
+    for e in list {
+        if out.len() >= MOST_ENTRIES { return }
+        if e.name.starts_with(".") || skipped(e.name) { continue }
+        let path = "$dir/${e.name}"
+        let is_dir = e.kind is .Dir
+        out.push(Entry { path: path.clone(), name: e.name.clone(), depth, is_dir, open: depth == 0 })
+        if is_dir { walk(path, depth + 1, mut out) }
+    }
+}
+
+pub fn read_tree(root: str) -> Vec<Entry> needs { std.sys.Fs } {
+    let out: Vec<Entry> = []
+    walk(root, 0, mut out)
+    out
+}
+
+/// The checked-out branch, from the nearest `.git/HEAD` above `root`.
+pub fn read_branch(root: str) -> str needs { std.sys.Fs } {
+    let dir = root.clone()
+    while !dir.is_empty() {
+        if (try std.sys.Fs.read_text("$dir/.git/HEAD")).ok() is .Some(head) {
+            let line = head.trim()
+            let at = (try line.find("refs/heads/")).ok()
+            return if at is .Some(i) { line[i + 11..].clone() } else { line[0..lesser(line.len(), 7)].clone() }
+        }
+        dir = (std.path.parent_view_in(.Posix, dir) ?? "").to_owned()
+        if dir == "/" { break }
+    }
+    ""
+}
+
+/// What `git status` lists under `root`, or nothing outside a repository.
+pub fn read_changes(root: str) -> Vec<FileChange> needs { std.sys.Process } {
+    let cmd = std.sys.command("git")
+    cmd.args = ["-c", "core.quotepath=off", "status", "--porcelain", "--no-renames", "-uall", "."]
+    cmd.cwd = root.clone()
+    cmd.timeout_ns = 3_000_000_000
+    let top = std.sys.command("git")
+    top.args = ["rev-parse", "--show-toplevel"]
+    top.cwd = root.clone()
+    let out: Vec<FileChange> = []
+    let .Some(base) = (try std.sys.Process.run_status(top)).ok() else { return out }
+    let .Some(got) = (try std.sys.Process.run_status(cmd)).ok() else { return out }
+    if !(got.status == .Code { code: 0 }) { return out }
+    for line in got.stdout.split("\n") {
+        if line.len() < 4 { continue }
+        let marks = line[0..2].trim()
+        out.push(FileChange { path: "${base.stdout.trim()}/${line[3..]}", status: marks[0..1].clone() })
+    }
+    out
+}
+
+/// Finds `resources/`: `$YCODE_RESOURCES`, then beside the working directory, then the install.
+pub fn find_resources() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    for dir in [std.sys.Env.var("YCODE_RESOURCES") ?? "", "resources", "$home/.local/share/ycode/resources"] {
+        if dir.is_empty() { continue }
+        if (try std.sys.Fs.exists("$dir/languages.json")).ok() ?? false { return .Some(dir.clone()) }
+    }
+    .None
+}
+
+/// Every `.xccolortheme` in the app's folder, Xcode's own, and the user's.
+pub fn read_themes(resources: str, mut problems: Vec<str>) -> Vec<Theme> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<Theme> = []
+    let home = std.sys.Env.var("HOME") ?? ""
+    for dir in ["$resources/themes", "$home/Library/Developer/Xcode/UserData/FontAndColorThemes", "$home/.config/ycode/themes"] {
+        let list = (try std.sys.Fs.list(dir)).ok() ?? []
+        list.sort_by { a, b => a.name.cmp(b.name) }
+        for e in list {
+            if !e.name.ends_with(".xccolortheme") { continue }
+            let name = e.name[0..e.name.len() - 13].clone()
+            let text = (try std.sys.Fs.read_text("$dir/${e.name}")).ok() ?? ""
+            match try Theme.parse(name, text) {
+                .Ok(t) => {
+                    out.retain { old => old.name != t.name }
+                    out.push(move t)
+                }
+                .Err(_) => problems.push("$name: not a theme")
+            }
+        }
+    }
+    out
+}
+
+/// `9:41 AM`, in local time.
+pub fn clock_text() -> str needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    let t = (try std.time.local(now)).ok()
+    match t {
+        .Some(d) => {
+            let hour = d.time.hour.to_u64()
+            let minute = d.time.minute.to_u64()
+            let h = if hour % 12 == 0 { 12 } else { hour % 12 }
+            "$h:${if minute < 10 { "0" } else { "" }}$minute ${if hour < 12 { "AM" } else { "PM" }}"
+        }
+        .None => ""
+    }
+}
+
+/// Lines of the project that contain `needle`, up to 500.
+pub fn search_files(entries: Vec<Entry>, needle: str) -> Vec<Hit> needs { std.sys.Fs } {
+    let out: Vec<Hit> = []
+    if needle.len() < 2 { return out }
+    let exact = std.text.ascii_lower_str(needle) != needle
+    for e in entries {
+        if e.is_dir { continue }
+        let bytes = (try std.sys.Fs.read_text(e.path)).ok() ?? ""
+        if bytes.len() > 1_000_000 || bytes.contains("\0") { continue }
+        let hay = if exact { bytes.clone() } else { std.text.ascii_lower_str(bytes) }
+        if !hay.contains(needle) { continue }
+        let b = Buffer.from_text(bytes)
+        for p in b.find_all(needle) {
+            out.push(Hit { path: e.path.clone(), line: p.line, text: b.lines[p.line].clone(), from: p.col, to: p.col + needle.len() })
+            if out.len() >= 500 { return out }
+        }
+    }
+    out
+}

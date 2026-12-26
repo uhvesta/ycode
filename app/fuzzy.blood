@@ -1,0 +1,46 @@
+/// The matcher behind Open Quickly: letters in order, better when they start words or run together.
+namespace ycode
+
+pub struct Match { pub score: i64, pub at: Vec<u64> }
+
+priv fn starts_word(s: str, i: u64) -> bool {
+    if i == 0 { return true }
+    let c = s.byte(i)
+    let p = s.byte(i - 1)
+    !is_word(p) || p == '_' || (c >= 'A' && c <= 'Z' && !(p >= 'A' && p <= 'Z'))
+}
+
+/// Matches `query` against `text`. For each letter it takes the next word start if one fits, and
+/// otherwise the next place the letter appears.
+pub fn fuzzy(query: str, text: str) -> Option<Match> {
+    let q = std.text.ascii_lower_str(query)
+    let t = std.text.ascii_lower_str(text)
+    // A run of the whole query beats letters picked from here and there.
+    let run = (try t.find(q)).ok()
+    if run is .Some(from) {
+        let at: Vec<u64> = []
+        for i in from..from + q.len() { at.push(i) }
+        let bonus: i64 = if from == 0 { 60 } else if starts_word(text, from) { 40 } else { 10 }
+        return .Some(Match { score: 100 + bonus - text.len().to_i64(), at })
+    }
+    let at: Vec<u64> = []
+    let score: i64 = 0
+    let i: u64 = 0
+    for k in 0..q.len() {
+        let c = q.byte(k)
+        if c == ' ' { continue }
+        let first: Option<u64> = .None
+        let word: Option<u64> = .None
+        for j in i..t.len() {
+            if t.byte(j) != c { continue }
+            if first is .None { first = .Some(j) }
+            if starts_word(text, j) { word = .Some(j); break }
+        }
+        let .Some(near) = first else { return .None }
+        let hit = if near == i && k > 0 { near } else { word ?? near }
+        score += if hit == i && k > 0 { 8 } else if starts_word(text, hit) { 10 } else { 0 }
+        at.push(hit)
+        i = hit + 1
+    }
+    .Some(Match { score: score - text.len().to_i64(), at })
+}

@@ -1,0 +1,863 @@
+/// The reducers. Each is a pure function of state and action; anything that touches the outside
+/// world is a [[Request]].
+namespace ycode
+
+/// How long typing pauses before the language server hears about it.
+priv const SYNC_AFTER: u64 = 150_000_000
+
+pub fn reduce(mut s: State, move action: Action, mut fx: tca.Effect<Action, Request>) {
+    match move action {
+        .Command(cmd) => command(mut s, cmd, mut fx)
+        .Text(text) => typed(mut s, text, mut fx)
+        .Resize { w, h } => {
+            s.width = w
+            s.height = h
+        }
+        .Editor { press, x, y } => pointer(mut s, press, x, y)
+        .Scroll(dy) => {
+            scroll_by(mut s, dy)
+            s.completion = .None
+        }
+        .ScrollAcross(dx) => if s.active < s.docs.len() {
+            let i = s.active
+            let widest: u64 = 0
+            for l in s.docs[i].buffer.lines { widest = greater(widest, l.len()) }
+            let by = dx / s.cell()
+            let step = if by < 0.0 { (0.0 - by + 0.5).to_u64() } else { (by + 0.5).to_u64() }
+            let to = if by < 0.0 { s.docs[i].across.saturating_sub(step) } else { s.docs[i].across + step }
+            s.docs[i].across = lesser(to, (widest + 4).saturating_sub(s.columns()))
+        }
+        .ScrollTree(dy) => s.tree_scroll = clamp_scroll(s.tree_scroll + dy, s.visible_entries().len().to_f32() * ROW, s.height - TOOLBAR - 70.0)
+        .ScrollConsole(dy) => s.console_scroll = clamp_scroll(s.console_scroll + dy, s.console.len().to_f32() * 17.0 + 12.0, DEBUG - 28.0)
+        .SelectTab(i) => activate(mut s, i)
+        .CloseTab(i) => close(mut s, i, mut fx)
+        .SelectEntry(i) => {
+            if i >= s.entries.len() { return }
+            if s.entries[i].is_dir {
+                s.entries[i].open = !s.entries[i].open
+            } else {
+                remember(mut s)
+                open(mut s, s.entries[i].path.clone(), .None, mut fx)
+            }
+        }
+        .OpenAt { path, at } => {
+            remember(mut s)
+            open(mut s, path, .Some(at), mut fx)
+        }
+        .Pick(i) => {
+            change(mut s.palette) { mut p => p.selected = i }
+            pick(mut s, mut fx)
+        }
+        .Accept(i) => {
+            change(mut s.completion) { mut c => c.selected = i }
+            accept(mut s, mut fx)
+        }
+        .PickScheme => summon(mut s, .Scheme)
+        .FocusOn(f) => s.focus = f
+        .Loaded { path, text } => loaded(mut s, path, text, mut fx)
+        .Saved { path, rev } => {
+            if s.find_doc(path) is .Some(i) { s.docs[i].buffer.saved_rev = rev }
+            fx.run_as("status", .Status)
+        }
+        .Highlighted { path, rev, spans, symbols } => {
+            if s.find_doc(path) is .Some(i) && s.docs[i].buffer.rev == rev {
+                s.docs[i].spans = move spans
+                s.docs[i].symbols = move symbols
+            }
+        }
+        .Scanned(files) => {
+            for f in files {
+                s.index.retain { x => x.path != f.path }
+                for symbol in f.symbols { s.index.push(Indexed { symbol: symbol.clone(), path: f.path.clone() }) }
+            }
+            if s.activity is .Indexing { s.activity = .Idle }
+        }
+        .Diagnosed { path, list } => {
+            if list.is_empty() { let _ = s.diagnostics.remove(path) } else { s.diagnostics.insert(path.clone(), move list) }
+        }
+        .Completed { path, at, items } => completed(mut s, path, at, move items)
+        .Defined { path, at } => {
+            remember(mut s)
+            open(mut s, path, .Some(at), mut fx)
+        }
+        .Found(hits) => s.hits = move hits
+        .Changed(list) => s.changes = move list
+        .ShowReport(i) => if i < s.reports.len() {
+            s.show_debug = true
+            s.console = s.reports[i].output.clone()
+            s.console_scroll = 0.0
+            show_caret(mut s)
+        }
+        .Pasted(text) => typed(mut s, text, mut fx)
+        .Tick => ()
+        .Printed(text) => {
+            s.console.push(printable(text))
+            s.console_scroll = clamp_scroll(1.0e9, s.console.len().to_f32() * 17.0 + 12.0, DEBUG - 28.0)
+        }
+        .Ended { ok, at } => {
+            if s.activity is .Stopped { return }
+            s.activity = if ok { .Succeeded } else { .Failed }
+            let _ = try s.reports.insert(0, Report { command: s.command.clone(), ok, at: at.clone(), output: s.console.clone() })
+            if s.reports.len() > 50 { s.reports.truncate(50) }
+            s.activity_at = move at
+            fx.run_as("status", .Status)
+        }
+        .Server(name) => {
+            if !s.servers.contains(name) { s.servers.push(move name) }
+        }
+    }
+}
+
+priv fn clamp_scroll(at: f32, content: f32, room: f32) -> f32 {
+    let most = if content > room { content - room } else { 0.0 }
+    if at < 0.0 { 0.0 } else if at > most { most } else { at }
+}
+
+priv fn scroll_by(mut s: State, dy: f32) {
+    if s.active >= s.docs.len() { return }
+    // The last line can scroll up to the middle, as in Xcode.
+    let content = s.docs[s.active].buffer.lines.len().to_f32() * s.line_height() + s.editor_height() * 0.5
+    s.docs[s.active].scroll = clamp_scroll(s.docs[s.active].scroll + dy, content, s.editor_height())
+}
+
+/// Scrolls just enough to show the caret, or centres it when it is off screen.
+/// A line of a command's output with its tabs spread and its terminal colours taken out.
+pub fn printable(line: str) -> str {
+    let out = std.text.Builder.new()
+    let col: u64 = 0
+    let i: u64 = 0
+    while i < line.len() {
+        let b = line.byte(i)
+        if b == 0x1B && i + 1 < line.len() && line.byte(i + 1) == '[' {
+            i += 2
+            while i < line.len() && (line.byte(i) < 0x40 || line.byte(i) > 0x7E) { i += 1 }
+            i += 1
+        } else if b == '\t' {
+            let n = 8 - col % 8
+            for _ in 0..n { out.push_str(" ") }
+            col += n
+            i += 1
+        } else if b < 0x20 {
+            i += 1
+        } else {
+            let to = line.next_grapheme(i)
+            out.push_str(line[i..to])
+            col += 1
+            i = to
+        }
+    }
+    out.finish()
+}
+
+priv fn show_caret(mut s: State) {
+    if s.active >= s.docs.len() { return }
+    let lh = s.line_height()
+    let h = s.editor_height()
+    let y = s.docs[s.active].buffer.cursor.line.to_f32() * lh
+    let top = s.docs[s.active].scroll
+    let next = if y < top - h || y > top + h * 2.0 {
+        y - h * 0.4
+    } else if y < top + lh {
+        y - lh
+    } else if y + lh * 2.0 > top + h {
+        y + lh * 2.0 - h
+    } else {
+        top
+    }
+    scroll_by(mut s, next - top)
+    let b = s.docs[s.active].buffer.cursor
+    let col = display_col(s.docs[s.active].buffer.lines[b.line], b.col)
+    let fit = s.columns()
+    let across = s.docs[s.active].across
+    // Four columns of what comes next stay in sight.
+    if col < across + 1 { s.docs[s.active].across = col.saturating_sub(4) } else if col + 4 > across + fit { s.docs[s.active].across = (col + 4).saturating_sub(fit) }
+}
+
+/// Follows an edit: recolours the file at once, and tells the language server after a pause.
+priv fn edited(mut s: State, mut fx: tca.Effect<Action, Request>) {
+    let path = s.docs[s.active].path.clone()
+    fx.run_as("highlight", .Highlight(path.clone()))
+    fx.debounce("sync:$path", SYNC_AFTER, .Sync(path))
+    refresh_find(mut s)
+    show_caret(mut s)
+}
+
+/// Runs `change` on the active buffer, and follows it when the text moved on.
+/// Marks after an edit at line `at` took the file from `old` lines to `new`.
+pub fn moved(marks: Vec<u64>, at: u64, old: u64, new: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for m in marks {
+        let to = if m <= at { m } else if new >= old { m + (new - old) } else { greater(m.saturating_sub(old - new), at) }
+        if !out.contains(to) { out.push(to) }
+    }
+    out
+}
+
+pub fn toggled(marks: Vec<u64>, line: u64) -> Vec<u64> {
+    let out = marks.clone()
+    if out.contains(line) { out.retain { m => m != line } } else { out.push(line) }
+    out.sort()
+    out
+}
+
+priv fn edit(mut s: State, mut fx: tca.Effect<Action, Request>, change: (mut Buffer) -> ()) {
+    if s.active >= s.docs.len() { return }
+    let rev = s.docs[s.active].buffer.rev
+    let lines = s.docs[s.active].buffer.lines.len()
+    let at = lesser(s.docs[s.active].buffer.cursor.line, s.docs[s.active].buffer.anchor.line)
+    change(mut s.docs[s.active].buffer)
+    let now = s.docs[s.active].buffer.lines.len()
+    if now != lines {
+        s.docs[s.active].breakpoints = moved(s.docs[s.active].breakpoints, at, lines, now)
+        s.docs[s.active].bookmarks = moved(s.docs[s.active].bookmarks, at, lines, now)
+    }
+    if s.docs[s.active].buffer.rev != rev { edited(mut s, mut fx) } else { show_caret(mut s) }
+}
+
+priv fn unit(s: State) -> str {
+    match s.lang() {
+        .Some(l) => if l.tabs { "\t" } else { std.text.repeat(" ", l.indent) }
+        .None => "    "
+    }
+}
+
+// ---- Tabs and history
+
+priv fn remember(mut s: State) {
+    if s.active >= s.docs.len() { return }
+    s.back.push((s.docs[s.active].path.clone(), s.docs[s.active].buffer.cursor))
+    s.forward.clear()
+}
+
+priv fn activate(mut s: State, i: u64) {
+    if i >= s.docs.len() { return }
+    s.active = i
+    s.focus = .Editor
+    s.completion = .None
+    refresh_find(mut s)
+}
+
+/// Closes a tab, saving it first so no edit is lost.
+priv fn close(mut s: State, i: u64, mut fx: tca.Effect<Action, Request>) {
+    if i < s.docs.len() && s.docs[i].buffer.is_dirty() {
+        fx.run(.Save { path: s.docs[i].path.clone(), text: s.docs[i].buffer.text(), rev: s.docs[i].buffer.rev })
+    }
+    if s.docs.try_remove(i) is .None { return }
+    if s.active > i || s.active >= s.docs.len() { s.active = s.active.saturating_sub(1) }
+    s.completion = .None
+}
+
+/// Shows a file, asking the driver for it when no tab has it yet.
+pub fn open(mut s: State, path: str, at: Option<Pos>, mut fx: tca.Effect<Action, Request>) {
+    s.palette = .None
+    s.focus = .Editor
+    match s.find_doc(path) {
+        .Some(i) => {
+            activate(mut s, i)
+            if at is .Some(p) {
+                s.docs[i].buffer.place(p, false)
+                show_caret(mut s)
+            }
+        }
+        .None => {
+            s.pending = match at { .Some(p) => .Some((path.clone(), p)), .None => .None }
+            fx.run(.Load(path.clone()))
+        }
+    }
+}
+
+priv fn loaded(mut s: State, path: str, text: str, mut fx: tca.Effect<Action, Request>) {
+    if s.find_doc(path) is .None {
+        s.docs.push(Doc { path: path.clone(), name: base_name(path), lang: lang_for(s.langs, path), buffer: Buffer.from_text(text) })
+    }
+    activate(mut s, s.find_doc(path) ?? 0)
+    if s.pending is .Some(p) && p.0 == path { s.docs[s.active].buffer.place(p.1, false) }
+    s.pending = .None
+    show_caret(mut s)
+    fx.run(.Highlight(path.clone()))
+    fx.run(.Sync(path.clone()))
+}
+
+/// Steps through history, putting where we are on the other stack.
+priv fn travel(mut s: State, forward: bool, mut fx: tca.Effect<Action, Request>) {
+    let step = if forward { s.forward.try_pop() } else { s.back.try_pop() }
+    let .Some(to) = move step else { return }
+    if s.active < s.docs.len() {
+        let here = (s.docs[s.active].path.clone(), s.docs[s.active].buffer.cursor)
+        if forward { s.back.push(move here) } else { s.forward.push(move here) }
+    }
+    open(mut s, to.0, .Some(to.1), mut fx)
+}
+
+// ---- Typing
+
+priv fn typed(mut s: State, text: str, mut fx: tca.Effect<Action, Request>) {
+    match s.focus {
+        .Editor => {
+            edit(mut s, mut fx) { mut b => b.type_text(text) }
+            follow_completion(mut s, text, mut fx)
+        }
+        .Palette => {
+            change(mut s.palette) { mut p =>
+                p.query = "${p.query}$text"
+                p.selected = 0
+            }
+            refill(mut s)
+        }
+        .Find => {
+            change(mut s.find) { mut f => f.needle = "${f.needle}$text" }
+            refresh_find(mut s)
+            next_hit(mut s, 0)
+        }
+        .Filter => {
+            s.filter = "${s.filter}$text"
+            s.tree_scroll = 0.0
+        }
+        .Search => {
+            s.search = "${s.search}$text"
+            fx.debounce("search", SYNC_AFTER, .Search(s.search.clone()))
+        }
+    }
+}
+
+priv fn drop_last(text: str) -> str { if text.is_empty() { "" } else { text[0..text.prev_grapheme(text.len())].clone() } }
+
+/// Backspace in a text field; the editor's own is [[Buffer.delete]].
+priv fn erase(mut s: State, mut fx: tca.Effect<Action, Request>) {
+    match s.focus {
+        .Palette => {
+            change(mut s.palette) { mut p => p.query = drop_last(p.query) }
+            refill(mut s)
+        }
+        .Find => {
+            change(mut s.find) { mut f => f.needle = drop_last(f.needle) }
+            refresh_find(mut s)
+        }
+        .Filter => s.filter = drop_last(s.filter)
+        .Search => {
+            s.search = drop_last(s.search)
+            fx.debounce("search", SYNC_AFTER, .Search(s.search.clone()))
+        }
+        .Editor => ()
+    }
+}
+
+// ---- The pointer
+
+priv fn pointer(mut s: State, press: Press, x: f32, y: f32) {
+    if s.active >= s.docs.len() { return }
+    s.focus = .Editor
+    s.completion = .None
+    let i = s.active
+    let row = (if y + s.docs[i].scroll < 0.0 { 0.0 } else { y + s.docs[i].scroll }) / s.line_height()
+    let line = lesser(row.to_u64(), s.docs[i].buffer.lines.len() - 1)
+    let gutter = s.gutter()
+    if press is .Down { .. } && x > s.editor_width() - MINIMAP && s.show_minimap {
+        // The minimap draws two points a line.
+        let at = minimap_line(s, y).to_f32() * s.line_height() - s.editor_height() * 0.5
+        scroll_by(mut s, at - s.docs[i].scroll)
+        return
+    }
+    if press is .Down { .. } && x < gutter - 8.0 {
+        s.docs[i].breakpoints = toggled(s.docs[i].breakpoints, line)
+        return
+    }
+    let cell = ((if x > gutter { x - gutter } else { 0.0 }) / s.cell() + 0.5).to_u64() + s.docs[i].across
+    let at = Pos { line, col: byte_col(s.docs[i].buffer.lines[line], cell) }
+    match press {
+        .Down { clicks, extend } => {
+            s.dragging = true
+            s.docs[i].buffer.place(at, extend)
+            if clicks == 2 {
+                let (from, to) = s.docs[i].buffer.word_at(at)
+                s.docs[i].buffer.anchor = from
+                s.docs[i].buffer.cursor = to
+            } else if clicks >= 3 {
+                s.docs[i].buffer.anchor = Pos { line, col: 0 }
+                s.docs[i].buffer.cursor = s.docs[i].buffer.clamp(Pos { line, col: 1_000_000 })
+            }
+        }
+        .Drag => if s.dragging {
+            s.docs[i].buffer.place(at, true)
+            show_caret(mut s)
+        }
+        .Up => s.dragging = false
+    }
+}
+
+/// The line under `y` in the minimap, which scrolls when the file is longer than it can show.
+pub fn minimap_line(s: State, y: f32) -> u64 {
+    let row = (y - 6.0 + minimap_scroll(s)) / MINI_LINE
+    if row < 0.0 { 0 } else { row.to_u64() }
+}
+
+pub const MINI_LINE: f32 = 3.0
+
+pub fn minimap_scroll(s: State) -> f32 {
+    if s.active >= s.docs.len() { return 0.0 }
+    let lines = s.docs[s.active].buffer.lines.len().to_f32()
+    let extra = lines * MINI_LINE + 12.0 - s.editor_height()
+    let travel = lines * s.line_height() - s.editor_height() * 0.5
+    if extra <= 0.0 || travel <= 0.0 { return 0.0 }
+    let share = s.docs[s.active].scroll / travel
+    extra * (if share > 1.0 { 1.0 } else { share })
+}
+
+// ---- Find
+
+priv fn refresh_find(mut s: State) {
+    if s.active >= s.docs.len() { return }
+    let hits: Vec<Pos> = match s.find {
+        .Some(f) => s.docs[s.active].buffer.find_all(f.needle)
+        .None => return
+    }
+    change(mut s.find) { mut f =>
+        if f.current >= hits.len() { f.current = 0 }
+        f.hits = hits.clone()
+    }
+}
+
+/// Selects a match: 0 the first at or after the caret, 1 the next, -1 the one before.
+priv fn next_hit(mut s: State, step: i64) {
+    if s.active >= s.docs.len() { return }
+    let caret = s.docs[s.active].buffer.range().0
+    let at = Pos {}
+    let len: u64 = 0
+    let none = match s.find { .Some(f) => f.hits.is_empty(), .None => true }
+    if none { return }
+    change(mut s.find) { mut f =>
+        let n = f.hits.len()
+        f.current = if step > 0 {
+            (f.current + 1) % n
+        } else if step < 0 {
+            (f.current + n - 1) % n
+        } else {
+            f.hits.find_index({ p => !(p < caret) }) ?? 0
+        }
+        at = f.hits[f.current]
+        len = f.needle.len()
+    }
+    s.docs[s.active].buffer.anchor = at
+    s.docs[s.active].buffer.cursor = Pos { line: at.line, col: at.col + len }
+    show_caret(mut s)
+}
+
+// ---- Open Quickly and its relatives
+
+priv fn summon(mut s: State, mode: PaletteMode) {
+    s.palette = .Some(Palette { mode })
+    s.focus = .Palette
+    s.completion = .None
+    refill(mut s)
+}
+
+priv fn rank(mut picks: Vec<Pick>, query: str, move p: Pick) {
+    if query.is_empty() { picks.push(move p); return }
+    let .Some(m) = fuzzy(query, p.title) else { return }
+    p.score += m.score
+    p.matched = m.at.clone()
+    picks.insert_top_k(move p, 40, { a, b => a.score > b.score })
+}
+
+/// Recomputes the list for the query.
+priv fn refill(mut s: State) {
+    let (mode, query) = match s.palette { .Some(p) => (p.mode, p.query.clone()), .None => return }
+    let picks: Vec<Pick> = []
+    match mode {
+        .Files => {
+            if query.is_empty() {
+                // Nothing typed yet: the open tabs, most useful first.
+                for d in s.docs {
+                    picks.push(Pick { title: d.name.clone(), detail: s.relative(d.path), kind: .File, matched: [], score: 0, does: .Open { path: d.path.clone(), at: .None } })
+                }
+            }
+            for e in s.entries {
+                if e.is_dir || query.is_empty() { continue }
+                rank(mut picks, query, Pick { title: e.name.clone(), detail: s.relative(e.path), kind: .File, matched: [], score: 6, does: .Open { path: e.path.clone(), at: .None } })
+            }
+            for x in s.index {
+                if query.is_empty() { break }
+                let place = "${s.relative(x.path)}:${x.symbol.at.line + 1}"
+                rank(mut picks, query, Pick { title: x.symbol.name.clone(), detail: place, kind: x.symbol.kind, matched: [], score: 0, does: .Open { path: x.path.clone(), at: .Some(x.symbol.at) } })
+            }
+        }
+        .Actions => {
+            for c in commands() {
+                if c.title.is_empty() { continue }
+                rank(mut picks, query, Pick { title: c.title.clone(), detail: label_for(s.keymap, c.cmd), kind: .Keyword, matched: [], score: 0, does: .Do(c.cmd) })
+            }
+        }
+        .Scheme => {
+            // What the toolbar's scheme can do for the open file's language.
+            if s.lang() is .Some(l) {
+                for (title, line, cmd) in [("Build", l.build.clone(), Cmd.Build), ("Run", l.run.clone(), Cmd.Run), ("Test", l.check.clone(), Cmd.Test)] {
+                    if !line.is_empty() { rank(mut picks, query, Pick { title: title.clone(), detail: line.clone(), kind: .Target, matched: [], score: 0, does: .Do(cmd) }) }
+                }
+            }
+        }
+        .Themes => {
+            for i in 0..s.themes.len() {
+                let look = if s.themes[i].dark { "Dark" } else { "Light" }
+                rank(mut picks, query, Pick { title: s.themes[i].name.clone(), detail: look, kind: .Type, matched: [], score: 0, does: .Theme(i) })
+            }
+        }
+        .Line => {
+            let n = (try std.text.parse_u64(query)).ok() ?? 0
+            if n > 0 { picks.push(Pick { title: "Line $n", detail: "", kind: .Text, matched: [], score: 0, does: .Line(n - 1) }) }
+        }
+    }
+    let held = std.mem.replace(mut s.palette, .None)
+    if move held is .Some(p) {
+        let selected = if p.selected >= picks.len() { 0 } else { p.selected }
+        s.palette = .Some(Palette { mode, query, selected, picks: move picks })
+    }
+}
+
+priv fn pick(mut s: State, mut fx: tca.Effect<Action, Request>) {
+    let does = match s.palette {
+        .Some(p) => {
+            if p.selected >= p.picks.len() { return }
+            p.picks[p.selected].does.clone()
+        }
+        .None => return
+    }
+    s.palette = .None
+    s.focus = .Editor
+    match move does {
+        .Open { path, at } => {
+            remember(mut s)
+            open(mut s, path, at, mut fx)
+        }
+        .Do(cmd) => fx.send(.Command(cmd))
+        .Theme(i) => s.theme = i
+        .Line(line) => {
+            if s.active >= s.docs.len() { return }
+            remember(mut s)
+            s.docs[s.active].buffer.place(Pos { line, col: 0 }, false)
+            show_caret(mut s)
+        }
+    }
+}
+
+// ---- Completion
+
+/// After typing: narrows an open list, or asks for one at the start of a word or after a dot.
+priv fn follow_completion(mut s: State, text: str, mut fx: tca.Effect<Action, Request>) {
+    if s.active >= s.docs.len() || text.len() != 1 { s.completion = .None; return }
+    let c = text.byte(0)
+    if !is_word(c) && c != '.' && c != ':' { s.completion = .None; return }
+    if c == '.' || c == ':' { s.completion = .None }
+    if s.completion is .Some(_) { narrow(mut s); return }
+    let at = s.docs[s.active].buffer.cursor
+    fx.run_as("complete", .Complete { path: s.docs[s.active].path.clone(), at })
+}
+
+/// Shows what matches the word before the caret.
+priv fn narrow(mut s: State) {
+    let at = s.docs[s.active].buffer.cursor
+    let gone = false
+    let line = s.docs[s.active].buffer.lines[at.line].clone()
+    change(mut s.completion) { mut c =>
+        if at.line != c.from.line || at.col < c.from.col { gone = true } else {
+            let word = line[c.from.col..at.col].clone()
+            let ranked: Vec<(i64, u64)> = []
+            for i in 0..c.all.len() {
+                if word.is_empty() { ranked.push((0, i)); continue }
+                if fuzzy(word, c.all[i].label) is .Some(m) { ranked.push((m.score, i)) }
+            }
+            ranked.sort_by { a, b => if a.0 == b.0 { c.all[a.1].sort.cmp(c.all[b.1].sort) } else { b.0.cmp(a.0) } }
+            c.shown.clear()
+            for r in ranked { c.shown.push(r.1) }
+            c.selected = 0
+            gone = c.shown.is_empty() || (c.shown.len() == 1 && c.all[c.shown[0]].label == word)
+        }
+    }
+    if gone { s.completion = .None }
+}
+
+priv fn completed(mut s: State, path: str, at: Pos, move items: Vec<Item>) {
+    if s.active >= s.docs.len() || s.docs[s.active].path != path || !(s.focus is .Editor) { return }
+    let line = at.line
+    if s.docs[s.active].buffer.cursor.line != line || items.is_empty() { return }
+    let col = at.col
+    while col > 0 && is_word(s.docs[s.active].buffer.lines[line].byte(col - 1)) { col -= 1 }
+    s.completion = .Some(Completion { path: path.clone(), from: Pos { line, col }, all: move items })
+    narrow(mut s)
+}
+
+priv fn accept(mut s: State, mut fx: tca.Effect<Action, Request>) {
+    let (from, text) = match s.completion {
+        .Some(c) => {
+            if c.selected >= c.shown.len() { return }
+            (c.from, c.all[c.shown[c.selected]].insert.clone())
+        }
+        .None => return
+    }
+    s.completion = .None
+    edit(mut s, mut fx) { mut b =>
+        let to = b.cursor
+        b.replace(from, to, text)
+    }
+}
+
+// ---- Commands
+
+/// Moves the selection in whichever list is open. Returns whether one was.
+priv fn list_step(mut s: State, down: bool) -> bool {
+    if s.palette is .Some(_) {
+        change(mut s.palette) { mut p =>
+            let n = p.picks.len()
+            if n > 0 { p.selected = if down { (p.selected + 1) % n } else { (p.selected + n - 1) % n } }
+        }
+        return true
+    }
+    if s.completion is .Some(_) {
+        change(mut s.completion) { mut c =>
+            let n = c.shown.len()
+            if n > 0 { c.selected = if down { (c.selected + 1) % n } else { (c.selected + n - 1) % n } }
+        }
+        return true
+    }
+    false
+}
+
+priv fn start(mut s: State, activity: Activity, line: str, mut fx: tca.Effect<Action, Request>) {
+    if line.is_empty() { return }
+    s.activity = activity
+    s.show_debug = true
+    show_caret(mut s)
+    s.console.clear()
+    s.console_scroll = 0.0
+    s.command = line.clone()
+    fx.run(.Start { command: line.clone() })
+}
+
+/// The language whose tools build the project: the active file's, or the one with the most files.
+priv fn tools(s: State) -> Option<u64> {
+    if s.active < s.docs.len() && s.docs[s.active].lang is .Some(l) && !s.langs[l].build.is_empty() { return .Some(l) }
+    let counts: Vec<u64> = Vec.filled(s.langs.len(), 0)
+    for e in s.entries {
+        if !e.is_dir && lang_for(s.langs, e.path) is .Some(l) && !s.langs[l].build.is_empty() { counts[l] += 1 }
+    }
+    let best: Option<u64> = .None
+    for i in 0..counts.len() {
+        if counts[i] == 0 { continue }
+        if best is .Some(b) && counts[b] >= counts[i] { continue }
+        best = .Some(i)
+    }
+    best
+}
+
+priv fn save(mut s: State, mut fx: tca.Effect<Action, Request>) {
+    if s.active >= s.docs.len() { return }
+    let b = s.docs[s.active].buffer.text()
+    let rev = s.docs[s.active].buffer.rev
+    fx.run(.Save { path: s.docs[s.active].path.clone(), text: b, rev })
+}
+
+/// Goes to the next or previous diagnostic in the active file.
+priv fn issue(mut s: State, forward: bool) {
+    if s.active >= s.docs.len() { return }
+    let here = s.docs[s.active].buffer.cursor
+    let to: Option<Pos> = .None
+    let .Some(list) = s.diagnostics.get_view(s.docs[s.active].path) else { return }
+    let ordered: Vec<Pos> = []
+    for i in 0..list.len() { ordered.push(list[i].from) }
+    ordered.sort()
+    if ordered.is_empty() { return }
+    if forward {
+        to = .Some(ordered[0])
+        for p in ordered { if here < p { to = .Some(p); break } }
+    } else {
+        to = .Some(ordered[ordered.len() - 1])
+        for p in ordered { if p < here { to = .Some(p) } }
+    }
+    if to is .Some(p) {
+        s.docs[s.active].buffer.place(p, false)
+        show_caret(mut s)
+    }
+}
+
+priv fn reveal(mut s: State) {
+    if s.active >= s.docs.len() { return }
+    s.show_navigator = true
+    s.navigator = 0
+    s.filter = ""
+    let path = s.docs[s.active].path.clone()
+    for i in 0..s.entries.len() {
+        if s.entries[i].is_dir && path.starts_with("${s.entries[i].path}/") { s.entries[i].open = true }
+    }
+    let rows = s.visible_entries()
+    for i in 0..rows.len() {
+        if s.entries[rows[i]].path == path {
+            let room = s.height - TOOLBAR - 70.0
+            let y = i.to_f32() * ROW
+            if y < s.tree_scroll || y > s.tree_scroll + room - ROW { s.tree_scroll = clamp_scroll(y - room * 0.5, rows.len().to_f32() * ROW, room) }
+        }
+    }
+}
+
+priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
+    let in_editor = s.focus is .Editor
+    let has_doc = s.active < s.docs.len()
+    let page = s.page()
+    match cmd {
+        .Go { how, extend } => {
+            if how is .Up | .Down && !extend && list_step(mut s, how is .Down) { return }
+            s.completion = .None
+            if in_editor { edit(mut s, mut fx) { mut b => b.go(how, extend, page) } }
+        }
+        .Delete(how) => {
+            if !in_editor { erase(mut s, mut fx); return }
+            let step = if how is .LineStart && has_doc && s.docs[s.active].buffer.cursor.col == 0 { Move.Left } else { how }
+            edit(mut s, mut fx) { mut b => b.delete(step) }
+            if s.completion is .Some(_) { narrow(mut s) }
+        }
+        .Newline => {
+            if s.palette is .Some(_) { pick(mut s, mut fx); return }
+            if s.completion is .Some(_) { accept(mut s, mut fx); return }
+            match s.focus {
+                .Editor => {
+                    let u = unit(s)
+                    edit(mut s, mut fx) { mut b => b.newline(u) }
+                }
+                .Find => next_hit(mut s, 1)
+                .Search => fx.run(.Search(s.search.clone()))
+                _ => ()
+            }
+        }
+        .Tab => {
+            if s.completion is .Some(_) { accept(mut s, mut fx); return }
+            if !in_editor { return }
+            let u = unit(s)
+            edit(mut s, mut fx) { mut b =>
+                if b.has_selection() && b.range().0.line != b.range().1.line { b.indent(u, false) } else { b.insert(u) }
+            }
+        }
+        .Backtab | .ShiftLeft => {
+            let u = unit(s)
+            if in_editor { edit(mut s, mut fx) { mut b => b.indent(u, true) } }
+        }
+        .ShiftRight => {
+            let u = unit(s)
+            if in_editor { edit(mut s, mut fx) { mut b => b.indent(u, false) } }
+        }
+        .Escape => {
+            if s.palette is .Some(_) {
+                s.palette = .None
+            } else if s.completion is .Some(_) {
+                s.completion = .None
+            } else if s.find is .Some(_) {
+                s.find = .None
+            } else if s.focus is .Filter {
+                s.filter = ""
+            } else if in_editor && has_doc {
+                fx.run_as("complete", .Complete { path: s.docs[s.active].path.clone(), at: s.docs[s.active].buffer.cursor })
+            }
+            s.focus = .Editor
+        }
+        .Complete => if in_editor && has_doc {
+            fx.run_as("complete", .Complete { path: s.docs[s.active].path.clone(), at: s.docs[s.active].buffer.cursor })
+        }
+        .Undo => edit(mut s, mut fx) { mut b => b.undo_last() }
+        .Redo => edit(mut s, mut fx) { mut b => b.redo_last() }
+        .SelectAll => if in_editor && has_doc {
+            s.docs[s.active].buffer.anchor = Pos {}
+            s.docs[s.active].buffer.cursor = s.docs[s.active].buffer.target(Pos {}, .DocEnd, page)
+        }
+        .Copy | .Cut => if in_editor && has_doc && s.docs[s.active].buffer.has_selection() {
+            fx.run(.Copy(s.docs[s.active].buffer.selected()))
+            if cmd is .Cut { edit(mut s, mut fx) { mut b => b.insert("") } }
+        }
+        .Paste => fx.run(.Paste)
+        .Comment => {
+            let mark = match s.lang() { .Some(l) => l.comment.clone(), .None => "" }
+            edit(mut s, mut fx) { mut b => b.toggle_comment(mark) }
+        }
+        .MoveUp => edit(mut s, mut fx) { mut b => b.move_lines(false) }
+        .MoveDown => edit(mut s, mut fx) { mut b => b.move_lines(true) }
+        .Duplicate => edit(mut s, mut fx) { mut b => b.duplicate() }
+        .DeleteLine => edit(mut s, mut fx) { mut b =>
+            let line = b.cursor.line
+            let more = line + 1 < b.lines.len()
+            let end = if more { Pos { line: line + 1, col: 0 } } else { Pos { line, col: b.lines[line].len() } }
+            b.replace(Pos { line, col: 0 }, end, "")
+        }
+        .Navigator(i) => {
+            // The key for the navigator on show hides it.
+            if s.show_navigator && s.navigator == i { s.show_navigator = false } else {
+                s.show_navigator = true
+                s.navigator = i
+            }
+            if i == 3 { s.focus = .Search }
+        }
+        .ToggleNavigator => s.show_navigator = !s.show_navigator
+        .ToggleInspector => s.show_inspector = !s.show_inspector
+        .ToggleDebug => {
+            s.show_debug = !s.show_debug
+            show_caret(mut s)
+        }
+        .ToggleMinimap => s.show_minimap = !s.show_minimap
+        .OpenQuickly => summon(mut s, .Files)
+        .QuickActions => summon(mut s, .Actions)
+        .Themes => {
+            summon(mut s, .Themes)
+            let now = s.theme
+            change(mut s.palette) { mut p => p.selected = now }
+        }
+        .GoToLine => summon(mut s, .Line)
+        .Definition => if has_doc {
+            fx.run(.Define { path: s.docs[s.active].path.clone(), at: s.docs[s.active].buffer.cursor })
+        }
+        .Back => travel(mut s, false, mut fx)
+        .Forward => travel(mut s, true, mut fx)
+        .CloseTab => close(mut s, s.active, mut fx)
+        .NextTab => if has_doc { activate(mut s, (s.active + 1) % s.docs.len()) }
+        .PrevTab => if has_doc { activate(mut s, (s.active + s.docs.len() - 1) % s.docs.len()) }
+        .Reveal => reveal(mut s)
+        .Save => save(mut s, mut fx)
+        .Quit => ()
+        .Breakpoint => if has_doc { s.docs[s.active].breakpoints = toggled(s.docs[s.active].breakpoints, s.docs[s.active].buffer.cursor.line) }
+        .Bookmark => if has_doc { s.docs[s.active].bookmarks = toggled(s.docs[s.active].bookmarks, s.docs[s.active].buffer.cursor.line) }
+        .Find => {
+            let seed = if has_doc && s.docs[s.active].buffer.cursor.line == s.docs[s.active].buffer.anchor.line { s.docs[s.active].buffer.selected() } else { "" }
+            let old = match s.find { .Some(f) => f.needle.clone(), .None => "" }
+            s.find = .Some(Find { needle: if seed.is_empty() { old } else { seed } })
+            s.focus = .Find
+            refresh_find(mut s)
+            next_hit(mut s, 0)
+        }
+        .FindNext => next_hit(mut s, 1)
+        .FindPrev => next_hit(mut s, -1)
+        .FindSelection => if has_doc {
+            s.find = .Some(Find { needle: s.docs[s.active].buffer.selected() })
+            refresh_find(mut s)
+        }
+        .FindInProject => {
+            s.show_navigator = true
+            s.navigator = 3
+            s.focus = .Search
+        }
+        .FilterNavigator => {
+            s.show_navigator = true
+            s.navigator = 0
+            s.focus = .Filter
+        }
+        .Build | .Run | .Test => {
+            let .Some(l) = tools(s) else { return }
+            if has_doc && s.docs[s.active].buffer.is_dirty() { save(mut s, mut fx) }
+            if cmd is .Build { start(mut s, .Building, s.langs[l].build.clone(), mut fx) } else if cmd is .Run { start(mut s, .Running, s.langs[l].run.clone(), mut fx) } else { start(mut s, .Testing, s.langs[l].check.clone(), mut fx) }
+        }
+        .Stop => if s.activity is .Building | .Running | .Testing {
+            s.activity = .Stopped
+            fx.run(.Stop)
+        }
+        .ClearConsole => s.console.clear()
+        .NextIssue => issue(mut s, true)
+        .PrevIssue => issue(mut s, false)
+        .Bigger => if s.font_size < 32.0 { s.font_size += 1.0 }
+        .Smaller => if s.font_size > 8.0 { s.font_size -= 1.0 }
+        .ActualSize => s.font_size = 13.0
+        .Fullscreen => fx.run(.Fullscreen)
+    }
+}

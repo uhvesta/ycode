@@ -1,0 +1,76 @@
+namespace tca
+
+@derive(Eq, Show) enum CountAction { Add(i64), Added, Load, Loaded(i64), Search }
+@derive(Eq, Show) enum CountRequest { Fetch, Query }
+@derive(Eq, Show) struct Count { n: i64 = 0, busy: bool = false }
+
+priv fn count(mut s: Count, move a: CountAction, mut fx: Effect<CountAction, CountRequest>) {
+    match a {
+        .Add(by) => { s.n += by; fx.send(.Added) }
+        .Added => {}
+        .Load => { s.busy = true; fx.run(.Fetch) }
+        .Loaded(n) => { s.n = n; s.busy = false }
+        .Search => fx.debounce("search", 100, .Query)
+    }
+}
+
+test "an exhaustive walk through sends, receives and requests" {
+    let t = TestStore.new<Count, CountAction, CountRequest>(Count {}, count)
+    t.send(.Add(2)) { mut s => s.n = 2 }?
+    t.receive(.Added) { mut _s => {} }?
+    t.send(.Load) { mut s => s.busy = true }?
+    t.requested(.Fetch)?
+    t.send(.Loaded(9)) { mut s => { s.n = 9; s.busy = false } }?
+    t.finish()?
+    assert t.state.n == 9
+}
+
+test "a wrong expectation is reported" {
+    let t = TestStore.new<Count, CountAction, CountRequest>(Count {}, count)
+    let r = try t.send(.Add(2)) { mut s => s.n = 3 }
+    assert r is .Err(.StateMismatch { .. })
+}
+
+test "an unreceived action fails the next send" {
+    let t = TestStore.new<Count, CountAction, CountRequest>(Count {}, count)
+    t.send(.Add(1)) { mut s => s.n = 1 }?
+    let r = try t.send(.Add(1)) { mut s => s.n = 2 }
+    assert r is .Err(.UnhandledAction(_))
+}
+
+test "debounce keeps only the last request, and waits" {
+    let st = Store.new<Count, CountAction, CountRequest>(Count {}, count)
+    st.send(.Search)
+    let _ = st.next_request(60)
+    st.send(.Search)
+    assert st.pending() == 1
+    assert st.next_request(120) == .None
+    assert st.next_deadline() == .Some(160)
+    assert st.next_request(160) == .Some(CountRequest.Query)
+    assert st.pending() == 0
+}
+
+@derive(Eq, Show) enum TwoAction { Left(CountAction), Right(CountAction) }
+struct Two { left: Count = Count {}, right: Count = Count {} }
+
+priv fn two(mut s: Two, move a: TwoAction, mut fx: Effect<TwoAction, CountRequest>) {
+    let child = Effect.new<CountAction, CountRequest>()
+    match move a {
+        .Left(a) => {
+            count(mut s.left, move a, mut child)
+            fx.lift(move child) { move a => TwoAction.Left(move a) }
+        }
+        .Right(a) => {
+            count(mut s.right, move a, mut child)
+            fx.lift(move child) { move a => TwoAction.Right(move a) }
+        }
+    }
+}
+
+test "a parent lifts its child's effects" {
+    let st = Store.new<Two, TwoAction, CountRequest>(Two {}, two)
+    st.send(.Right(.Add(4)))
+    assert st.state.right.n == 4 && st.state.left.n == 0
+    st.send(.Left(.Load))
+    assert st.next_request(0) == .Some(CountRequest.Fetch)
+}

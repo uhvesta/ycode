@@ -1,0 +1,18 @@
+/// `ts`: tree-sitter for Blood, with grammars loaded from shared libraries at run time.
+///
+/// Blood's own `tree_sitter` package is pure Blood, but at 0.0.23 it only ships JavaScript's
+/// external scanner. Python, Rust, Swift, TypeScript, Starlark and Blood itself all need theirs, so
+/// this package binds the C runtime instead.
+Package {
+    name: "ts"
+    version: "0.1.0"
+    caps: []
+    ffi: .Some { value: Ffi {
+        symbols: ["yc_ts_*"]
+        common: Link {
+            c_sources: ["csrc/shim.c", "vendor/tree-sitter/src/lib.c"]
+            include_dirs: ["vendor/tree-sitter/include", "vendor/tree-sitter/src"]
+            c_flags: ["-std=c11", "-D_POSIX_C_SOURCE=200809L", "-D_DEFAULT_SOURCE", "-D_DARWIN_C_SOURCE"]
+        }
+    } }
+}

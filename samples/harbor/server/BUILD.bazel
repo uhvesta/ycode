@@ -1,0 +1,75 @@
+"""The harbor API server, its image and its tests."""
+
+load("@rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+load("@rules_oci//oci:defs.bzl", "oci_image", "oci_push")
+load("//tools:stamp.bzl", "stamped_config")
+
+package(default_visibility = ["//visibility:private"])
+
+SHARDS = 4
+
+go_library(
+    name = "server_lib",
+    srcs = glob(
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ),
+    importpath = "example.com/harbor/server",
+    visibility = ["//client:__subpackages__"],
+    deps = [
+        "//proto:harbor_go_proto",
+        "//server/auth",
+        "@org_golang_google_grpc//:grpc",
+        "@org_golang_x_sync//errgroup",
+    ],
+)
+
+go_binary(
+    name = "server",
+    embed = [":server_lib"],
+    pure = "on",
+    static = "on",
+    visibility = ["//visibility:public"],
+)
+
+[
+    go_test(
+        name = "server_%s_test" % suite,
+        size = "medium" if suite == "e2e" else "small",
+        srcs = ["%s_test.go" % suite],
+        data = ["//server/testdata:%s" % suite],
+        embed = [":server_lib"],
+        flaky = suite == "e2e",
+        shard_count = SHARDS,
+    )
+    for suite in ["auth", "routes", "e2e"]
+]
+
+# One config per region, stamped with the commit that built it.
+stamped_config(
+    name = "config",
+    src = "config.tmpl.yaml",
+    regions = {
+        "iad": "us-east",
+        "fra": "eu-central",
+        "nrt": "ap-northeast",
+    },
+)
+
+oci_image(
+    name = "image",
+    base = "@distroless_static",
+    entrypoint = ["/server"],
+    env = select({
+        "//tools:debug": {"LOG_LEVEL": "debug"},
+        "//conditions:default": {"LOG_LEVEL": "info"},
+    }),
+    tars = [":server_layer"],
+)
+
+oci_push(
+    name = "push",
+    image = ":image",
+    remote_tags = ["latest"],
+    repository = "registry.example.com/harbor/server",
+)

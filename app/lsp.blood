@@ -1,0 +1,302 @@
+/// A small language server client: full-text sync, diagnostics, completion and go to definition.
+namespace ycode
+
+/// What a request asked, kept until its answer comes.
+@derive(Eq, Show)
+pub enum Asked { Initialize, Complete { path: str, at: Pos }, Define }
+
+pub struct Server {
+    pub lang: str
+    pub name: str
+    priv child: std.sys.IoChild
+    priv inbox: std.bytes.Bytes
+    priv next_id: u64 = 1
+    priv waiting: Vec<(u64, Asked)> = []
+    /// Messages held back until the server has answered `initialize`.
+    priv held: Vec<str> = []
+    priv ready: bool = false
+    /// Paths opened with the server, and the last version sent of each.
+    priv versions: Map<str, u64>
+}
+
+/// What a message from a server means to the editor.
+pub enum Heard { Ready, Diagnosed { path: str, list: Vec<Raw> }, Completed { path: str, at: Pos, items: Vec<Item> }, Defined { path: str, line: u64, unit: u64 }, Reply(str) }
+
+/// A diagnostic as sent: its columns count UTF-16 units, so they need the line's text.
+@derive(Eq, Show)
+pub struct Raw { pub from: (u64, u64), pub to: (u64, u64), pub severity: Severity, pub message: str }
+
+pub fn quote(s: str) -> str { std.json.encode(s) }
+
+/// The byte column of UTF-16 column `unit` in `line`.
+pub fn from_utf16(line: str, unit: u64) -> u64 {
+    let seen: u64 = 0
+    let at: u64 = 0
+    while at < line.len() && seen < unit {
+        let to = at + 1
+        while !line.is_char_boundary(to) { to += 1 }
+        seen += if to - at == 4 { 2 } else { 1 }
+        at = to
+    }
+    at
+}
+
+pub fn to_utf16(line: str, col: u64) -> u64 {
+    let seen: u64 = 0
+    let at: u64 = 0
+    while at < col && at < line.len() {
+        let to = at + 1
+        while !line.is_char_boundary(to) { to += 1 }
+        seen += if to - at == 4 { 2 } else { 1 }
+        at = to
+    }
+    seen
+}
+
+pub fn uri_of(path: str) -> str {
+    let hex = "0123456789ABCDEF"
+    let out = std.text.Builder.new()
+    out.push_str("file://")
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        let plain = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '/' || b == '-' || b == '.' || b == '_' || b == '~'
+        if b <= 127 && plain { out.push_ascii(b) } else {
+            out.push_ascii('%')
+            let hi = (b >> 4).to_u64()
+            let lo = (b & 15).to_u64()
+            out.push_str(hex[hi..hi + 1])
+            out.push_str(hex[lo..lo + 1])
+        }
+    }
+    out.finish()
+}
+
+priv fn hex_value(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { .Some(b - '0') } else if b >= 'a' && b <= 'f' { .Some(b - 'a' + 10) } else if b >= 'A' && b <= 'F' { .Some(b - 'A' + 10) } else { .None }
+}
+
+/// The path of a `file:` URI, or nothing for any other.
+pub fn path_of(uri: str) -> Option<str> {
+    if !uri.starts_with("file://") { return .None }
+    let bytes: Vec<u8> = []
+    let i: u64 = 7
+    while i < uri.len() {
+        let b = uri.byte(i)
+        if b == '%' && i + 2 < uri.len() {
+            let hi = hex_value(uri.byte(i + 1))
+            let lo = hex_value(uri.byte(i + 2))
+            if hi is .Some(h) && lo is .Some(l) {
+                bytes.push(h * 16 + l)
+                i += 3
+                continue
+            }
+        }
+        bytes.push(b)
+        i += 1
+    }
+    .Some(std.text.from_utf8_lossy(bytes))
+}
+
+/// Takes one whole message off the front of `inbox`, or nothing when more bytes are needed.
+pub fn take_message(mut inbox: std.bytes.Bytes) -> Option<str> {
+    let end: Option<u64> = .None
+    let size: u64 = 0
+    {
+        let b = inbox.view_of()
+        let i: u64 = 0
+        let line: u64 = 0
+        while i + 1 < b.len() {
+            if b[i] == '\r' && b[i + 1] == '\n' {
+                if i == line {
+                    end = .Some(i + 2)
+                    break
+                }
+                let header = std.text.ascii_lower_str(std.text.from_utf8_lossy(b[line..i]))
+                if header.starts_with("content-length:") { size = (try std.text.parse_u64(header[15..].trim())).ok() ?? 0 }
+                line = i + 2
+                i += 2
+            } else { i += 1 }
+        }
+    }
+    let .Some(start) = end else { return .None }
+    if inbox.len() < start + size { return .None }
+    let text = std.text.from_utf8_lossy(inbox.view_of()[start..start + size])
+    inbox.consume(start + size)
+    .Some(text)
+}
+
+/// Starts `lang`'s server in `root`, or explains why it can't.
+pub fn Server.start(lang: Lang, root: str) -> Server needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.Command { args: lang.lsp.slice(1, lang.lsp.len()), cwd: root.clone(), ..std.sys.command(lang.lsp[0]) }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true })?
+    let s = Server { lang: lang.id.clone(), name: lang.lsp[0].clone(), child, inbox: std.bytes.Bytes.new(), versions: Map.new() }
+    let uri = quote(uri_of(root))
+    let caps = r#"{"textDocument":{"synchronization":{"didSave":true},"publishDiagnostics":{},"completion":{"completionItem":{"snippetSupport":false}},"definition":{}},"workspace":{"configuration":true,"workspaceFolders":true}}"#
+    let params = "{\"processId\":null,\"rootUri\":$uri,\"workspaceFolders\":[{\"uri\":$uri,\"name\":\"project\"}],\"capabilities\":$caps}"
+    let id = s.ask(.Initialize)
+    s.write("{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"initialize\",\"params\":$params}")
+    s
+}
+
+priv fn Server.ask(mut s: Server, move what: Asked) -> u64 {
+    let id = s.next_id
+    s.next_id += 1
+    s.waiting.push((id, what))
+    id
+}
+
+/// Writes one message. A dead server is found by the next read, so a failed write is dropped.
+priv fn Server.write(mut s: Server, body: str) {
+    let _ = try s.child.write_all(std.bytes.of_str("Content-Length: ${body.len()}\r\n\r\n$body"))
+}
+
+priv fn Server.post(mut s: Server, body: str) { if s.ready { s.write(body) } else { s.held.push(body.clone()) } }
+
+/// Sends the document's text, opening it first if the server hasn't seen it.
+pub fn Server.sync(mut s: Server, lsp_id: str, path: str, text: str) {
+    let uri = quote(uri_of(path))
+    let body = quote(text)
+    let old: u64 = match s.versions.get_view(path) { .Some(n) => n + 0, .None => 0 }
+    s.versions.insert(path.clone(), old + 1)
+    if old == 0 {
+        s.post("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":$uri,\"languageId\":${quote(lsp_id)},\"version\":1,\"text\":$body}}}")
+    } else {
+        s.post("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":$uri,\"version\":${old + 1}},\"contentChanges\":[{\"text\":$body}]}}")
+    }
+}
+
+pub fn Server.saved(mut s: Server, path: str) {
+    s.post("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didSave\",\"params\":{\"textDocument\":{\"uri\":${quote(uri_of(path))}}}}")
+}
+
+pub fn Server.complete(mut s: Server, path: str, at: Pos, unit: u64) {
+    // Only the newest question matters.
+    s.waiting.retain { w => !(w.1 is .Complete { .. }) }
+    let id = s.ask(.Complete { path: path.clone(), at })
+    s.post("{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"textDocument/completion\",\"params\":{\"textDocument\":{\"uri\":${quote(uri_of(path))}},\"position\":{\"line\":${at.line},\"character\":$unit}}}")
+}
+
+pub fn Server.define(mut s: Server, path: str, line: u64, unit: u64) {
+    let id = s.ask(.Define)
+    s.post("{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"textDocument/definition\",\"params\":{\"textDocument\":{\"uri\":${quote(uri_of(path))}},\"position\":{\"line\":$line,\"character\":$unit}}}")
+}
+
+/// Reads whatever has arrived without waiting. False once the server has gone.
+pub fn Server.poll(mut s: Server, mut heard: Vec<Heard>) -> bool {
+    loop {
+        match try s.child.read_stdout_within(mut s.inbox, 0) {
+            .Ok(n) => if n == 0 { return false }
+            .Err(e) => {
+                if !(e.kind is .TimedOut | .WouldBlock) { return false }
+                break
+            }
+        }
+    }
+    while take_message(mut s.inbox) is .Some(text) {
+        let v = (try std.json.Value.parse(text)).ok() ?? .Null
+        let asked: Option<Asked> = .None
+        if v.get_view("method") is .None {
+            let id = field_u64(v, "id")
+            if s.waiting.find_index({ w => w.0 == id }) is .Some(i) {
+                asked = .Some(s.waiting[i].1.clone())
+                s.waiting.retain { w => w.0 != id }
+            }
+        }
+        if understand(v, asked) is .Some(h) {
+            match h {
+                .Ready => {
+                    s.ready = true
+                    s.write("{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}")
+                    for i in 0..s.held.len() { s.write(s.held[i].clone()) }
+                    s.held.clear()
+                    heard.push(.Ready)
+                }
+                .Reply(body) => s.write(body)
+                _ => heard.push(h.clone())
+            }
+        }
+    }
+    true
+}
+
+pub fn Server.stop(move s: Server) needs { std.sys.Process } {
+    let Server { child, .. } = move s
+    std.sys.IoChild.abort(move child)
+}
+
+priv fn field_u64(v: std.json.Value, key: str) -> u64 { match v.get_view(key) { .Some(x) => x.as_u64() ?? 0, .None => 0 } }
+
+priv fn field_str(v: std.json.Value, key: str) -> str { match v.get_view(key) { .Some(x) => x.as_str() ?? "", .None => "" } }
+
+priv fn position(v: std.json.Value, key: str) -> (u64, u64) {
+    match v.get_view(key) { .Some(p) => (field_u64(p, "line"), field_u64(p, "character")), .None => (0, 0) }
+}
+
+/// Reads one message: `asked` is the request it answers, if it is an answer.
+pub fn understand(v: std.json.Value, asked: Option<Asked>) -> Option<Heard> {
+    let method = field_str(v, "method")
+    if !method.is_empty() {
+        if v.get_view("id") is .Some(id) {
+            // The server asks us something. Every answer is "nothing special", but it must come.
+            let result = if method == "workspace/configuration" {
+                let n: u64 = match v.get_view("params") { .Some(p) => match p.get_view("items") { .Some(l) => l.len(), .None => 1 }, .None => 1 }
+                let nulls: Vec<str> = Vec.filled(n, "null")
+                "[${std.text.join(nulls, ",")}]"
+            } else { "null" }
+            return .Some(.Reply("{\"jsonrpc\":\"2.0\",\"id\":${id.encode()},\"result\":$result}"))
+        }
+        if method != "textDocument/publishDiagnostics" { return .None }
+        let .Some(p) = v.get_view("params") else { return .None }
+        let .Some(path) = path_of(field_str(p, "uri")) else { return .None }
+        let list: Vec<Raw> = []
+        if p.get_view("diagnostics") is .Some(all) {
+            for i in 0..all.len() {
+                let .Some(d) = all.at_view(i) else { continue }
+                let .Some(r) = d.get_view("range") else { continue }
+                let severity: Severity = match field_u64(d, "severity") { 0 | 1 => .Error, 2 => .Warning, _ => .Note }
+                list.push(Raw { from: position(r, "start"), to: position(r, "end"), severity, message: field_str(d, "message") })
+            }
+        }
+        return .Some(.Diagnosed { path, list })
+    }
+    let .Some(what) = asked else { return .None }
+    if what is .Initialize { return .Some(.Ready) }
+    let .Some(result) = v.get_view("result") else { return .None }
+    match what {
+        .Complete { path, at } => {
+            let items: Vec<Item> = []
+            let list = if result.is_array() { result.to_owned() } else { match result.get_view("items") { .Some(l) => l.to_owned(), .None => return .None } }
+            for i in 0..lesser(list.len(), 2000) { if list.at_view(i) is .Some(it) { items.push(read_item(it)) } }
+            .Some(.Completed { path: path.clone(), at, items })
+        }
+        .Define => {
+            let first = if result.is_array() { match result.at_view(0) { .Some(x) => x.to_owned(), .None => return .None } } else { result.to_owned() }
+            let linked = first.get_view("targetUri") is .Some(_)
+            let .Some(path) = path_of(field_str(first, if linked { "targetUri" } else { "uri" })) else { return .None }
+            let .Some(r) = first.get_view(if linked { "targetSelectionRange" } else { "range" }) else { return .None }
+            let at = position(r, "start")
+            .Some(.Defined { path, line: at.0, unit: at.1 })
+        }
+        .Initialize => .None
+    }
+}
+
+priv fn read_item(v: std.json.Value) -> Item {
+    let label = field_str(v, "label")
+    let detail = field_str(v, "detail")
+    if v.get_view("labelDetails") is .Some(d) {
+        // rust-analyzer and pyright put the signature here.
+        let more = "${field_str(d, "detail")} ${field_str(d, "description")}"
+        if detail.is_empty() { detail = more.trim().clone() }
+    }
+    let insert = field_str(v, "insertText")
+    if v.get_view("textEdit") is .Some(e) { insert = field_str(e, "newText") }
+    if insert.is_empty() { insert = label.clone() }
+    let sort = field_str(v, "sortText")
+    if sort.is_empty() { sort = label.clone() }
+    let kind: Kind = match field_u64(v, "kind") {
+        2 | 4 => .Method, 3 => .Function, 5 | 6 | 10 => .Property, 7 => .Class, 8 => .Protocol, 9 => .Module, 13 => .Enum, 14 => .Keyword
+        20 => .Case, 21 => .Constant, 22 => .Struct, 25 => .Type, 17 | 19 => .File, _ => .Text
+    }
+    Item { label: label.trim().clone(), detail, kind, insert, sort }
+}

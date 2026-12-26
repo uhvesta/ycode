@@ -1,0 +1,71 @@
+/// An exhaustive test store: each step must change the state exactly as the test says, every
+/// action an effect sends must be received, and no request may be left over.
+namespace tca
+
+pub struct TestStore<S, A, R> {
+    pub state: S
+    priv reduce: fn(mut S, move A, mut Effect<A, R>)
+    priv received: Vec<A> = []
+    priv requests: Vec<Pending<R>> = []
+}
+
+/// How a step differed from what the test said.
+@derive(Eq, Show)
+pub enum TestFailure {
+    StateMismatch { expected: str, actual: str }
+    UnhandledAction(str)
+    WrongAction { expected: str, actual: str }
+    NothingReceived(str)
+    WrongRequest { expected: str, actual: str }
+    UnhandledRequest(str)
+}
+
+pub fn TestStore.new<S, A, R>(move state: S, reduce: fn(mut S, move A, mut Effect<A, R>)) -> TestStore<S, A, R> {
+    TestStore<S, A, R> { state, reduce }
+}
+
+priv fn step<S: Eq + std.Show + std.Clone + std.Storable, A: std.Storable, R: std.Storable>(mut t: TestStore<S, A, R>, move action: A, expect: (mut S) -> ()) fails { TestFailure } {
+    let want = t.state.clone()
+    expect(mut want)
+    let reduce = t.reduce
+    let e = Effect.new<A, R>()
+    reduce(mut t.state, move action, mut e)
+    for op in move e.ops {
+        match move op {
+            .Send(a) => t.received.push(move a)
+            .Run { id, request } => t.requests.push(Pending<R> { id, due_ns: 0, request })
+            .Later { id, ns, request } => {
+                t.requests.retain { p => p.id != id }
+                t.requests.push(Pending<R> { id, due_ns: ns, request })
+            }
+            .Cancel(id) => t.requests.retain { p => p.id != id }
+        }
+    }
+    if !(t.state == want) { fail TestFailure.StateMismatch { expected: "$want", actual: "${t.state}" } }
+}
+
+/// Sends `action`; `expect` applies the change you expect to a copy of the state.
+pub fn TestStore.send<S: Eq + std.Show + std.Clone + std.Storable, A: std.Show + std.Storable, R: std.Storable>(mut t: TestStore<S, A, R>, move action: A, expect: (mut S) -> ()) fails { TestFailure } {
+    if !t.received.is_empty() { fail TestFailure.UnhandledAction("${t.received[0]}") }
+    step(mut t, move action, expect)?
+}
+
+/// Receives the next action an effect sent, which must equal `want`.
+pub fn TestStore.receive<S: Eq + std.Show + std.Clone + std.Storable, A: Eq + std.Show + std.Storable, R: std.Storable>(mut t: TestStore<S, A, R>, want: A, expect: (mut S) -> ()) fails { TestFailure } {
+    if t.received.is_empty() { fail TestFailure.NothingReceived("$want") }
+    let got = t.received.remove(0) catch { std.NotFound {} => fail TestFailure.NothingReceived("$want") }
+    if !(got == want) { fail TestFailure.WrongAction { expected: "$want", actual: "$got" } }
+    step(mut t, move got, expect)?
+}
+
+/// Takes the next request, which must equal `want`. Answer it with [[TestStore.send]].
+pub fn TestStore.requested<S, A, R: Eq + std.Show>(mut t: TestStore<S, A, R>, want: R) fails { TestFailure } {
+    let got = t.requests.remove(0) catch { std.NotFound {} => fail TestFailure.WrongRequest { expected: "$want", actual: "nothing" } }
+    if !(got.request == want) { fail TestFailure.WrongRequest { expected: "$want", actual: "${got.request}" } }
+}
+
+/// Fails if an action or request is left that the test didn't handle.
+pub fn TestStore.finish<S, A: std.Show, R: std.Show>(t: TestStore<S, A, R>) fails { TestFailure } {
+    if !t.received.is_empty() { fail TestFailure.UnhandledAction("${t.received[0]}") }
+    if !t.requests.is_empty() { fail TestFailure.UnhandledRequest("${t.requests[0].request}") }
+}

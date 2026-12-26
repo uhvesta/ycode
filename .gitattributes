@@ -1,0 +1,2 @@
+*.blood linguist-language=Rust
+treesitter/vendor/** linguist-vendored

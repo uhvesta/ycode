@@ -1,0 +1,18 @@
+[
+  {"id": "blood", "name": "Blood", "badge": "Bl", "tint": "C8283C", "extensions": ["blood"], "comment": "//", "indent": 4, "lsp": ["blood", "lsp"], "build": "blood check", "run": "blood run", "test": "blood test"},
+  {"id": "swift", "name": "Swift", "badge": "Sw", "tint": "F05138", "extensions": ["swift"], "comment": "//", "indent": 4, "lsp": ["sourcekit-lsp"], "build": "swift build", "run": "swift run", "test": "swift test"},
+  {"id": "go", "name": "Go", "badge": "Go", "tint": "00A7D0", "extensions": ["go"], "comment": "//", "indent": 4, "tabs": true, "lsp": ["gopls"], "build": "go build ./...", "run": "go run .", "test": "go test ./..."},
+  {"id": "rust", "name": "Rust", "badge": "Rs", "tint": "CE5A2B", "extensions": ["rs"], "comment": "//", "indent": 4, "lsp": ["rust-analyzer"], "build": "cargo build", "run": "cargo run", "test": "cargo test"},
+  {"id": "python", "name": "Python", "badge": "Py", "tint": "3F7CAC", "extensions": ["py", "pyi"], "comment": "#", "indent": 4, "lsp": ["pyright-langserver", "--stdio"], "build": "python3 -m compileall -q .", "run": "python3 -m app", "test": "python3 -m pytest"},
+  {"id": "java", "name": "Java", "badge": "Ja", "tint": "D9822B", "extensions": ["java"], "comment": "//", "indent": 4, "lsp": ["jdtls"], "build": "./gradlew build", "run": "./gradlew run", "test": "./gradlew test"},
+  {"id": "typescript", "name": "TypeScript", "badge": "TS", "tint": "3178C6", "extensions": ["ts", "mts", "cts"], "comment": "//", "indent": 2, "lsp": ["typescript-language-server", "--stdio"], "build": "npx tsc --noEmit", "run": "npm start", "test": "npm test"},
+  {"id": "tsx", "lsp_id": "typescriptreact", "name": "TypeScript JSX", "badge": "Tx", "tint": "3178C6", "extensions": ["tsx", "jsx", "js", "mjs"], "query": "typescript", "comment": "//", "indent": 2, "lsp": ["typescript-language-server", "--stdio"], "build": "npx tsc --noEmit", "run": "npm start", "test": "npm test"},
+  {"id": "bazel", "lsp_id": "starlark", "name": "Bazel", "badge": "Bz", "tint": "43A047", "extensions": ["bazel"], "filenames": ["BUILD", "WORKSPACE", "MODULE.bazel", "BUILD.bazel"], "grammar": "starlark", "query": "bazel", "comment": "#", "indent": 4, "lsp": ["starpls", "server"], "build": "bazel build //...", "run": "bazel run //:main", "test": "bazel test //..."},
+  {"id": "starlark", "name": "Starlark", "badge": "St", "tint": "2E7D6B", "extensions": ["bzl", "star", "sky"], "query": "bazel", "comment": "#", "indent": 4, "lsp": ["starpls", "server"], "build": "bazel build //...", "run": "bazel run //:main", "test": "bazel test //..."},
+  {"id": "c", "name": "C", "badge": "C", "tint": "6A7FDB", "extensions": ["c", "h"], "comment": "//", "indent": 4, "lsp": ["clangd"], "build": "make", "run": "make run", "test": "make test"},
+  {"id": "json", "name": "JSON", "badge": "{}", "tint": "8E8E93", "extensions": ["json", "jsonc", "lock"], "indent": 2},
+  {"id": "bash", "name": "Shell", "badge": "sh", "tint": "5B6B73", "extensions": ["sh", "bash", "zsh"], "comment": "#", "indent": 4, "lsp": ["bash-language-server", "start"]},
+  {"id": "toml", "name": "TOML", "badge": "Tm", "tint": "9C5B3C", "extensions": ["toml"], "comment": "#", "indent": 2},
+  {"id": "yaml", "name": "YAML", "badge": "Ym", "tint": "B0413E", "extensions": ["yaml", "yml"], "comment": "#", "indent": 2},
+  {"id": "text", "name": "Plain Text", "badge": "", "tint": "8E8E93", "extensions": ["txt", "md", "mod", "sum"], "indent": 4}
+]

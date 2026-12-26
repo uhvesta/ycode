@@ -1,0 +1,152 @@
+/// Turns tree-sitter captures into coloured runs and symbols.
+namespace ycode
+
+/// What one capture name means.
+@derive(Copy)
+priv struct Meaning {
+    tok: u8
+    symbol: Option<Kind> = .None
+    /// A type or function the project may define: 1 a type, 2 a function.
+    lookup: u8 = 0
+    skip: bool = false
+}
+
+priv fn meaning_of(name: str) -> Meaning {
+    let table: Vec<(str, Meaning)> = [
+        ("plain", Meaning { tok: T_PLAIN }), ("comment", Meaning { tok: T_COMMENT }), ("doc", Meaning { tok: T_DOC }), ("mark", Meaning { tok: T_MARK }),
+        ("string", Meaning { tok: T_STRING }), ("character", Meaning { tok: T_CHARACTER }), ("number", Meaning { tok: T_NUMBER }),
+        ("keyword", Meaning { tok: T_KEYWORD }), ("preprocessor", Meaning { tok: T_PREPROCESSOR }), ("url", Meaning { tok: T_URL }),
+        ("attribute", Meaning { tok: T_ATTRIBUTE }), ("macro", Meaning { tok: T_MACRO }), ("const", Meaning { tok: T_CONST }), ("prop", Meaning { tok: T_VAR }),
+        ("type", Meaning { tok: T_TYPE, lookup: 1 }), ("type.builtin", Meaning { tok: T_TYPE_SYSTEM }),
+        ("func", Meaning { tok: T_FUNC, lookup: 2 }), ("func.builtin", Meaning { tok: T_FUNC_SYSTEM }),
+        ("decl.struct", Meaning { tok: T_DECL_TYPE, symbol: .Some(.Struct) }), ("decl.class", Meaning { tok: T_DECL_TYPE, symbol: .Some(.Class) }),
+        ("decl.enum", Meaning { tok: T_DECL_TYPE, symbol: .Some(.Enum) }), ("decl.protocol", Meaning { tok: T_DECL_TYPE, symbol: .Some(.Protocol) }),
+        ("decl.type", Meaning { tok: T_DECL_TYPE, symbol: .Some(.Type) }), ("decl.ext", Meaning { tok: T_TYPE, symbol: .Some(.Extension) }),
+        ("decl.func", Meaning { tok: T_DECL_OTHER, symbol: .Some(.Function) }), ("decl.method", Meaning { tok: T_DECL_OTHER, symbol: .Some(.Method) }),
+        ("decl.prop", Meaning { tok: T_DECL_OTHER, symbol: .Some(.Property) }), ("decl.case", Meaning { tok: T_DECL_OTHER, symbol: .Some(.Case) }),
+        ("decl.const", Meaning { tok: T_DECL_OTHER, symbol: .Some(.Constant) }), ("decl.target", Meaning { tok: T_STRING, symbol: .Some(.Target) }),
+    ]
+    for (n, m) in table { if n == name { return m } }
+    Meaning { tok: T_PLAIN, skip: true }
+}
+
+priv struct Loaded { lang: str, grammar: Option<ts.Grammar>, meanings: Vec<Meaning> }
+
+/// The grammars loaded so far, and the names the project defines.
+pub struct Syntax {
+    /// Where `queries/` and `grammars/` are.
+    pub resources: str
+    priv loaded: Vec<Loaded> = []
+    /// 1 for a type the project defines, 2 for a function.
+    priv known: Map<str, u8>
+    pub problems: Vec<str> = []
+}
+
+pub fn Syntax.new(resources: str) -> Syntax { Syntax { resources: resources.clone(), known: Map.new() } }
+
+pub fn Syntax.learn(mut x: Syntax, symbols: Vec<Symbol>) {
+    for s in symbols {
+        match s.kind {
+            .Struct | .Class | .Enum | .Protocol | .Type => x.known.insert(s.name.clone(), 1)
+            .Function | .Method => x.known.insert(s.name.clone(), 2)
+            _ => ()
+        }
+    }
+}
+
+priv fn library_suffix() -> str { if std.os.macos() { ".dylib" } else { ".so" } }
+
+/// Loads a language's grammar once. A grammar that can't load is a problem to show, not an
+/// error: the file still opens, uncoloured.
+priv fn Syntax.need(mut x: Syntax, lang: Lang) -> u64 needs { ts.Sys, std.sys.Fs } {
+    let at = x.loaded.find_index({ l => l.lang == lang.id })
+    if at is .Some(i) { return i }
+    let query = (try std.sys.Fs.read_text("${x.resources}/queries/${lang.query}.scm")).ok()
+    let got: Option<ts.Grammar> = match query {
+        .Some(q) => {
+            let path = "${x.resources}/grammars/${lang.grammar}${library_suffix()}"
+            let opened = try ts.Grammar.open(path, "tree_sitter_${lang.grammar}", q)
+            match move opened {
+                .Ok(g) => .Some(move g)
+                .Err(e) => {
+                    x.problems.push("${lang.name}: $e")
+                    .None
+                }
+            }
+        }
+        .None => .None
+    }
+    let meanings: Vec<Meaning> = []
+    if got is .Some(g) { for n in g.names { meanings.push(meaning_of(n)) } }
+    x.loaded.push(Loaded { lang: lang.id.clone(), grammar: move got, meanings })
+    x.loaded.len() - 1
+}
+
+/// Colours `lines` and finds their symbols.
+pub fn Syntax.read(mut x: Syntax, lang: Lang, lines: Vec<str>) -> (Vec<Vec<Span>>, Vec<Symbol>) needs { ts.Sys, std.sys.Fs } {
+    let at = x.need(lang)
+    let text = std.text.Builder.new()
+    let starts: Vec<u64> = []
+    for line in lines {
+        starts.push(text.len())
+        text.push_str(line)
+        text.push_ascii(10)
+    }
+    let bytes = text.view_of()
+    let toks = Vec.filled<u8>(bytes.len(), T_PLAIN)
+    let symbols: Vec<Symbol> = []
+    if x.loaded[at].grammar is .Some(g) {
+        let caps = g.captures(bytes)
+        for c in caps {
+            let m = x.loaded[at].meanings[c.name.to_u64()]
+            if m.skip { continue }
+            let from = c.start.to_u64()
+            let to = lesser(c.end.to_u64(), bytes.len())
+            let tok = m.tok
+            if m.lookup > 0 {
+                let name = std.text.from_utf8_lossy(bytes[from..to])
+                let known = match x.known.get_view(name) { .Some(k) => k + 0, .None => 0 }
+                if known != m.lookup { tok = if m.lookup == 1 { T_TYPE_SYSTEM } else { T_FUNC_SYSTEM } }
+            }
+            for i in from..to { toks[i] = tok }
+            if m.symbol is .Some(kind) {
+                let line = line_of(starts, from)
+                let name = std.text.from_utf8_lossy(bytes[from..to])
+                symbols.push(Symbol { name, kind, at: Pos { line, col: from - starts[line] } })
+            }
+        }
+    }
+    let spans = Vec.with_capacity<Vec<Span>>(lines.len())
+    for i in 0..lines.len() {
+        let base = starts[i]
+        let n = lines[i].len()
+        let row: Vec<Span> = []
+        let from: u64 = 0
+        while from < n {
+            let tok = toks[base + from]
+            let to = from + 1
+            while to < n && toks[base + to] == tok { to += 1 }
+            row.push(Span { start: from.to_u32(), end: to.to_u32(), tok })
+            from = to
+        }
+        spans.push(move row)
+    }
+    // One declaration can match twice, as a function and as a method; keep the later, finer one.
+    let unique: Vec<Symbol> = []
+    for s in move symbols {
+        let last = unique.len()
+        if last > 0 && unique[last - 1].at == s.at { unique.truncate(last - 1) }
+        unique.push(move s)
+    }
+    (spans, unique)
+}
+
+priv fn line_of(starts: Vec<u64>, at: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = starts.len()
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        if starts[mid] <= at { lo = mid } else { hi = mid }
+    }
+    lo
+}

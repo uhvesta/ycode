@@ -1,0 +1,86 @@
+/// A store on the thread that made it, like `tca-rs`'s `LocalStore`: `send` reduces the action and
+/// everything it sends back before it returns, and leaves requests queued for the driver.
+namespace tca
+
+/// A request waiting for the driver.
+@derive(Eq, Show)
+pub struct Pending<R> {
+    pub id: str
+    pub due_ns: u64
+    pub request: R
+}
+
+/// `reduce` changes the state for an action and adds the work that follows. A stored `fn` can't
+/// capture, need a service or fail, which is what keeps reducers pure.
+pub struct Store<S, A, R> {
+    pub state: S
+    priv reduce: fn(mut S, move A, mut Effect<A, R>)
+    priv queue: Vec<Pending<R>> = []
+    /// Goes up once per outermost `send`, for views that cache by revision.
+    pub rev: u64 = 0
+    pub now_ns: u64 = 0
+}
+
+pub fn Store.new<S, A, R>(move state: S, reduce: fn(mut S, move A, mut Effect<A, R>)) -> Store<S, A, R> {
+    Store<S, A, R> { state, reduce }
+}
+
+/// Queues an effect's requests and returns the actions it sends, last first.
+priv fn enqueue<A: std.Storable, R: std.Storable>(mut queue: Vec<Pending<R>>, move ops: Vec<Op<A, R>>, now_ns: u64) -> Vec<A> {
+    let sent: Vec<A> = []
+    for op in move ops {
+        match move op {
+            .Send(next) => sent.push(move next)
+            .Run { id, request } => queue.push(Pending<R> { id, due_ns: 0, request })
+            .Later { id, ns, request } => {
+                queue.retain { p => p.id != id }
+                queue.push(Pending<R> { id, due_ns: now_ns + ns, request })
+            }
+            .Cancel(id) => queue.retain { p => p.id != id }
+        }
+    }
+    sent.reverse()
+    sent
+}
+
+/// Reduces `action`, then every action its effects send, in order.
+pub fn Store.send<S: std.Storable, A: std.Storable, R: std.Storable>(mut st: Store<S, A, R>, move action: A) {
+    let inbox: Vec<A> = []
+    inbox.push(move action)
+    let reduce = st.reduce
+    let now_ns = st.now_ns
+    // `inbox` is a stack: the actions an effect sends run before anything already waiting.
+    while (try inbox.pop()).ok() is .Some(a) {
+        let e = Effect.new<A, R>()
+        reduce(mut st.state, move a, mut e)
+        inbox.append_move(enqueue(mut st.queue, move e.ops, now_ns))
+    }
+    st.rev += 1
+}
+
+/// Takes the next request due by `now_ns`, oldest first.
+pub fn Store.next_request<S, A, R>(mut st: Store<S, A, R>, now_ns: u64) -> Option<R> {
+    st.now_ns = now_ns
+    for i in 0..st.queue.len() {
+        if st.queue[i].due_ns <= now_ns {
+            let p = (try st.queue.remove(i)).ok()
+            if move p is .Some(q) { return .Some(move q.request) }
+            return .None
+        }
+    }
+    .None
+}
+
+/// When the next delayed request is due, if one waits.
+pub fn Store.next_deadline<S, A, R>(st: Store<S, A, R>) -> Option<u64> {
+    let best: Option<u64> = .None
+    for p in st.queue {
+        best = match best {
+            .Some(b) if b <= p.due_ns => .Some(b)
+            _ => .Some(p.due_ns)
+        }
+    }
+    best
+}
+
+pub fn Store.pending<S, A, R>(st: Store<S, A, R>) -> u64 { st.queue.len() }

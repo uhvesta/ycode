@@ -1,0 +1,178 @@
+/// Commands and the keys that run them (`resources/keymap.json`).
+namespace ycode
+
+pub const NAVIGATORS: [str; 9] = ["Project", "Source Control", "Bookmark", "Find", "Issue", "Test", "Debug", "Breakpoint", "Report"]
+
+/// Everything a key, a button or the Quick Actions list can ask for.
+@derive(Copy, Eq, Show)
+pub enum Cmd {
+    Go { how: ycode.Move, extend: bool }
+    Delete(ycode.Move)
+    Navigator(u8)
+    ToggleNavigator
+    ToggleInspector
+    ToggleDebug
+    ToggleMinimap
+    OpenQuickly
+    QuickActions
+    Themes
+    GoToLine
+    Definition
+    Back
+    Forward
+    CloseTab
+    NextTab
+    PrevTab
+    Reveal
+    Save
+    /// Saves every edited file, then closes the window.
+    Quit
+    Breakpoint
+    Bookmark
+    Undo
+    Redo
+    SelectAll
+    Copy
+    Cut
+    Paste
+    Newline
+    Tab
+    Backtab
+    Comment
+    ShiftLeft
+    ShiftRight
+    MoveUp
+    MoveDown
+    Duplicate
+    DeleteLine
+    Find
+    FindNext
+    FindPrev
+    FindSelection
+    FindInProject
+    FilterNavigator
+    Complete
+    Escape
+    Build
+    Run
+    Stop
+    Test
+    ClearConsole
+    NextIssue
+    PrevIssue
+    Bigger
+    Smaller
+    ActualSize
+    Fullscreen
+}
+
+pub struct Command { pub name: str, pub title: str, pub cmd: Cmd }
+
+/// Every command: the name `keymap.json` uses, and its title in Quick Actions. A command with no
+/// title is a caret movement and isn't listed there.
+pub fn commands() -> Vec<Command> {
+    let out: Vec<Command> = []
+    let moves: Vec<(str, Move)> = [
+        ("left", .Left), ("right", .Right), ("up", .Up), ("down", .Down), ("word_left", .WordLeft), ("word_right", .WordRight),
+        ("line_start", .LineStart), ("line_end", .LineEnd), ("doc_start", .DocStart), ("doc_end", .DocEnd), ("page_up", .PageUp),
+        ("page_down", .PageDown),
+    ]
+    for (name, how) in moves {
+        out.push(Command { name: "go_$name", title: "", cmd: .Go { how, extend: false } })
+        out.push(Command { name: "select_$name", title: "", cmd: .Go { how, extend: true } })
+        out.push(Command { name: "delete_$name", title: "", cmd: .Delete(how) })
+    }
+    for i in 0..9 {
+        out.push(Command { name: "navigator_${i + 1}", title: "Show ${NAVIGATORS[i]} Navigator", cmd: .Navigator(i.to_u8()) })
+    }
+    let rest: Vec<(str, str, Cmd)> = [
+        ("toggle_navigator", "Show or Hide Navigator", .ToggleNavigator), ("toggle_inspector", "Show or Hide Inspector", .ToggleInspector),
+        ("toggle_debug", "Show or Hide Debug Area", .ToggleDebug), ("toggle_minimap", "Show or Hide Minimap", .ToggleMinimap),
+        ("open_quickly", "Open Quickly…", .OpenQuickly), ("quick_actions", "", .QuickActions), ("themes", "Change Theme…", .Themes),
+        ("go_to_line", "Jump to Line…", .GoToLine), ("definition", "Jump to Definition", .Definition), ("back", "Go Back", .Back),
+        ("forward", "Go Forward", .Forward), ("close_tab", "Close Tab", .CloseTab), ("next_tab", "Show Next Tab", .NextTab),
+        ("prev_tab", "Show Previous Tab", .PrevTab), ("reveal", "Reveal in Project Navigator", .Reveal), ("save", "Save", .Save), ("quit", "Quit", .Quit),
+        ("breakpoint", "Toggle Breakpoint at Current Line", .Breakpoint), ("bookmark", "Toggle Bookmark at Current Line", .Bookmark),
+        ("undo", "Undo", .Undo), ("redo", "Redo", .Redo), ("select_all", "Select All", .SelectAll), ("copy", "Copy", .Copy), ("cut", "Cut", .Cut),
+        ("paste", "Paste", .Paste), ("newline", "", .Newline), ("tab", "", .Tab), ("backtab", "", .Backtab),
+        ("comment", "Comment Selection", .Comment), ("shift_left", "Shift Left", .ShiftLeft), ("shift_right", "Shift Right", .ShiftRight),
+        ("move_up", "Move Line Up", .MoveUp), ("move_down", "Move Line Down", .MoveDown), ("duplicate", "Duplicate", .Duplicate),
+        ("delete_line", "Delete Line", .DeleteLine), ("find", "Find…", .Find), ("find_next", "Find Next", .FindNext),
+        ("find_prev", "Find Previous", .FindPrev), ("find_selection", "Use Selection for Find", .FindSelection),
+        ("find_in_project", "Find in Project…", .FindInProject), ("filter_navigator", "Filter in Navigator", .FilterNavigator),
+        ("complete", "Show Completions", .Complete), ("escape", "", .Escape), ("build", "Build", .Build), ("run", "Run", .Run), ("stop", "Stop", .Stop),
+        ("test", "Test", .Test), ("clear_console", "Clear Console", .ClearConsole), ("next_issue", "Jump to Next Issue", .NextIssue),
+        ("prev_issue", "Jump to Previous Issue", .PrevIssue),
+        ("bigger", "Increase Font Size", .Bigger), ("smaller", "Decrease Font Size", .Smaller), ("actual_size", "Reset Font Size", .ActualSize),
+        ("fullscreen", "Enter Full Screen", .Fullscreen),
+    ]
+    for (name, title, cmd) in rest { out.push(Command { name: name.clone(), title: title.clone(), cmd }) }
+    out
+}
+
+pub struct Binding {
+    pub key: ui.KeyIn
+    pub mods: ui.Mods
+    pub cmd: Cmd
+    /// How menus write it, such as `⇧⌘O`.
+    pub label: str
+}
+
+priv fn key_named(name: str) -> Option<(ui.KeyIn, str)> {
+    let named: Vec<(str, ui.KeyIn, str)> = [
+        ("tab", .Tab, "⇥"), ("enter", .Enter, "↩"), ("escape", .Escape, "⎋"), ("backspace", .Backspace, "⌫"), ("space", .Space, "Space"),
+        ("delete", .Delete, "⌦"), ("home", .Home, "↖"), ("end", .End, "↘"), ("pageup", .PageUp, "⇞"), ("pagedown", .PageDown, "⇟"),
+        ("left", .Left, "←"), ("right", .Right, "→"), ("up", .Up, "↑"), ("down", .Down, "↓"),
+    ]
+    for (n, key, label) in named { if n == name { return .Some((key, label.clone())) } }
+    if name.is_empty() || name.len() > 4 { return .None }
+    .Some((ui.KeyIn.Char { ch: name.decode_char(0).c }, std.text.upper(name)))
+}
+
+/// Parses `cmd+shift+o`. The last part is the key.
+pub fn parse_chord(text: str) -> Option<(ui.KeyIn, ui.Mods, str)> {
+    let mods = ui.Mods {}
+    let parts = text.split("+")
+    // `cmd++` splits into `cmd`, `` and ``: the key is `+` itself.
+    let last = if text.ends_with("+") { "+" } else if parts.is_empty() { "" } else { parts[parts.len() - 1].clone() }
+    for i in 0..parts.len() {
+        if i + 1 == parts.len() { break }
+        let p = parts[i].clone()
+        if p == "cmd" { mods.cmd = true } else if p == "shift" { mods.shift = true } else if p == "opt" { mods.opt = true } else if p == "ctrl" { mods.ctrl = true } else if !p.is_empty() { return .None }
+    }
+    let .Some((key, name)) = key_named(last) else { return .None }
+    let label = "${if mods.ctrl { "⌃" } else { "" }}${if mods.opt { "⌥" } else { "" }}${if mods.shift { "⇧" } else { "" }}${if mods.cmd { "⌘" } else { "" }}$name"
+    .Some((key, mods, label))
+}
+
+/// Reads `[["cmd+shift+o", "open_quickly"], ..]`. A later row for the same keys replaces the
+/// earlier one, so a user's file goes after the default; the command `none` frees the keys.
+/// Rows that name no known key or command come back as problems.
+pub fn parse_keymap(text: str, mut into: Vec<Binding>) -> Vec<str> fails { std.json.Bad } {
+    let root = std.json.Value.parse(text)?
+    let known = commands()
+    let problems: Vec<str> = []
+    for i in 0..root.len() {
+        let .Some(row) = root.at_view(i) else { continue }
+        let keys = if row.at_view(0) is .Some(k) { k.as_str() ?? "" } else { "" }
+        let name = if row.at_view(1) is .Some(n) { n.as_str() ?? "" } else { "" }
+        let .Some((key, mods, label)) = parse_chord(keys) else {
+            problems.push("unknown key: $keys")
+            continue
+        }
+        into.retain { b => !(b.key == key && b.mods == mods) }
+        if name == "none" { continue }
+        let hit = known.find_index({ c => c.name == name })
+        match hit {
+            .Some(at) => into.push(Binding { key, mods, cmd: known[at].cmd, label })
+            .None => problems.push("unknown command: $name")
+        }
+    }
+    problems
+}
+
+/// The keys shown beside a command, if it has any.
+pub fn label_for(keymap: Vec<Binding>, cmd: Cmd) -> str {
+    for b in keymap { if b.cmd == cmd { return b.label.clone() } }
+    ""
+}

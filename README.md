@@ -1,0 +1,109 @@
+# ycode
+
+An Xcode-style code editor for any language, written in [Blood](https://github.com/anomalyco/blood).
+Tree-sitter does the colouring and symbols, language servers do errors, completion and
+go to definition, and themes are Xcode's own `.xccolortheme` files.
+
+![Go, with an error from gopls](docs/go.png)
+
+| | |
+|---|---|
+| ![Python](docs/python.png) Python, completion from pyright, Default (Light) | ![Rust](docs/rust.png) Rust, a build in the console, Dracula |
+| ![Swift](docs/swift.png) Swift, Default (Dark) | ![Blood](docs/blood.png) Blood, with the inspector |
+| ![Java](docs/java.png) Java, Solarized Light | ![TypeScript](docs/typescript.png) TypeScript, Find, Midnight |
+| ![Bazel](docs/bazel.png) Bazel, Open Quickly, Tokyo Night | ![Starlark](docs/starlark.png) Starlark, Nord |
+
+Every image is a frame the app drew itself, with `--snapshot`.
+
+## Build and run
+
+You need Blood 0.0.23, a C compiler, `curl` and, for Blood's own grammar, `npx`.
+
+```bash
+scripts/grammars.sh
+```
+
+```bash
+cd app && blood build -o ../build/ycode && cd ..
+```
+
+```bash
+./build/ycode path/to/project
+```
+
+Run it from this folder, or set `YCODE_RESOURCES` to `resources/`.
+
+**Linux.** The `ui` 0.0.23 package holds inline assembly that `blood build` tells clang to refuse. Until
+the next release, point `BLOOD_CC` at a wrapper that drops that flag:
+
+```bash
+#!/usr/bin/env bash
+args=(); for a in "$@"; do [ "$a" = -fno-gnu-inline-asm ] || args+=("$a"); done
+exec clang-19 "${args[@]}"
+```
+
+It has only been built and run on Linux. macOS should work and is untested.
+
+## Shortcuts
+
+Xcode's, all in `resources/keymap.json`. On Linux, Control stands for ⌘.
+
+| Keys | |
+|---|---|
+| ⇧⌘O, ⌘T | Open Quickly: files and symbols |
+| ⇧⌘A | Quick Actions: every command by name |
+| ⌘B, ⌘R, ⌘U, ⌘. | Build, run, test, stop |
+| ⌘1 to ⌘9 | Navigators: project, source control, bookmarks, find, issues, tests, debug, breakpoints, reports |
+| ⌘0, ⌥⌘0, ⇧⌘Y | Show or hide the navigator, inspector, debug area |
+| ⌘F, ⌘G, ⇧⌘F | Find in the file, next match, find in the project |
+| ⌘L, ⌃⌘J, ⌃⌘←, ⌃⌘→ | Go to line, definition, back, forward |
+| ⌘/, ⌘[, ⌘], ⌥⌘[, ⌥⌘] | Comment, shift left and right, move line up and down |
+| ⌘\, ⌥⌘B | Toggle a breakpoint, a bookmark |
+| ⌘, | Change theme |
+
+## Make it yours
+
+Nothing about a language is in the code.
+
+- **Languages:** `resources/languages.json` names each one's extensions, grammar, query, server, and
+  build, run and test commands. A new language is an entry there, a grammar library in
+  `resources/grammars/` and a query in `resources/queries/`.
+- **Themes:** put any `.xccolortheme` in `~/.config/ycode/themes`. On macOS the ones in Xcode's own
+  folder are found too.
+- **Keys:** `~/.config/ycode/keymap.json` adds to or replaces the bindings.
+
+Colouring works for Go, Rust, Python, Java, Swift, TypeScript, TSX, Bazel, Starlark, Blood, C, JSON,
+Bash, TOML and YAML. Servers are found on `PATH`: gopls, rust-analyzer, pyright, `blood lsp` and
+typescript-language-server have been tried here; jdtls, sourcekit-lsp, starpls, clangd and
+bash-language-server are configured but haven't.
+
+## How it fits together
+
+- `tca/` is the state library, after The Composable Architecture and `tca-rs`: a `Store`, reducers that
+  take `mut State` and queue effects, and a `TestStore` that fails on any change or effect a test
+  doesn't name.
+- `treesitter/` binds the tree-sitter runtime (vendored, MIT) and loads grammars at run time.
+- `app/` is the editor. `reduce.blood` holds all behaviour and does no I/O; it queues `Request`s that the
+  driver in `main.blood` performs. Views only read `State`.
+
+```bash
+blood test app/
+```
+
+```bash
+blood test tca/
+```
+
+A snapshot runs steps, then writes one frame with no window:
+
+```bash
+./build/ycode --snapshot out.png --theme Dusk --do "open:src/cache.rs;at:52:9;build;wait-end" samples/ember
+```
+
+## Not there yet
+
+- No debugger: breakpoints are markers you can list and jump to, and nothing stops at them.
+- No code folding, multiple cursors, line wrapping or input-method composition.
+- Source control lists changed files; it can't show a diff or commit.
+- Files are re-parsed whole on each edit, and changes made outside the app aren't noticed.
+- On Linux the minimise button is grey, because the window library can't minimise.

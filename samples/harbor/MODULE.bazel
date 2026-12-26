@@ -1,0 +1,11 @@
+"""Harbor: one repository, many languages."""
+
+module(
+    name = "harbor",
+    version = "1.8.0",
+)
+
+bazel_dep(name = "rules_go", version = "0.50.1")
+bazel_dep(name = "rules_rust", version = "0.56.0")
+bazel_dep(name = "rules_python", version = "1.0.0")
+bazel_dep(name = "protobuf", version = "29.0")

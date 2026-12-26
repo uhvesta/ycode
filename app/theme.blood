@@ -1,0 +1,175 @@
+/// Editor themes, read from Xcode's own `.xccolortheme` files.
+namespace ycode
+
+// Token classes: indexes into [[Theme.colors]].
+pub const T_PLAIN: u8 = 0
+pub const T_COMMENT: u8 = 1
+pub const T_DOC: u8 = 2
+pub const T_STRING: u8 = 3
+pub const T_CHARACTER: u8 = 4
+pub const T_NUMBER: u8 = 5
+pub const T_KEYWORD: u8 = 6
+pub const T_PREPROCESSOR: u8 = 7
+pub const T_URL: u8 = 8
+pub const T_ATTRIBUTE: u8 = 9
+pub const T_DECL_TYPE: u8 = 10
+pub const T_DECL_OTHER: u8 = 11
+pub const T_TYPE: u8 = 12
+pub const T_TYPE_SYSTEM: u8 = 13
+pub const T_FUNC: u8 = 14
+pub const T_FUNC_SYSTEM: u8 = 15
+pub const T_CONST: u8 = 16
+pub const T_CONST_SYSTEM: u8 = 17
+pub const T_VAR: u8 = 18
+pub const T_VAR_SYSTEM: u8 = 19
+pub const T_MACRO: u8 = 20
+pub const T_MARK: u8 = 21
+pub const TOKENS: u64 = 22
+
+/// The `xcode.syntax.*` key behind each token class, in order.
+priv const SYNTAX_KEYS: [str; 22] = [
+    "plain", "comment", "comment.doc", "string", "character", "number", "keyword", "preprocessor", "url", "attribute",
+    "declaration.type", "declaration.other", "identifier.type", "identifier.type.system", "identifier.function",
+    "identifier.function.system", "identifier.constant", "identifier.constant.system", "identifier.variable",
+    "identifier.variable.system", "identifier.macro", "mark",
+]
+
+pub struct Theme {
+    pub name: str
+    pub bg: ui.Color
+    pub line: ui.Color
+    pub selection: ui.Color
+    pub cursor: ui.Color
+    pub invisibles: ui.Color
+    pub colors: Vec<ui.Color>
+    pub bold: Vec<bool>
+    pub dark: bool
+}
+
+/// The file has no background or no plain-text colour.
+@derive(Eq, Show)
+pub struct NotATheme { pub name: str }
+
+/// Reads four floats, `r g b a`, in sRGB.
+priv fn parse_color(s: str) -> Option<ui.Color> {
+    let parts: Vec<f64> = []
+    for word in s.split(" ") {
+        if word.is_empty() { continue }
+        let .Some(x) = (try std.num.parse_f64(word)).ok() else { return .None }
+        parts.push(x)
+    }
+    if parts.len() != 4 { return .None }
+    let byte: fn(f64) -> u8 = { x => (x.clamp(0.0, 1.0) * 255.0 + 0.5).to_u8() }
+    .Some(ui.Color.srgb(byte(parts[0]), byte(parts[1]), byte(parts[2]), parts[3].to_f32()))
+}
+
+/// Every `<key>..</key>` that a `<string>..</string>` follows. A theme has no repeated keys
+/// except fonts, which reuse the syntax keys and hold no colour.
+priv fn plist_pairs(text: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let at: u64 = 0
+    loop {
+        let .Some(k) = (try text.find_from("<key>", at)).ok() else { break }
+        let .Some(k_end) = (try text.find_from("</key>", k)).ok() else { break }
+        at = k_end + 6
+        let next: u64 = text.skip_bytes(at, { b => b == ' ' || b == '\n' || b == '\t' || b == '\r' })
+        if !text.matches_at(next, "<string>") { continue }
+        let .Some(v_end) = (try text.find_from("</string>", next)).ok() else { break }
+        out.push((text[k + 5..k_end].clone(), text[next + 8..v_end].clone()))
+        at = v_end
+    }
+    out
+}
+
+pub fn Theme.parse(name: str, text: str) -> Theme fails { NotATheme } {
+    let gray = ui.Color.srgb(128, 128, 128, 1.0)
+    let t = Theme {
+        name: name.clone(), bg: gray, line: gray, selection: gray, cursor: gray, invisibles: gray,
+        colors: Vec.filled(TOKENS, gray), bold: Vec.filled(TOKENS, false), dark: true,
+    }
+    let has_bg = false
+    let has_plain = false
+    for (key, value) in plist_pairs(text) {
+        let color = parse_color(value)
+        let syntax = key.starts_with("xcode.syntax.")
+        if syntax {
+            for i in 0..TOKENS {
+                if key[13..] != SYNTAX_KEYS[i] { continue }
+                match color {
+                    .Some(c) => {
+                        t.colors[i] = c
+                        if i == 0 { has_plain = true }
+                    }
+                    .None => t.bold[i] = value.contains("Bold") || value.contains("Semibold") || value.contains("Heavy")
+                }
+            }
+            continue
+        }
+        let .Some(c) = color else { continue }
+        if key == "DVTSourceTextBackground" {
+            t.bg = c
+            t.dark = c.r * 0.2126 + c.g * 0.7152 + c.b * 0.0722 < 0.35
+            has_bg = true
+        } else if key == "DVTSourceTextCurrentLineHighlightColor" {
+            t.line = c
+        } else if key == "DVTSourceTextSelectionColor" {
+            t.selection = c
+        } else if key == "DVTSourceTextInsertionPointColor" {
+            t.cursor = c
+        } else if key == "DVTSourceTextInvisiblesColor" {
+            t.invisibles = c
+        }
+    }
+    // Flattened here, since the renderer would blend a translucent colour in linear light.
+    for i in 0..TOKENS { t.colors[i] = tint(t.bg, t.colors[i].with_alpha(1.0), t.colors[i].a) }
+    if !has_bg || !has_plain { fail NotATheme { name: name.clone() } }
+    t
+}
+
+/// `over` laid on `base` at `share`, mixed in sRGB as Core Graphics does. The renderer blends in
+/// linear light, where a faint white comes out far too bright.
+pub fn tint(base: ui.Color, over: ui.Color, share: f32) -> ui.Color { ui.Color.mix_srgb(base, over, share) }
+
+/// The colours around the editor. They follow the theme's lightness, as Xcode's windows follow
+/// the system appearance.
+@derive(Copy)
+pub struct Chrome {
+    pub toolbar: ui.Color
+    pub sidebar: ui.Color
+    pub bar: ui.Color
+    pub panel: ui.Color
+    pub line: ui.Color
+    pub text: ui.Color
+    pub dim: ui.Color
+    pub faint: ui.Color
+    pub accent: ui.Color
+    pub row: ui.Color
+    pub pill: ui.Color
+    pub hover: ui.Color
+    pub popup: ui.Color
+    pub popup_line: ui.Color
+    pub error: ui.Color
+    pub warning: ui.Color
+    pub ok: ui.Color
+    pub folder: ui.Color
+}
+
+pub fn Chrome.of(dark: bool) -> Chrome {
+    let c: fn(u32) -> ui.Color = { rgb => ui.Color.from_rgb(rgb, 1.0) }
+    if dark {
+        return Chrome {
+            toolbar: c(0x37363A), sidebar: c(0x2A292D), bar: c(0x2C2B30), panel: c(0x252428), line: c(0x111114),
+            text: c(0xDFDFE0), dim: c(0x9A999D), faint: c(0x6A696D), accent: c(0x0A84FF), row: c(0x0059D1),
+            pill: c(0x47464B), hover: c(0x414045),
+            popup: c(0x323136), popup_line: c(0x55545A), error: c(0xFF5F57), warning: c(0xF5C543), ok: c(0x32D74B),
+            folder: c(0x5AA7E8),
+        }
+    }
+    Chrome {
+        toolbar: c(0xF6F5F7), sidebar: c(0xE9E8EB), bar: c(0xF0EFF1), panel: c(0xF6F6F7), line: c(0xD2D1D4),
+        text: c(0x262626), dim: c(0x6E6D72), faint: c(0xA3A2A7), accent: c(0x007AFF), row: c(0x0063E1),
+        pill: c(0xE4E3E7), hover: c(0xDFDEE2),
+        popup: c(0xF5F4F6), popup_line: c(0xC4C3C7), error: c(0xE0383E), warning: c(0xE2A400), ok: c(0x28A745),
+        folder: c(0x3D9BE9),
+    }
+}

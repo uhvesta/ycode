@@ -1,0 +1,503 @@
+/// The window: toolbar, navigator, editor, debug area, inspector, and whatever floats over them.
+namespace ycode
+
+pub fn draw(s: State, mut v: ui.View<Action>) {
+    let c = Chrome.of(s.colors().dark)
+    let root = v.style(ui.Style { bg: .Some(c.toolbar) })
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
+        for b in s.keymap { v.key(b.key, b.mods, .Command(b.cmd)) }
+        v.row("window", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            if s.show_navigator { navigator(s, c, mut v) }
+            v.col("middle", ui.Box { w: fixed(s.editor_width()), h: .Fill }) { mut v =>
+                toolbar(s, c, mut v)
+                tab_bar(s, c, mut v)
+                jump_bar(s, c, mut v)
+                if s.find is .Some(f) { find_bar(s, c, f, mut v) }
+                editor(s, c, mut v)
+                status_bar(s, c, mut v)
+                if s.show_debug { debug_area(s, c, mut v) }
+            }
+            if s.show_inspector { inspector(s, c, mut v) }
+        }
+        if s.completion is .Some(done) { completion_list(s, c, done, mut v) }
+        if s.palette is .Some(p) { palette(s, c, p, mut v) }
+    }
+}
+
+// ---- Toolbar
+
+priv fn activity_text(s: State) -> (str, ui.Color, str) {
+    let c = Chrome.of(s.colors().dark)
+    let when = if s.activity_at.is_empty() { "" } else { "Today at ${s.activity_at}" }
+    match s.activity {
+        .Idle => ("Ready", c.dim, when), .Indexing => ("Indexing…", c.accent, ""), .Building => ("Building…", c.accent, ""), .Running => ("Running ${s.project}", c.accent, "")
+        .Testing => ("Testing…", c.accent, ""), .Succeeded => ("Succeeded", c.ok, when), .Failed => ("Failed", c.error, when), .Stopped => ("Stopped", c.dim, "")
+    }
+}
+
+priv fn toolbar(s: State, c: Chrome, mut v: ui.View<Action>) {
+    let w = s.editor_width()
+    let busy = s.activity is .Building | .Running | .Testing
+    let left = if s.show_navigator { 14.0 } else { 14.0 + s.title_inset }
+    let own: f32 = if s.title_inset > 0.0 { 0.0 } else { 66.0 }
+    let bg = v.style(ui.Style { bg: .Some(c.toolbar) })
+    v.row("toolbar", ui.Box { w: .Fill, h: fixed(TOOLBAR), align: .Center, style: bg, pad: ui.Insets { left, right: 10.0 } }) { mut v =>
+        let x = left + (if s.show_navigator { 0.0 } else { 70.0 + own })
+        write(mut v, x, 9.0, 180.0, 18.0, s.project, c.text, ink(13.0, 2))
+        if !s.branch.is_empty() { write(mut v, x, 26.0, 180.0, 15.0, fit(mut v, s.branch, 155.0, ink(11.0, 0)), c.dim, ink(11.0, 0)) }
+        let sx = x + 170.0
+        let sw: f32 = 200.0
+        let ax = sx + sw + 10.0
+        let aw = w - ax - 94.0
+        if aw > 150.0 {
+            fill(mut v, ax, 12.0, aw, 28.0, c.pill, 7.0)
+            let (status, color, when) = activity_text(s)
+            let f12 = ink(12.0, 0)
+            let head = "${s.project}: "
+            let hw = v.measure_text(head, f12)
+            write(mut v, ax + 12.0, 12.0, hw + 4.0, 28.0, head, c.text, f12)
+            let bf = ink(12.0, 2)
+            let bw = v.measure_text(status, bf)
+            write(mut v, ax + 12.0 + hw, 12.0, bw + 6.0, 28.0, status, if s.activity is .Idle { c.text } else { color }, bf)
+            let (errors, warnings) = s.issue_counts()
+            let right = ax + aw - 12.0
+            if warnings > 0 {
+                write_right(mut v, right - 30.0, 12.0, 30.0, 28.0, "$warnings", c.text, 12.0)
+                fill(mut v, right - 26.0, 20.5, 11.0, 11.0, c.warning, 3.0)
+                write_center(mut v, right - 30.0, 20.5, 19.0, 11.0, "!", ui.Color.srgb(60, 40, 0, 1.0), 9.0, 3)
+                right -= 38.0
+            }
+            if errors > 0 {
+                write_right(mut v, right - 30.0, 12.0, 30.0, 28.0, "$errors", c.text, 12.0)
+                fill(mut v, right - 26.0, 20.5, 11.0, 11.0, c.error, 5.5)
+                write_center(mut v, right - 30.0, 20.5, 19.0, 11.0, "×", WHITE, 10.0, 3)
+                right -= 38.0
+            }
+            if !when.is_empty() { write(mut v, ax + 18.0 + hw + bw, 12.0, 180.0, 28.0, "|  $when", c.dim, f12) }
+            if busy {
+                fill(mut v, ax + 8.0, 37.0, aw - 16.0, 2.0, c.pill, 1.0)
+                fill(mut v, ax + 8.0, 37.0, (aw - 16.0) * 0.42, 2.0, c.accent, 1.0)
+            }
+        }
+        if !s.show_navigator {
+            window_buttons(s, c, mut v)
+            icon_button(mut v, "nav", .SidebarLeft, 17.0, 30.0, 26.0, c.dim, c.hover, "Show Navigator", .Command(.ToggleNavigator))
+            run_button(s, c, mut v)
+        }
+        // The scheme sits after whatever is left of it, at a fixed place.
+        let used = left + (if s.show_navigator { 0.0 } else { own + (if s.activity is .Building | .Running | .Testing { 90.0 } else { 60.0 }) })
+        v.spacer("before", fixed(sx - used), .Fill)
+        v.row("scheme", ui.Box { w: fixed(sw), h: fixed(28.0), style: v.style(ui.Style { bg: .Some(c.pill), hover_bg: .Some(c.hover), radius: 7.0 }) }) { mut v =>
+            fill(mut v, 10.0, 7.0, 14.0, 14.0, c.accent, 3.5)
+            write_center(mut v, 6.0, 7.0, 22.0, 14.0, "›_", WHITE, 8.0, 4)
+            let f = ink(12.0, 1)
+            let name = fit(mut v, s.project, 80.0, f)
+            let nw = v.measure_text(name, f)
+            write(mut v, 30.0, 0.0, 90.0, 28.0, name, c.text, f)
+            write(mut v, 36.0 + nw, 0.0, 10.0, 28.0, "›", c.dim, ink(13.0, 0))
+            let tool = match s.lang() { .Some(l) => if l.build.is_empty() { l.name.clone() } else { l.build.split(" ")[0].clone() }, .None => "No Scheme" }
+            let shown = fit(mut v, tool, sw - nw - 58.0, ink(12.0, 0))
+            write(mut v, 48.0 + nw, 0.0, sw - nw - 50.0, 28.0, shown, c.text, ink(12.0, 0))
+            v.spacer("pad", fixed(1.0), .Fill)
+        }
+        v.on_click(.PickScheme)
+        v.describe(0, "Scheme")
+        v.space()
+        icon_button(mut v, "add", .Plus, 15.0, 30.0, 26.0, c.dim, c.hover, "Open Quickly", .Command(.OpenQuickly))
+        icon_button(mut v, "inspect", .SidebarRight, 17.0, 32.0, 26.0, if s.show_inspector { c.accent } else { c.dim }, c.hover, "Show or Hide Inspector", .Command(.ToggleInspector))
+    }
+}
+
+priv fn run_button(s: State, c: Chrome, mut v: ui.View<Action>) {
+    if s.activity is .Building | .Running | .Testing {
+        icon_button(mut v, "stop", .StopSquare, 15.0, 30.0, 26.0, c.dim, c.hover, "Stop", .Command(.Stop))
+    }
+    icon_button(mut v, "run", .Play, 16.0, 30.0, 26.0, c.dim, c.hover, "Run", .Command(.Run))
+}
+
+/// Close, minimise and full screen, where the system doesn't draw them. The window library can't
+/// minimise, so that one is grey, as macOS greys a button that is off.
+pub fn window_buttons(s: State, c: Chrome, mut v: ui.View<Action>) {
+    if s.title_inset > 0.0 { return }
+    window_button(mut v, "close", 0xFF5F57, "Close", .Some(.Quit))
+    window_button(mut v, "minimise", if s.colors().dark { 0x5A5A5E } else { 0xCFCED3 }, "", .None)
+    window_button(mut v, "zoom", 0x28C840, "Full Screen", .Some(.Fullscreen))
+}
+
+priv fn window_button(mut v: ui.View<Action>, key: str, rgb: u32, name: str, cmd: Option<Cmd>) {
+    v.row(key, ui.Box { w: fixed(20.0), h: fixed(20.0) }) { mut v => outline(mut v, 4.0, 4.0, 12.0, 12.0, ui.Color.from_rgb(rgb, 1.0), ui.Color.srgb(0, 0, 0, 0.18), 6.0) }
+    if cmd is .Some(does) {
+        v.on_click(.Command(does))
+        v.describe(0, name)
+    }
+}
+
+// ---- Tabs and the jump bar
+
+priv fn tab_bar(s: State, c: Chrome, mut v: ui.View<Action>) {
+    let bg = v.style(ui.Style { bg: .Some(c.bar), clip_children: true })
+    let n = s.docs.len().to_f32()
+    let w = s.editor_width()
+    let each = if n > 0.0 && w / n < 200.0 { w / n } else { 200.0 }
+    let editor_bg = s.colors().bg
+    v.row("tabs", ui.Box { w: .Fill, h: fixed(TABS), style: bg }) { mut v =>
+        fill(mut v, 0.0, 0.0, w, 0.5, c.line, 0.0)
+        for i in 0..s.docs.len() {
+            let on = i == s.active
+            let style = v.style(ui.Style { bg: if on { .Some(editor_bg) } else { .None }, hover_bg: if on { .None } else { .Some(c.hover) } })
+            v.row_ix(i, ui.Box { w: fixed(each), h: .Fill, align: .Center, style, pad: ui.Insets { left: 8.0 } }) { mut v =>
+                fill(mut v, each - 0.5, 6.0, 0.5, TABS - 12.0, c.popup_line, 0.0)
+                let font = ink(12.0, if on { 1 } else { 0 })
+                let name = fit(mut v, s.docs[i].name, each - 62.0, font)
+                let tw = v.measure_text(name, font)
+                let x = (each - tw - 18.0) * 0.5
+                file_icon(mut v, x, 8.5, 13.0, s.langs, s.docs[i].lang)
+                write(mut v, x + 18.0, 0.0, tw + 6.0, TABS, name, if on { c.text } else { c.dim }, font)
+                if s.docs[i].buffer.is_dirty() { fill(mut v, each - 18.0, 12.0, 6.0, 6.0, c.dim, 3.0) }
+                if on { icon_button(mut v, "x", .Close, 9.0, 16.0, 16.0, c.dim, c.hover, "Close Tab", .CloseTab(i)) }
+            }
+            v.on_click(.SelectTab(i))
+            v.describe(0, s.docs[i].name)
+        }
+    }
+}
+
+/// Paints one crumb and returns where the next starts.
+priv fn crumb(c: Chrome, mut v: ui.View<Action>, x: f32, text: str, last: bool) -> f32 {
+    let font = ink(11.5, 0)
+    let w = v.measure_text(text, font)
+    write(mut v, x, 0.0, w + 6.0, JUMP, text, if last { c.text } else { c.dim }, font)
+    if !last { write(mut v, x + w + 7.0, 0.0, 10.0, JUMP - 1.0, "›", c.faint, ink(13.0, 0)) }
+    x + w + 20.0
+}
+
+priv fn jump_bar(s: State, c: Chrome, mut v: ui.View<Action>) {
+    let bg = v.style(ui.Style { bg: .Some(s.colors().bg), clip_children: true })
+    v.row("jump", ui.Box { w: .Fill, h: fixed(JUMP), align: .Center, style: bg, pad: ui.Insets { left: 6.0, right: 8.0 } }) { mut v =>
+        fill(mut v, 0.0, JUMP - 0.5, s.editor_width(), 0.5, c.line, 0.0)
+        if s.doc() is .Some(d) {
+            let x: f32 = 66.0
+            fill(mut v, x, 8.0, 12.0, 12.0, c.accent, 3.0)
+            write_center(mut v, x - 4.0, 8.0, 20.0, 12.0, "A", WHITE, 8.0, 3)
+            x = crumb(c, mut v, x + 17.0, s.project, false)
+            let parts = s.relative(d.path).split("/")
+            for i in 0..parts.len() {
+                if i + 1 == parts.len() { file_icon(mut v, x, 8.0, 12.0, s.langs, d.lang) } else { folder_icon(mut v, x, 7.5, 11.0, c.folder) }
+                x = crumb(c, mut v, x + 17.0, parts[i], false)
+            }
+            let named = State.enclosing(d)
+            for k in 0..named.len() {
+                let sym = d.symbols[named[k]].clone()
+                badge(mut v, x, 8.0, 12.0, sym.kind)
+                x = crumb(c, mut v, x + 17.0, sym.name, k + 1 == named.len())
+            }
+            if named.is_empty() { x = crumb(c, mut v, x, "No Selection", true) }
+        }
+        icon_button(mut v, "back", .Back, 12.0, 24.0, 20.0, if s.back.is_empty() { c.faint } else { c.dim }, c.hover, "Go Back", .Command(.Back))
+        icon_button(mut v, "forward", .Forward, 12.0, 24.0, 20.0, if s.forward.is_empty() { c.faint } else { c.dim }, c.hover, "Go Forward", .Command(.Forward))
+        v.space()
+        icon_button(mut v, "minimap", .Lines, 13.0, 26.0, 20.0, if s.show_minimap { c.accent } else { c.dim }, c.hover, "Show or Hide Minimap", .Command(.ToggleMinimap))
+    }
+}
+
+/// A search field: a rounded box with a magnifier, its text and a caret while it has the focus.
+priv fn field(mut v: ui.View<Action>, c: Chrome, x: f32, y: f32, w: f32, h: f32, text: str, hint: str, focused: bool) {
+    outline(mut v, x, y, w, h, c.pill, if focused { c.accent } else { ui.Color.clear() }, 6.0)
+    if focused {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - 1.0, y - 1.0, w + 2.0, h + 2.0), fill: ui.Color.clear(), radius: 7.0, border_w: 2.0, border_color: c.accent.with_alpha(0.55) })
+    }
+    let font = ink(12.0, 0)
+    if text.is_empty() {
+        write(mut v, x + 24.0, y, w - 28.0, h, hint, c.faint, font)
+        if focused { fill(mut v, x + 23.0, y + 4.0, 1.0, h - 8.0, c.accent, 0.0) }
+        return
+    }
+    write(mut v, x + 24.0, y, w - 28.0, h, text, c.text, font)
+    if focused {
+        let tw = v.measure_text(text, font)
+        fill(mut v, x + 25.0 + tw, y + 4.0, 1.0, h - 8.0, c.accent, 0.0)
+    }
+}
+
+priv fn find_bar(s: State, c: Chrome, f: Find, mut v: ui.View<Action>) {
+    let w = s.editor_width()
+    let bg = v.style(ui.Style { bg: .Some(c.bar) })
+    v.row("find", ui.Box { w: .Fill, h: fixed(FIND), align: .Center, gap: 2.0, style: bg, pad: ui.Insets { left: 60.0, right: 10.0 } }) { mut v =>
+        fill(mut v, 0.0, FIND - 0.5, w, 0.5, c.line, 0.0)
+        write(mut v, 14.0, 0.0, 40.0, FIND, "Find", c.dim, ink(12.0, 1))
+        field(mut v, c, 54.0, 6.0, w - 260.0, 22.0, f.needle, "Find in file", s.focus is .Find)
+        let count = if f.hits.is_empty() { if f.needle.is_empty() { "" } else { "No matches" } } else { "${f.current + 1} of ${f.hits.len()}" }
+        write_right(mut v, w - 196.0, 0.0, 80.0, FIND, count, c.dim, 11.5)
+        icon(mut v, "glyph", .Search, 12.0, c.dim)
+        v.space()
+        icon_button(mut v, "prev", .Back, 12.0, 28.0, 22.0, c.dim, c.hover, "Find Previous", .Command(.FindPrev))
+        icon_button(mut v, "next", .Forward, 12.0, 28.0, 22.0, c.dim, c.hover, "Find Next", .Command(.FindNext))
+        let done = v.style(ui.Style { bg: .Some(c.pill), radius: 5.0 })
+        v.row("done", ui.Box { w: fixed(44.0), h: fixed(20.0), style: done }) { mut v => write_center(mut v, 0.0, 0.0, 44.0, 20.0, "Done", c.text, 11.5, 0) }
+        v.on_click(.Command(.Escape))
+    }
+}
+
+// ---- The editor
+
+priv fn editor(s: State, c: Chrome, mut v: ui.View<Action>) {
+    let t = s.colors()
+    let h = s.editor_height()
+    let w = s.editor_width()
+    let bg = v.style(ui.Style { bg: .Some(t.bg), clip_children: true })
+    v.stack("editor", ui.Box { w: .Fill, h: fixed(h), style: bg }) { mut v =>
+        if s.doc() is .Some(d) { paint_code(s, c, d, w, h, mut v) } else {
+            write_center(mut v, 0.0, h * 0.5 - 24.0, w, 24.0, "No Editor", c.faint, 20.0, 0)
+            write_center(mut v, 0.0, h * 0.5 + 4.0, w, 20.0, "Press ${label_for(s.keymap, .OpenQuickly)} to open a file", c.faint, 12.0, 0)
+        }
+        v.spacer("fill", .Fill, .Fill)
+    }
+    v.on_input { move e =>
+        match e.kind {
+            .Down { clicks, .. } => .Send(.Editor { press: .Down { clicks, extend: e.mods.shift }, x: e.x, y: e.y })
+            .Move => .Send(.Editor { press: .Drag, x: e.x, y: e.y })
+            .Up { .. } => .Send(.Editor { press: .Up, x: e.x, y: e.y })
+            .Wheel { dx, dy, .. } => if dx.abs() > dy.abs() { .Send(.ScrollAcross(dx)) } else if e.mods.shift { .Send(.ScrollAcross(dy)) } else { .Send(.Scroll(dy)) }
+            .Text { text } => .Send(.Text(text.clone()))
+            .Key { key, .. } if key is .Space && !e.mods.ctrl && !e.mods.cmd => .Send(.Text(" "))
+            _ => .Pass
+        }
+    }
+}
+
+priv fn paint_code(s: State, c: Chrome, d: Doc, w: f32, h: f32, mut v: ui.View<Action>) {
+    let t = s.colors()
+    let lh = s.line_height()
+    let cell = s.cell()
+    let gutter = s.gutter()
+    let mini: f32 = if s.show_minimap { MINIMAP } else { 0.0 }
+    let code_w = w - mini
+    let first = (d.scroll / lh).to_u64()
+    let last = lesser(((d.scroll + h) / lh).to_u64() + 1, d.buffer.lines.len())
+    let caret = d.buffer.cursor
+    // The columns on show. Text is cut to them; rectangles that start left of them are covered by
+    // the gutter, painted last.
+    let across = d.across
+    let shown = Window { from: across, to: across + s.columns() }
+    let left = gutter - across.to_f32() * cell
+    let (from, to) = d.buffer.range()
+    let selecting = d.buffer.has_selection()
+    let code = ink(s.font_size, ui.FACE_MONO)
+    let code_bold = ink(s.font_size, FACE_CODE_BOLD)
+    let small = ui.Font { size_pt: s.font_size - 2.0, face: ui.FACE_MONO, explicit_face: true, align: .Right }
+
+    if !selecting { fill(mut v, 0.0, caret.line.to_f32() * lh - d.scroll, code_w, lh, t.line, 0.0) }
+    let issues: Vec<Diagnostic> = match s.diagnostics.get_view(d.path) { .Some(list) => list.to_owned(), .None => [] }
+    // One pill a line: the worst diagnostic on it.
+    let pills: Vec<u64> = []
+    for i in 0..issues.len() {
+        let line = issues[i].from.line
+        if line < first || line >= last { continue }
+        let taken = pills.find_index({ p => issues[p].from.line == line })
+        if taken is .None { pills.push(i) }
+    }
+    for i in pills {
+        let color = if issues[i].severity is .Error { c.error } else if issues[i].severity is .Warning { c.warning } else { c.dim }
+        fill(mut v, gutter - 6.0, issues[i].from.line.to_f32() * lh - d.scroll, code_w - gutter + 6.0, lh, tint(t.bg, color, 0.17), 0.0)
+    }
+    if selecting {
+        for line in greater(from.line, first)..lesser(to.line + 1, last) {
+            let a = if line == from.line { display_col(d.buffer.lines[line], from.col).to_f32() * cell } else { 0.0 }
+            let b = if line == to.line { display_col(d.buffer.lines[line], to.col).to_f32() * cell } else { code_w - left }
+            fill(mut v, left + a, line.to_f32() * lh - d.scroll, b - a, lh, t.selection, 0.0)
+        }
+    }
+    if s.find is .Some(f) {
+        for i in 0..f.hits.len() {
+            let p = f.hits[i]
+            if p.line < first || p.line >= last { continue }
+            let a = display_col(d.buffer.lines[p.line], p.col)
+            let b = display_col(d.buffer.lines[p.line], p.col + f.needle.len())
+            let color = if i == f.current { tint(t.bg, ui.Color.srgb(255, 214, 10, 1.0), 0.62) } else { tint(t.bg, ui.Color.srgb(255, 214, 10, 1.0), 0.26) }
+            fill(mut v, left + a.to_f32() * cell - 1.0, p.line.to_f32() * lh - d.scroll + 1.0, (b - a).to_f32() * cell + 2.0, lh - 2.0, color, 3.0)
+        }
+    }
+    for line in first..last {
+        let y = line.to_f32() * lh - d.scroll
+        let stop = d.breakpoints.contains(line)
+        let on = line == caret.line
+        let number = if stop { WHITE } else if on { t.colors[T_PLAIN].with_alpha(0.85) } else { t.colors[T_COMMENT].with_alpha(0.75) }
+        write(mut v, 0.0, y, gutter - 15.0, lh, "${line + 1}", number, small)
+        let text = d.buffer.lines[line].clone()
+        if line < d.spans.len() && (d.spans[line].is_empty() || d.spans[line][d.spans[line].len() - 1].end.to_u64() == text.len()) {
+            let x: u64 = 0
+            for sp in d.spans[line] {
+                let part = text[sp.start.to_u64()..sp.end.to_u64()].clone()
+                let end = display_col(text, sp.end.to_u64())
+                run(mut v, gutter, y, lh, cell, shown, x, part, t.colors[sp.tok.to_u64()], if t.bold[sp.tok.to_u64()] { code_bold } else { code })
+                x = end
+            }
+        } else {
+            run(mut v, gutter, y, lh, cell, shown, 0, text, t.colors[T_PLAIN], code)
+        }
+    }
+    if s.find is .Some(f) && f.current < f.hits.len() && f.hits[f.current].line >= first && f.hits[f.current].line < last {
+        // The match on show is black on yellow, whatever the theme's own colour there.
+        let p = f.hits[f.current]
+        let line = d.buffer.lines[p.line].clone()
+        let x = left + display_col(line, p.col).to_f32() * cell
+        let y = p.line.to_f32() * lh - d.scroll
+        let to = lesser(p.col + f.needle.len(), line.len())
+        fill(mut v, x - 1.0, y + 1.0, (display_col(line, to) - display_col(line, p.col)).to_f32() * cell + 2.0, lh - 2.0, ui.Color.srgb(255, 214, 10, 1.0), 3.0)
+        run(mut v, gutter, y, lh, cell, shown, display_col(line, p.col), line[p.col..to].clone(), ui.Color.srgb(0, 0, 0, 1.0), code)
+    }
+    for issue in issues {
+        if issue.from.line < first || issue.from.line >= last { continue }
+        let line = d.buffer.lines[issue.from.line].clone()
+        let a = display_col(line, issue.from.col).to_f32() * cell
+        let end = if issue.to.line == issue.from.line { issue.to.col } else { line.len() }
+        let b = display_col(line, end).to_f32() * cell
+        let color = if issue.severity is .Error { c.error } else if issue.severity is .Warning { c.warning } else { c.dim }
+        let width = if b - a > cell { b - a } else { cell }
+        fill(mut v, left + a, issue.from.line.to_f32() * lh - d.scroll + lh - 2.0, width, 1.5, color, 0.75)
+    }
+    if across > 0 {
+        fill(mut v, 0.0, 0.0, gutter - 6.0, h, t.bg, 0.0)
+        if !selecting { fill(mut v, 0.0, caret.line.to_f32() * lh - d.scroll, gutter - 6.0, lh, t.line, 0.0) }
+    }
+    for line in d.breakpoints { fill(mut v, 5.0, line.to_f32() * lh - d.scroll + 1.5, gutter - 16.0, lh - 3.0, c.accent, 3.5) }
+    for line in d.bookmarks { fill(mut v, gutter - 11.0, line.to_f32() * lh - d.scroll + 4.0, 3.0, lh - 8.0, c.warning, 1.5) }
+    for i in pills { pill(s, c, issues[i], d, code_w, mut v) }
+    if s.focus is .Editor {
+        let x = display_col(d.buffer.lines[caret.line], caret.col).to_f32() * cell
+        if display_col(d.buffer.lines[caret.line], caret.col) >= across { fill(mut v, left + x - 0.75, caret.line.to_f32() * lh - d.scroll + 1.0, 1.75, lh - 2.0, t.cursor, 0.5) }
+    }
+    if s.show_minimap { minimap(s, c, d, code_w, h, mut v) }
+}
+
+/// The columns of code on show.
+@derive(Copy)
+priv struct Window { from: u64, to: u64 }
+
+/// Paints `text`, which starts at column `at`, on the character grid: a word at a time around
+/// tabs and gaps, and only the part inside `shown`.
+priv fn run(mut v: ui.View<Action>, x: f32, y: f32, lh: f32, cell: f32, shown: Window, at: u64, text: str, color: ui.Color, font: ui.Font) {
+    let from: u64 = 0
+    let col = at
+    let n = text.len()
+    while from < n && col < shown.to {
+        let start = text.skip_bytes(from, { b => b == ' ' || b == '\t' })
+        for i in from..start { col += if text.byte(i) == '\t' { TAB - col % TAB } else { 1 } }
+        if start >= n { break }
+        let to = start
+        while to < n && text.byte(to) != '\t' && !(text.byte(to) == ' ' && to + 1 < n && text.byte(to + 1) == ' ') { to += 1 }
+        let part = text[start..to].clone()
+        let cells = display_col(part, part.len())
+        if col + cells > shown.from && col < shown.to {
+            let cut = shown.from.saturating_sub(col)
+            let end = lesser(cells, shown.to - col)
+            let piece = part[byte_col(part, cut)..byte_col(part, end)].clone()
+            write(mut v, x + (col + cut - shown.from).to_f32() * cell, y, ((end - cut).to_f32() + 2.0) * cell, lh, piece, color, font)
+        }
+        col += cells
+        from = to
+    }
+}
+
+/// The message at the right of a line with a problem.
+priv fn pill(s: State, c: Chrome, d: Diagnostic, doc: Doc, code_w: f32, mut v: ui.View<Action>) {
+    let lh = s.line_height()
+    let color = if d.severity is .Error { c.error } else if d.severity is .Warning { c.warning } else { c.dim }
+    let font = ink(11.5, 1)
+    let line = doc.buffer.lines[d.from.line].clone()
+    let used = s.gutter() + display_col(line, line.len()).saturating_sub(doc.across).to_f32() * s.cell() + 24.0
+    let room = code_w - used
+    if room < 80.0 { room = 80.0 }
+    let first = d.message.split("\n")[0].clone()
+    let text = fit(mut v, first, room - 34.0, font)
+    let w = v.measure_text(text, font) + 34.0
+    let y = d.from.line.to_f32() * lh - doc.scroll
+    let x = code_w - w
+    let base = s.colors().bg
+    fill(mut v, x, y, w, lh, tint(base, color, 0.36), 4.0)
+    fill(mut v, x + 7.0, y + (lh - 11.0) * 0.5, 11.0, 11.0, color, if d.severity is .Error { 5.5 } else { 3.0 })
+    write_center(mut v, x + 3.0, y + (lh - 11.0) * 0.5, 19.0, 11.0, if d.severity is .Error { "×" } else { "!" }, if d.severity is .Error { WHITE } else { ui.Color.srgb(50, 35, 0, 1.0) }, 9.0, 3)
+    write(mut v, x + 24.0, y, w - 24.0, lh, text, c.text, font)
+}
+
+priv fn minimap(s: State, c: Chrome, d: Doc, x: f32, h: f32, mut v: ui.View<Action>) {
+    let t = s.colors()
+    let shift = minimap_scroll(s)
+    fill(mut v, x, 0.0, MINIMAP, h, t.bg, 0.0)
+    fill(mut v, x, 0.0, 0.5, h, c.line.with_alpha(0.6), 0.0)
+    let lh = s.line_height()
+    let view_top = 6.0 + d.scroll / lh * MINI_LINE - shift
+    fill(mut v, x + 2.0, view_top, MINIMAP - 4.0, h / lh * MINI_LINE, tint(t.bg, t.colors[T_PLAIN].with_alpha(1.0), 0.09), 3.0)
+    let first = (shift / MINI_LINE).to_u64()
+    let last = lesser(first + (h / MINI_LINE).to_u64() + 1, lesser(d.spans.len(), d.buffer.lines.len()))
+    let most = MINIMAP - 16.0
+    for line in first..last {
+        let y = 6.0 + line.to_f32() * MINI_LINE - shift
+        let text = d.buffer.lines[line].clone()
+        for sp in d.spans[line] {
+            let a = sp.start.to_u64()
+            let b = lesser(sp.end.to_u64(), text.len())
+            while a < b && (text.byte(a) == ' ' || text.byte(a) == '\t') { a += 1 }
+            if a >= b { continue }
+            let x0 = display_col(text, a).to_f32() * 0.95
+            let x1 = display_col(text, b).to_f32() * 0.95
+            if x0 >= most { break }
+            if x1 > most { x1 = most }
+            fill(mut v, x + 8.0 + x0, y, x1 - x0, 1.6, t.colors[sp.tok.to_u64()].with_alpha(0.6), 0.0)
+        }
+    }
+    if s.diagnostics.get_view(d.path) is .Some(list) {
+        for i in 0..list.len() {
+            let color = if list[i].severity is .Error { c.error } else { c.warning }
+            fill(mut v, x + 2.0, 5.0 + list[i].from.line.to_f32() * MINI_LINE - shift, 3.0, 3.0, color, 1.5)
+        }
+    }
+}
+
+priv fn status_bar(s: State, c: Chrome, mut v: ui.View<Action>) {
+    let w = s.editor_width()
+    let bg = v.style(ui.Style { bg: .Some(c.bar) })
+    v.row("status", ui.Box { w: .Fill, h: fixed(STATUS), align: .Center, style: bg, pad: ui.Insets { left: 6.0, right: 6.0 } }) { mut v =>
+        fill(mut v, 0.0, 0.0, w, 0.5, c.line, 0.0)
+        if s.doc() is .Some(d) {
+            let at = d.buffer.cursor
+            let col = display_col(d.buffer.lines[at.line], at.col) + 1
+            let selected = if d.buffer.has_selection() { "${d.buffer.selected().len()} selected   " } else { "" }
+            write_right(mut v, w - 294.0, 0.0, 280.0, STATUS, "${selected}Line: ${at.line + 1}  Col: $col", c.dim, 11.0)
+        }
+        let server = match s.lang() {
+            .Some(l) => if l.lsp.is_empty() { "" } else if s.servers.contains(l.id) { "${l.lsp[0]} connected" } else { "${l.lsp[0]} not running" }
+            .None => ""
+        }
+        if !server.is_empty() {
+            let live = match s.lang() { .Some(l) => s.servers.contains(l.id), .None => false }
+            fill(mut v, 44.0, 10.0, 6.0, 6.0, if live { c.ok } else { c.faint }, 3.0)
+            write(mut v, 55.0, 0.0, 240.0, STATUS, server, c.dim, ink(11.0, 0))
+        }
+        icon_button(mut v, "debug", .SidebarBottom, 14.0, 28.0, 20.0, if s.show_debug { c.accent } else { c.dim }, c.hover, "Show or Hide Debug Area", .Command(.ToggleDebug))
+    }
+}
+
+priv fn debug_area(s: State, c: Chrome, mut v: ui.View<Action>) {
+    let t = s.colors()
+    let w = s.editor_width()
+    let bg = v.style(ui.Style { bg: .Some(t.bg), clip_children: true })
+    v.stack("console", ui.Box { w: .Fill, h: fixed(DEBUG), style: bg }) { mut v =>
+        fill(mut v, 0.0, 0.0, w, 0.5, c.line, 0.0)
+        let font = ink(12.0, ui.FACE_MONO)
+        for i in 0..s.console.len() {
+            let y = 8.0 + i.to_f32() * 17.0 - s.console_scroll
+            if y < -17.0 || y > DEBUG - 28.0 { continue }
+            let line = s.console[i].clone()
+            let color = if line.starts_with("$ ") { t.colors[T_COMMENT] } else if line.contains("error") || line.contains("FAIL") { c.error } else { t.colors[T_PLAIN] }
+            write(mut v, 12.0, y, w - 20.0, 17.0, line, color, font)
+        }
+        fill(mut v, 0.0, DEBUG - 28.0, w, 28.0, c.bar, 0.0)
+        fill(mut v, 0.0, DEBUG - 28.0, w, 0.5, c.line, 0.0)
+        write(mut v, 12.0, DEBUG - 28.0, 200.0, 28.0, "All Output", c.dim, ink(11.0, 0))
+        v.col("tools", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .End, pad: ui.Insets { right: 6.0, bottom: 4.0 } }) { mut v =>
+            icon_button(mut v, "clear", .Trash, 13.0, 26.0, 20.0, c.dim, c.hover, "Clear Console", .Command(.ClearConsole))
+        }
+    }
+    v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.ScrollConsole(dy)), _ => .Pass } }
+}

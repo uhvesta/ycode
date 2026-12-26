@@ -1,0 +1,131 @@
+namespace ycode
+
+priv fn sample() -> State {
+    let keymap: Vec<Binding> = []
+    let theme = Theme { name: "Plain", bg: ui.Color.srgb(0, 0, 0, 1.0), line: ui.Color.srgb(9, 9, 9, 1.0), selection: ui.Color.srgb(60, 60, 60, 1.0), cursor: ui.Color.srgb(255, 255, 255, 1.0), invisibles: ui.Color.srgb(90, 90, 90, 1.0), colors: Vec.filled(TOKENS, ui.Color.srgb(255, 255, 255, 1.0)), bold: Vec.filled(TOKENS, false), dark: true }
+    State {
+        project: "demo", root: "/demo", branch: "main", themes: [theme], langs: [], keymap, entries: [], diagnostics: Map.new(),
+    }
+}
+
+priv fn opened(text: str) -> tca.Store<State, Action, Request> {
+    let st = tca.Store.new<State, Action, Request>(sample(), reduce)
+    st.send(.OpenAt { path: "/demo/a.txt", at: Pos {} })
+    while st.next_request(0) is .Some(_) {}
+    st.send(.Loaded { path: "/demo/a.txt", text: text.clone() })
+    while st.next_request(0) is .Some(_) {}
+    st
+}
+
+test "typing, undo and redo go through the reducer" {
+    let st = opened("one\ntwo")
+    st.send(.Text("x"))
+    assert st.state.docs[0].buffer.text() == "xone\ntwo"
+    assert st.state.docs[0].buffer.is_dirty()
+    st.send(.Command(.Undo))
+    assert st.state.docs[0].buffer.text() == "one\ntwo"
+    st.send(.Command(.Redo))
+    assert st.state.docs[0].buffer.text() == "xone\ntwo"
+}
+
+test "closing an edited tab saves it" {
+    let st = opened("one")
+    st.send(.Text("x"))
+    while st.next_request(0xFFFF_FFFF_FFFF) is .Some(_) {}
+    st.send(.Command(.CloseTab))
+    assert st.state.docs.is_empty()
+    let saved = ""
+    while st.next_request(0xFFFF_FFFF_FFFF) is .Some(r) { if r is .Save { text, .. } { saved = text.clone() } }
+    assert saved == "xone"
+}
+
+test "find counts every match and wraps round" {
+    let st = opened("route\nRoute route")
+    st.send(.Command(.Find))
+    for c in ["r", "o", "u"] { st.send(.Text(c.clone())) }
+    let .Some(f) = st.state.find else { assert false; return }
+    assert f.hits.len() == 3
+    st.send(.Command(.FindPrev))
+    let .Some(g) = st.state.find else { assert false; return }
+    assert g.current == 2
+}
+
+test "marks move with the lines around them" {
+    assert moved([2, 5], 3, 10, 12) == [2, 7]
+    assert moved([2, 5, 9], 3, 10, 7) == [2, 3, 6]
+    assert toggled([1, 4], 4) == [1]
+    assert toggled([4], 1) == [1, 4]
+}
+
+test "a finished run is kept as a report" {
+    let st = opened("one")
+    st.state.command = "make"
+    st.state.activity = .Building
+    st.send(.Printed("done"))
+    st.send(.Ended { ok: false, at: "9:41 AM" })
+    assert st.state.activity is .Failed
+    assert st.state.reports[0] == Report { command: "make", ok: false, at: "9:41 AM", output: ["done"] }
+}
+
+test "command output loses its colours and tabs" {
+    assert printable("\u{1b}[32mok\u{1b}[0m\tpkg\r") == "ok      pkg"
+}
+
+test "UTF-16 columns count astral characters twice" {
+    let line = "aé😀b"
+    assert to_utf16(line, line.len()) == 5
+    assert from_utf16(line, 4) == 7
+    assert from_utf16(line, 99) == line.len()
+}
+
+test "file URIs round trip" {
+    let path = "/a b/ü%.go"
+    assert uri_of(path) == "file:///a%20b/%C3%BC%25.go"
+    assert path_of(uri_of(path)) == .Some(path)
+    assert path_of("untitled:1") is .None
+}
+
+test "messages are framed by length, however they arrive" {
+    let inbox = std.bytes.Bytes.new()
+    inbox.push_str("Content-Length: 2\r\n")
+    assert take_message(mut inbox) is .None
+    inbox.push_str("Content-Type: x\r\n\r\n{")
+    assert take_message(mut inbox) is .None
+    inbox.push_str("}content-length: 4\r\n\r\nnull")
+    assert take_message(mut inbox) == .Some("{}")
+    assert take_message(mut inbox) == .Some("null")
+    assert take_message(mut inbox) is .None
+}
+
+test "diagnostics and server questions are understood" {
+    let note = std.json.Value.parse(r#"{"method":"textDocument/publishDiagnostics","params":{"uri":"file:///x.go","diagnostics":[{"range":{"start":{"line":1,"character":2},"end":{"line":1,"character":5}},"severity":2,"message":"unused"}]}}"#)?
+    let .Some(.Diagnosed { path, list }) = understand(note, .None) else { assert false; return }
+    assert path == "/x.go"
+    assert list == [Raw { from: (1, 2), to: (1, 5), severity: .Warning, message: "unused" }]
+    let ask = std.json.Value.parse(r#"{"id":7,"method":"workspace/configuration","params":{"items":[{},{}]}}"#)?
+    let .Some(.Reply(body)) = understand(ask, .None) else { assert false; return }
+    assert body == r#"{"jsonrpc":"2.0","id":7,"result":[null,null]}"#
+}
+
+test "options read a size and a project in any order" {
+    let o = parse_options(["src", "--size", "800x600", "--theme", "Nord"])
+    assert o.project == "src" && o.theme == "Nord"
+    assert o.width == 800.0 && o.height == 600.0
+}
+
+test "fuzzy prefers a prefix and refuses missing letters" {
+    let .Some(a) = fuzzy("que", "queue.go") else { assert false; return }
+    let .Some(b) = fuzzy("que", "a_quite_e.go") else { assert false; return }
+    assert a.score > b.score
+    assert fuzzy("xyz", "queue.go") is .None
+}
+
+test "the caret pulls a long line into view, and back" {
+    let long = Vec.filled(400, "x")
+    let st = opened(std.text.join(long, ""))
+    st.send(.Command(.Go { how: .LineEnd, extend: false }))
+    let d = st.state.docs[0].across
+    assert d + st.state.columns() >= 400 && d > 0
+    st.send(.Command(.Go { how: .LineStart, extend: false }))
+    assert st.state.docs[0].across == 0
+}
