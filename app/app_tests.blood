@@ -129,3 +129,11 @@ test "the caret pulls a long line into view, and back" {
     st.send(.Command(.Go { how: .LineStart, extend: false }))
     assert st.state.docs[0].across == 0
 }
+
+test "a chord names one key" {
+    let .Some((key, mods, label)) = parse_chord("cmd+shift+f12") else { assert false; return }
+    assert key == ui.KeyIn.F { n: 12 } && mods.cmd && mods.shift && label == "⇧⌘F12"
+    assert parse_chord("cmd+foo") is .None && parse_chord("cmd+f99") is .None
+    let .Some((plus, _, _)) = parse_chord("cmd++") else { assert false; return }
+    assert plus == ui.KeyIn.Char { ch: 43 }
+}

@@ -1,4 +1,4 @@
 Workspace {
-    members: ["tca", "treesitter", "app"]
+    members: ["tca", "treesitter", "app", "embed"]
     toolchain: "0.0.23"
 }

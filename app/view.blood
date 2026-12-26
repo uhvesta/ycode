@@ -9,7 +9,7 @@ pub fn draw(s: State, mut v: ui.View<Action>) {
         v.row("window", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             if s.show_navigator { navigator(s, c, mut v) }
             v.col("middle", ui.Box { w: fixed(s.editor_width()), h: .Fill }) { mut v =>
-                toolbar(s, c, mut v)
+                if s.frame is .Window { toolbar(s, c, mut v) }
                 tab_bar(s, c, mut v)
                 jump_bar(s, c, mut v)
                 if s.find is .Some(f) { find_bar(s, c, f, mut v) }

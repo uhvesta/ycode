@@ -125,7 +125,12 @@ priv fn key_named(name: str) -> Option<(ui.KeyIn, str)> {
         ("left", .Left, "←"), ("right", .Right, "→"), ("up", .Up, "↑"), ("down", .Down, "↓"),
     ]
     for (n, key, label) in named { if n == name { return .Some((key, label.clone())) } }
-    if name.is_empty() || name.len() > 4 { return .None }
+    if name.starts_with("f") && name.len() > 1 {
+        let n = (try std.text.parse_u64(name[1..])).ok() ?? 0
+        return if n >= 1 && n <= 24 { .Some((ui.KeyIn.F { n: n.to_u8() }, std.text.upper(name))) } else { .None }
+    }
+    // Otherwise a key is the one character it types.
+    if name.is_empty() || name.next_grapheme(0) != name.len() { return .None }
     .Some((ui.KeyIn.Char { ch: name.decode_char(0).c }, std.text.upper(name)))
 }
 

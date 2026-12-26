@@ -84,3 +84,17 @@ pub fn Store.next_deadline<S, A, R>(st: Store<S, A, R>) -> Option<u64> {
 }
 
 pub fn Store.pending<S, A, R>(st: Store<S, A, R>) -> u64 { st.queue.len() }
+
+/// A store without its reducer. It holds only data, so a library can keep it in `std.hot` between
+/// calls from a host, where a `fn` can't go.
+pub struct Parked<S, R> { state: S, queue: Vec<Pending<R>>, rev: u64, now_ns: u64 }
+
+pub fn Store.park<S, A, R>(move st: Store<S, A, R>) -> Parked<S, R> {
+    let Store { state, queue, rev, now_ns, .. } = move st
+    Parked<S, R> { state, queue, rev, now_ns }
+}
+
+pub fn Parked.wake<S, A, R>(move p: Parked<S, R>, reduce: fn(mut S, move A, mut Effect<A, R>)) -> Store<S, A, R> {
+    let Parked { state, queue, rev, now_ns } = move p
+    Store<S, A, R> { state, reduce, queue, rev, now_ns }
+}

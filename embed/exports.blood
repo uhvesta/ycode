@@ -1,0 +1,190 @@
+/// The C functions. A handle stays on the thread that opened it; a call with a handle that is
+/// closed or from another thread does nothing and returns 0.
+namespace ycode.c
+
+/// Goes up when a function here changes in a way that breaks a host.
+@export("ycode_abi")
+pub fn abi() -> u32 { 1 }
+
+priv fn mods_of(bits: u32) -> ui.Mods { ui.Mods { cmd: bits & 1 != 0, shift: bits & 2 != 0, opt: bits & 4 != 0, ctrl: bits & 8 != 0 } }
+
+priv fn text_of(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
+
+/// Lends the editor behind `h` to `work`, which gives it back.
+priv fn lend<R>(h: u64, move none: R, work: (move ycode.Embedded) -> (ycode.Embedded, R)) -> R {
+    let held = std.hot.try_box_take<ycode.Embedded>(h)
+    match move held {
+        .Some(e) => {
+            let (back, r) = work(move e)
+            std.hot.box_put(h, move back)
+            r
+        }
+        .None => none
+    }
+}
+
+/// Copies as much of `text` as fits and returns its whole length.
+priv fn give(text: str, mut out: [u8]) -> u64 {
+    let _ = std.slice.copy_bytes(mut out, std.bytes.of_str(text))
+    text.len()
+}
+
+/// Opens a project. `resources` is the path of `resources/`; empty looks where the app does.
+/// Returns 0 when it can't, and writes why to `why`, with a NUL at the end.
+@export("ycode_open")
+pub fn open(project: [u8], resources: [u8], theme: [u8], width: f32, height: f32, mut why: [u8]) -> u64 {
+    let o = ycode.Options { project: text_of(project), resources: text_of(resources), theme: text_of(theme), width, height }
+    provide { ui.WindowHost, ts.Sys, std.sys.Host } {
+        match try ycode.Embedded.open(o) {
+            .Ok(e) => match std.hot.try_box_new(move e) {
+                .Ok(h) => h
+                .Err(back) => {
+                    back.close()
+                    let _ = give("too many editors are open\0", mut why)
+                    0
+                }
+            }
+            .Err(ycode.NotReady.Because(text)) => {
+                let _ = give("$text\0", mut why)
+                0
+            }
+        }
+    }
+}
+
+@export("ycode_close")
+pub fn close(h: u64) {
+    let held = std.hot.try_box_into_inner<ycode.Embedded>(h)
+    if move held is .Some(e) { provide { ui.WindowHost, std.sys.Host } { e.close() } }
+}
+
+@export("ycode_resize")
+pub fn resize(h: u64, width: f32, height: f32) -> u32 {
+    provide { ui.WindowHost } { lend(h, 0u32) { move e => (e.resize(width, height), 1) } }
+}
+
+/// `kind`: 0 moved, 1 pressed, 2 released. `clicks` counts a press: 2 selects a word, 3 a line.
+/// `mods` adds up 1 for Command (Control on Linux), 2 Shift, 4 Option (Alt) and 8 Control.
+@export("ycode_mouse")
+pub fn mouse(h: u64, kind: u32, x: f32, y: f32, clicks: u32, mods: u32) -> u32 {
+    let what: ycode.Mouse = if kind == 1 { .Down { clicks } } else if kind == 2 { .Up } else { .Move }
+    lend(h, 0u32) { move e => (e.mouse(what, x, y, mods_of(mods)), 1) }
+}
+
+/// Scrolls by points; `dy` above 0 goes down.
+@export("ycode_wheel")
+pub fn wheel(h: u64, x: f32, y: f32, dx: f32, dy: f32) -> u32 {
+    lend(h, 0u32) { move e => (e.wheel(x, y, dx, dy), 1) }
+}
+
+/// A key as `keymap.json` writes it, such as `cmd+shift+o` or `enter`. Returns 0 for one that no
+/// command has; send what it types with `ycode_text`.
+@export("ycode_key")
+pub fn key(h: u64, chord: [u8]) -> u32 {
+    let name = text_of(chord)
+    lend(h, 0u32) { move e =>
+        let (back, used) = e.key(name)
+        (move back, if used { 1u32 } else { 0u32 })
+    }
+}
+
+@export("ycode_text")
+pub fn text(h: u64, typed: [u8]) -> u32 {
+    let what = text_of(typed)
+    lend(h, 0u32) { move e => (e.send(.Text(what.clone())), 1) }
+}
+
+/// Answers a `paste` event with the clipboard's text.
+@export("ycode_paste")
+pub fn paste(h: u64, clip: [u8]) -> u32 {
+    let what = text_of(clip)
+    lend(h, 0u32) { move e => (e.send(.Pasted(what.clone())), 1) }
+}
+
+/// Runs a command by the name it has in `keymap.json`, such as `save`.
+@export("ycode_command")
+pub fn command(h: u64, name: [u8]) -> u32 {
+    let which = text_of(name)
+    lend(h, 0u32) { move e =>
+        let (back, known) = e.command(which)
+        (move back, if known { 1u32 } else { 0u32 })
+    }
+}
+
+@export("ycode_theme")
+pub fn theme(h: u64, name: [u8]) -> u32 {
+    let which = text_of(name)
+    lend(h, 0u32) { move e =>
+        let (back, known) = e.set_theme(which)
+        (move back, if known { 1u32 } else { 0u32 })
+    }
+}
+
+/// Shows a file, by its whole path or its path in the project. Lines and columns count from 1.
+@export("ycode_show")
+pub fn show(h: u64, path: [u8], line: u64, column: u64) -> u32 {
+    let which = text_of(path)
+    lend(h, 0u32) { move e => (e.open_file(which, line, column), 1) }
+}
+
+/// Copies an open file's text, unsaved edits and all, and returns its length: call again with
+/// more room if that is above `out`'s. A file that isn't open gives the largest number there is.
+@export("ycode_text_of")
+pub fn text_in(h: u64, path: [u8], mut out: [u8]) -> u64 {
+    let which = text_of(path)
+    let got = lend(h, Option<str>.None) { move e => e.text(which) }
+    match got { .Some(t) => give(t, mut out), .None => 0xFFFF_FFFF_FFFF_FFFF }
+}
+
+/// Does the work that is due: language servers, a running command, the next frame. Call it about
+/// 30 times a second while the editor shows. Returns 1 when there is a new frame to copy.
+@export("ycode_tick")
+pub fn tick(h: u64) -> u32 {
+    provide { ui.WindowHost, ts.Sys, std.sys.Host } {
+        lend(h, 0u32) { move e =>
+            let (back, fresh) = e.tick()
+            (move back, if fresh { 1u32 } else { 0u32 })
+        }
+    }
+}
+
+/// The frame's size in pixels, as `width << 32 | height`.
+@export("ycode_size")
+pub fn size(h: u64) -> u64 {
+    provide { ui.WindowHost } {
+        lend(h, 0u64) { move e =>
+            let (w, t) = e.size()
+            (move e, w.to_u64() << 32 | t.to_u64())
+        }
+    }
+}
+
+/// Copies the frame as rows of BGRA pixels, 4 bytes each with no padding. Returns the bytes
+/// written: 0 if `out` holds fewer than `width * height * 4`.
+@export("ycode_pixels")
+pub fn pixels(h: u64, mut out: [u8]) -> u64 {
+    provide { ui.WindowHost } {
+        let held = std.hot.try_box_take<ycode.Embedded>(h)
+        match move held {
+            .Some(e) => {
+                let n = e.pixels(mut out)
+                std.hot.box_put(h, move e)
+                n
+            }
+            .None => 0
+        }
+    }
+}
+
+/// Copies the oldest event as JSON and returns its length, 0 if there is none. An event longer
+/// than `out` stays, so call again with more room.
+@export("ycode_event")
+pub fn event(h: u64, mut out: [u8]) -> u64 {
+    let room = out.len()
+    let got = lend(h, Option<str>.None) { move e =>
+        let next = e.next_event()
+        if next is .Some(t) && t.len() <= room { e.drop_event() }
+        (move e, move next)
+    }
+    match got { .Some(t) => give(t, mut out), .None => 0 }
+}

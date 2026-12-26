@@ -1,0 +1,199 @@
+/// The editor without a window: a host sends it input and copies out its frames. `embed/` wraps
+/// this in C functions.
+namespace ycode
+
+pub struct Embedded {
+    driver: ParkedDriver
+    window: ui.Window
+    scene: ui.Scene<Action>
+    /// JSON messages the host has not taken yet, oldest first.
+    events: Vec<str> = []
+    /// The revision and theme of the frame last drawn.
+    drawn: u64 = 0
+    /// What the last events were made from.
+    told_path: str = ""
+    told_dirty: bool = false
+    told_at: Pos = Pos {}
+    /// Set while an action that no event follows needs a frame.
+    stale: bool = true
+}
+
+/// What a host says about the pointer.
+@derive(Copy, Eq)
+pub enum Mouse { Move, Down { clicks: u32 }, Up }
+
+pub fn Embedded.open(o: Options) -> Embedded needs { ui.WindowHost, ts.Sys, std.sys.Fs, std.sys.Env, std.sys.Process } fails { NotReady } {
+    let d = prepare(o)?
+    d.store.state.frame = .Panel
+    let (window, scene) = surface(mut d.store.state)
+    if !window.is_open() {
+        window.close()
+        d.shut_down()
+        fail NotReady.Because("can't open an offscreen surface")
+    }
+    Embedded { driver: d.park(), window, scene }
+}
+
+/// An offscreen surface of the state's size. One that is open can't change size.
+priv fn surface(mut s: State) -> (ui.Window, ui.Scene<Action>) needs { ui.WindowHost } {
+    let sh = ui.Window.open(s.width, s.height, "ycode", if s.colors().dark { .Dark } else { .Light }, .Headless {})
+    s.advance = code_font(mut sh).1
+    (move sh, ui.Scene.open<Action>(2048, s.width, s.height))
+}
+
+/// Runs `work` on the driver, then notes what the host should hear about.
+priv fn Embedded.with(move e: Embedded, work: (mut Driver) -> ()) -> Embedded {
+    let Embedded { driver, window, scene, events, drawn, told_path, told_dirty, told_at, stale } = move e
+    let d = driver.wake()
+    work(mut d)
+    Embedded { driver: d.park(), window, scene, events, drawn, told_path, told_dirty, told_at, stale }
+}
+
+pub fn Embedded.send(move e: Embedded, move a: Action) -> Embedded {
+    e.with { mut d => d.store.send(a.clone()) }
+}
+
+pub fn Embedded.resize(move e: Embedded, w: f32, h: f32) -> Embedded needs { ui.WindowHost } {
+    let Embedded { driver, window, events, drawn, told_path, told_dirty, told_at, .. } = move e
+    let d = driver.wake()
+    d.store.send(.Resize { w, h })
+    window.close()
+    let (window, scene) = surface(mut d.store.state)
+    Embedded { driver: d.park(), window, scene, events, drawn, told_path, told_dirty, told_at, stale: true }
+}
+
+/// Routes the pointer through the last frame, as a window would, and sends what it hit.
+pub fn Embedded.mouse(move e: Embedded, what: Mouse, x: f32, y: f32, mods: ui.Mods) -> Embedded {
+    let input: ui.Input = match what { .Move => .Move { x, y }, .Down { .. } => .Down { x, y }, .Up => .Up { x, y } }
+    e.route(move input, what, mods)
+}
+
+pub fn Embedded.wheel(move e: Embedded, x: f32, y: f32, dx: f32, dy: f32) -> Embedded { e.route(.Wheel { x, y, dx, dy }, .Move, ui.Mods {}) }
+
+/// What `input` does to the frame on show, as the actions it sends.
+priv fn hits(mut scene: ui.Scene<Action>, s: State, move input: ui.Input) -> Vec<Action> {
+    let got: Vec<Action> = []
+    scene.input_with(mut got, input, { _, mut v => draw(s, mut v) }, { mut all, move msg, move cmds => { all.push(move msg); cmds } })
+    got
+}
+
+priv fn Embedded.route(move e: Embedded, move input: ui.Input, what: Mouse, mods: ui.Mods) -> Embedded {
+    let Embedded { driver, window, scene, events, drawn, told_path, told_dirty, told_at, .. } = move e
+    let d = driver.wake()
+    let got = hits(mut scene, d.store.state, move input)
+    for a in got {
+        // Only the host knows the click count and the keys held.
+        let sent: Action = match a {
+            .Editor { press: .Down { .. }, x, y } => match what { .Down { clicks } => .Editor { press: .Down { clicks, extend: mods.shift }, x, y }, _ => a.clone() }
+            _ => a.clone()
+        }
+        d.store.send(move sent)
+    }
+    Embedded { driver: d.park(), window, scene, events, drawn, told_path, told_dirty, told_at, stale: true }
+}
+
+/// Runs the command bound to a key named as in `keymap.json`. False if there is none, so the host
+/// can use the key itself.
+pub fn Embedded.key(move e: Embedded, chord: str) -> (Embedded, bool) {
+    let .Some((key, mods, _)) = parse_chord(chord) else { return (move e, false) }
+    let used = false
+    let next = e.with { mut d =>
+        let at = d.store.state.keymap.find_index({ b => b.key == key && b.mods == mods })
+        if at is .Some(i) {
+            used = true
+            d.store.send(.Command(d.store.state.keymap[i].cmd))
+        }
+    }
+    (move next, used)
+}
+
+/// Runs a command by the name `keymap.json` gives it. False if there is no such command.
+pub fn Embedded.command(move e: Embedded, name: str) -> (Embedded, bool) {
+    let known = commands()
+    let .Some(i) = known.find_index({ c => c.name == name }) else { return (move e, false) }
+    (e.send(.Command(known[i].cmd)), true)
+}
+
+pub fn Embedded.set_theme(move e: Embedded, name: str) -> (Embedded, bool) {
+    let found = false
+    let next = e.with { mut d =>
+        if d.store.state.themes.find_index({ t => t.name == name }) is .Some(i) {
+            d.store.state.theme = i
+            d.store.send(.Tick)
+            found = true
+        }
+    }
+    (move next, found)
+}
+
+pub fn Embedded.open_file(move e: Embedded, path: str, line: u64, col: u64) -> Embedded {
+    e.with { mut d =>
+        let whole = if path.starts_with("/") { path.clone() } else { "${d.store.state.root}/$path" }
+        d.store.send(.OpenAt { path: whole, at: Pos { line: line.saturating_sub(1), col: col.saturating_sub(1) } })
+    }
+}
+
+/// The text of an open file, with the edits it hasn't saved.
+pub fn Embedded.text(move e: Embedded, path: str) -> (Embedded, Option<str>) {
+    let got: Option<str> = .None
+    let next = e.with { mut d =>
+        let whole = if path.starts_with("/") { path.clone() } else { "${d.store.state.root}/$path" }
+        if d.store.state.find_doc(whole) is .Some(i) { got = .Some(d.store.state.docs[i].buffer.text()) }
+    }
+    (move next, move got)
+}
+
+/// Does the work that is due and draws if anything changed. True when there is a new frame.
+pub fn Embedded.tick(move e: Embedded) -> (Embedded, bool) needs { ui.WindowHost, ts.Sys, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let Embedded { driver, window, scene, events, drawn, told_path, told_dirty, told_at, stale } = move e
+    let d = driver.wake()
+    let now = std.sys.Clock.now()
+    d.settle(now)
+    let _ = d.listen()
+    d.settle(now)
+    for p in std.mem.replace(mut d.saved, []) { events.push("{\"event\":\"saved\",\"path\":${quote(p)}}") }
+    if d.take_clip() is .Some(text) { events.push("{\"event\":\"copy\",\"text\":${quote(text)}}") }
+    if d.take_paste() { events.push("{\"event\":\"paste\"}") }
+    {
+        let s = d.store.state
+        let path = if s.active < s.docs.len() { s.docs[s.active].path.clone() } else { "" }
+        let dirty = s.active < s.docs.len() && s.docs[s.active].buffer.is_dirty()
+        let at = if s.active < s.docs.len() { s.docs[s.active].buffer.cursor } else { Pos {} }
+        if path != told_path || dirty != told_dirty || at != told_at {
+            events.push("{\"event\":\"active\",\"path\":${quote(path)},\"dirty\":$dirty,\"line\":${at.line + 1},\"column\":${at.col + 1}}")
+            told_path = move path
+            told_dirty = dirty
+            told_at = at
+        }
+    }
+    let fresh = stale || d.store.rev != drawn
+    if fresh {
+        drawn = d.store.rev
+        scene.invalidate()
+        // The second pass has the text sizes that the first asked for.
+        for _ in 0..2 {
+            let kind = scene.step_host_with(d.store.state, mut window, draw)
+            let _ = window.present_offscreen(mut scene, kind, scene.wants_frame())
+        }
+    }
+    (Embedded { driver: d.park(), window, scene, events, drawn, told_path, told_dirty, told_at, stale: false }, fresh)
+}
+
+/// The frame's size in pixels.
+pub fn Embedded.size(e: Embedded) -> (u32, u32) needs { ui.WindowHost } {
+    let p = e.window.pixel_size()
+    (p.w, p.h)
+}
+
+/// Copies the frame as rows of 4-byte BGRA pixels, or nothing if `out` is too small.
+pub fn Embedded.pixels(e: Embedded, mut out: [u8]) -> u64 needs { ui.WindowHost } { e.window.read_pixels(mut out) }
+
+pub fn Embedded.next_event(e: Embedded) -> Option<str> { e.events.get_cloned(0) }
+
+pub fn Embedded.drop_event(mut e: Embedded) { let _ = e.events.try_remove(0) }
+
+pub fn Embedded.close(move e: Embedded) needs { ui.WindowHost, std.sys.Process } {
+    let Embedded { driver, window, .. } = move e
+    window.close()
+    driver.wake().shut_down()
+}

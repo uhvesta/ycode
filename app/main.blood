@@ -9,6 +9,8 @@ pub struct Options {
     pub theme: str = "Default (Dark)"
     pub snapshot: str = ""
     pub steps: str = ""
+    /// Where `resources/` is, when the caller knows.
+    pub resources: str = ""
     pub width: f32 = 1440.0
     pub height: f32 = 900.0
 }
@@ -43,12 +45,23 @@ priv fn say(text: str) needs { std.sys.Stdio } {
 }
 
 priv fn start_up() -> u8 needs { ui.WindowHost, ts.Sys, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
-    let args = std.os.args()
-    let o = parse_options(args)
-    let .Some(resources) = find_resources() else {
-        say("can't find resources/; set YCODE_RESOURCES")
-        return 2
+    let o = parse_options(std.os.args())
+    let d = match try prepare(o) {
+        .Ok(d) => d
+        .Err(NotReady.Because(why)) => { say(why); return 2 }
     }
+    if std.os.macos() { d.store.state.title_inset = 74.0 }
+    let code = if o.snapshot.is_empty() { live(mut d, o) } else { snapshot(mut d, o) }
+    d.shut_down()
+    code
+}
+
+pub enum NotReady { Because(str) }
+
+/// Reads the resources and the project, and makes the driver that every way of running shares.
+pub fn prepare(o: Options) -> Driver needs { ts.Sys, std.sys.Fs, std.sys.Env, std.sys.Process } fails { NotReady } {
+    let place: Option<str> = if o.resources.is_empty() { find_resources() } else { .Some(o.resources.clone()) }
+    let .Some(resources) = place else { fail NotReady.Because("can't find resources/; set YCODE_RESOURCES") }
     let langs = (try parse_languages((try std.sys.Fs.read_text("$resources/languages.json")).ok() ?? "")).ok() ?? []
     let keymap: Vec<Binding> = []
     let problems: Vec<str> = []
@@ -61,22 +74,16 @@ priv fn start_up() -> u8 needs { ui.WindowHost, ts.Sys, std.sys.Fs, std.sys.Env,
         }
     }
     let themes = read_themes(resources, mut problems)
-    if themes.is_empty() {
-        say("no themes in $resources/themes")
-        return 2
-    }
+    if themes.is_empty() { fail NotReady.Because("no themes in $resources/themes") }
     let root = (try std.sys.Fs.resolve(o.project)).ok() ?? o.project.clone()
     let state = State {
         project: base_name(root), branch: read_branch(root), theme: themes.find_index({ t => t.name == o.theme }) ?? 0, themes, langs, keymap,
-        entries: read_tree(root), diagnostics: Map.new(), width: o.width, height: o.height, title_inset: if std.os.macos() { 74.0 } else { 0.0 }, root,
-        console: move problems,
+        entries: read_tree(root), diagnostics: Map.new(), width: o.width, height: o.height, root, console: move problems,
     }
     state.changes = read_changes(state.root)
     let d = Driver { store: tca.Store.new(move state, reduce), syntax: Syntax.new(resources), servers: Vec.new_linear(), running: Vec.new_linear(), partial: std.bytes.Bytes.new() }
     d.scan()
-    let code = if o.snapshot.is_empty() { live(mut d, o) } else { snapshot(mut d, o) }
-    d.shut_down()
-    code
+    d
 }
 
 /// Everything outside the state: grammars, language servers and the running command.
@@ -92,6 +99,8 @@ pub struct Driver {
     priv partial: std.bytes.Bytes
     priv clip: Option<str> = .None
     priv want_paste: bool = false
+    /// Files saved since the host last asked, for a host that embeds the editor.
+    pub saved: Vec<str> = []
 }
 
 /// Reads every file's symbols: they feed Open Quickly, and tell the project's names from a
@@ -133,6 +142,7 @@ priv fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, st
             match try std.sys.Fs.write_atomic(path, std.bytes.of_str(text)) {
                 .Ok(_) => {
                     d.store.send(.Saved { path: path.clone(), rev })
+                    if !d.saved.contains(path) { d.saved.push(path.clone()) }
                     if d.server_of(path) is .Some(i) { d.servers[i].saved(path) }
                 }
                 .Err(e) => d.store.send(.Printed("can't save $path: ${e.kind}"))
@@ -216,7 +226,26 @@ priv fn Driver.stop(mut d: Driver) needs { std.sys.Process } {
     d.partial.clear()
 }
 
-priv fn Driver.shut_down(move d: Driver) needs { std.sys.Process } {
+/// A driver without its reducer: data that a host's handle can hold between calls.
+pub struct ParkedDriver { store: tca.Parked<State, Request>, syntax: Syntax, servers: Vec<Server>, absent: Vec<str>, running: Vec<std.sys.IoChild>, partial: std.bytes.Bytes, clip: Option<str>, want_paste: bool, saved: Vec<str> }
+
+pub fn Driver.park(move d: Driver) -> ParkedDriver {
+    let Driver { store, syntax, servers, absent, running, partial, clip, want_paste, saved } = move d
+    ParkedDriver { store: store.park(), syntax, servers, absent, running, partial, clip, want_paste, saved }
+}
+
+pub fn ParkedDriver.wake(move p: ParkedDriver) -> Driver {
+    let ParkedDriver { store, syntax, servers, absent, running, partial, clip, want_paste, saved } = move p
+    Driver { store: store.wake(reduce), syntax, servers, absent, running, partial, clip, want_paste, saved }
+}
+
+/// Takes what was copied since the last call.
+pub fn Driver.take_clip(mut d: Driver) -> Option<str> { std.mem.replace(mut d.clip, .None) }
+
+/// Whether Paste is waiting for the clipboard's text; asking answers once.
+pub fn Driver.take_paste(mut d: Driver) -> bool { std.mem.replace(mut d.want_paste, false) }
+
+pub fn Driver.shut_down(move d: Driver) needs { std.sys.Process } {
     let Driver { servers, running, .. } = move d
     for s in move servers { s.stop() }
     for c in move running { std.sys.IoChild.abort(move c) }
@@ -416,7 +445,7 @@ priv fn Driver.wait_for(mut d: Driver, what: str) needs { ts.Sys, std.sys.Fs, st
 }
 
 /// The code font, and its advance as a share of its size: the first of these that is installed.
-priv fn code_font(mut sh: ui.Window) -> (str, f32) needs { ui.WindowHost } {
+pub fn code_font(mut sh: ui.Window) -> (str, f32) needs { ui.WindowHost } {
     for family in ["SF Mono", "JetBrains Mono NL", "JetBrains Mono", "Menlo", "DejaVu Sans Mono"] {
         // The bold face is asked for first: only a face of ours reports a missing family.
         if sh.font(FACE_CODE_BOLD, family, 3) {

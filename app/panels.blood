@@ -7,11 +7,13 @@ pub fn navigator(s: State, c: Chrome, mut v: ui.View<Action>) {
     let bg = v.style(ui.Style { bg: .Some(c.sidebar) })
     v.col("navigator", ui.Box { w: fixed(NAVIGATOR), h: .Fill, style: bg }) { mut v =>
         fill(mut v, NAVIGATOR - 0.5, 0.0, 0.5, s.height, c.line, 0.0)
-        v.row("top", ui.Box { w: .Fill, h: fixed(TOOLBAR), align: .Center, justify: .End, pad: ui.Insets { left: 14.0, right: 10.0 } }) { mut v =>
-            window_buttons(s, c, mut v)
-            v.space()
-            icon_button(mut v, "nav", .SidebarLeft, 17.0, 32.0, 26.0, c.dim, c.hover, "Hide Navigator", .Command(.ToggleNavigator))
-            run_button(s, c, mut v)
+        if s.frame is .Window {
+            v.row("top", ui.Box { w: .Fill, h: fixed(TOOLBAR), align: .Center, justify: .End, pad: ui.Insets { left: 14.0, right: 10.0 } }) { mut v =>
+                window_buttons(s, c, mut v)
+                v.space()
+                icon_button(mut v, "nav", .SidebarLeft, 17.0, 32.0, 26.0, c.dim, c.hover, "Hide Navigator", .Command(.ToggleNavigator))
+                run_button(s, c, mut v)
+            }
         }
         v.row("strip", ui.Box { w: .Fill, h: fixed(28.0), align: .Center, justify: .SpaceBetween, pad: ui.Insets { left: 8.0, right: 8.0 } }) { mut v =>
             fill(mut v, 0.0, 27.5, NAVIGATOR, 0.5, c.line, 0.0)
@@ -70,7 +72,7 @@ priv fn project_tree(s: State, c: Chrome, mut v: ui.View<Action>) {
                 v.row("chevron", ui.Box { w: fixed(30.0), h: .Fill, align: .Center, justify: .End }) { mut v => icon(mut v, "i", .ChevronDown, 9.0, c.dim) }
             }
         }
-        let most = ((s.height - TOOLBAR - 62.0) / ROW).to_u64()
+        let most = ((s.height - s.toolbar() - 62.0) / ROW).to_u64()
         for k in skip..lesser(rows.len(), skip + most) {
             let i = rows[k]
             let depth = if s.filter.is_empty() { s.entries[i].depth } else { 0 }
@@ -302,9 +304,9 @@ pub fn inspector(s: State, c: Chrome, mut v: ui.View<Action>) {
     let bg = v.style(ui.Style { bg: .Some(c.panel) })
     v.stack("inspector", ui.Box { w: fixed(INSPECTOR), h: .Fill, style: bg }) { mut v =>
         fill(mut v, 0.0, 0.0, 0.5, s.height, c.line, 0.0)
-        fill(mut v, 0.0, TOOLBAR, INSPECTOR, 0.5, c.line, 0.0)
-        write(mut v, 14.0, 0.0, 200.0, TOOLBAR, "File Inspector", c.text, ink(13.0, 2))
-        let y = TOOLBAR + 10.0
+        fill(mut v, 0.0, s.toolbar(), INSPECTOR, 0.5, c.line, 0.0)
+        if s.frame is .Window { write(mut v, 14.0, 0.0, 200.0, TOOLBAR, "File Inspector", c.text, ink(13.0, 2)) }
+        let y = s.toolbar() + 10.0
         if s.doc() is .Some(d) {
             let lang = match s.lang() { .Some(l) => l.name.clone(), .None => "Plain Text" }
             let tabs = match s.lang() { .Some(l) => l.tabs, .None => false }

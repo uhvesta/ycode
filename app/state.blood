@@ -49,6 +49,10 @@ pub struct Hit { pub path: str, pub line: u64, pub text: str, pub from: u64, pub
 @derive(Copy, Eq, Show)
 pub enum Focus { Editor, Palette, Find, Filter, Search }
 
+/// What surrounds the editor: a window of its own with a toolbar, or nothing, inside another app.
+@derive(Copy, Eq, Show)
+pub enum Frame { Window, Panel }
+
 @derive(Copy, Eq, Show)
 pub enum PaletteMode { Files, Actions, Themes, Line, Scheme }
 
@@ -142,6 +146,7 @@ pub struct State {
     pub dragging: bool = false
     /// Room at the top left for the window buttons macOS draws over the toolbar.
     pub title_inset: f32 = 0.0
+    pub frame: Frame = .Window
 }
 
 /// One file's symbols.
@@ -283,6 +288,8 @@ pub const DEBUG: f32 = 210.0
 pub const MINIMAP: f32 = 92.0
 pub const ROW: f32 = 24.0
 
+pub fn State.toolbar(s: State) -> f32 { if s.frame is .Panel { 0.0 } else { TOOLBAR } }
+
 pub fn State.line_height(s: State) -> f32 { (s.font_size * 1.4).round() }
 
 pub fn State.cell(s: State) -> f32 { s.font_size * s.advance }
@@ -305,7 +312,7 @@ pub fn State.editor_width(s: State) -> f32 {
 }
 
 pub fn State.editor_height(s: State) -> f32 {
-    let h = s.height - TOOLBAR - TABS - JUMP - STATUS - (if s.show_debug { DEBUG } else { 0.0 }) - (if s.find is .Some(_) { FIND } else { 0.0 })
+    let h = s.height - s.toolbar() - TABS - JUMP - STATUS - (if s.show_debug { DEBUG } else { 0.0 }) - (if s.find is .Some(_) { FIND } else { 0.0 })
     if h > 40.0 { h } else { 40.0 }
 }
 

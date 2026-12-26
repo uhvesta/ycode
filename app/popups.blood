@@ -82,7 +82,7 @@ pub fn completion_list(s: State, c: Chrome, done: Completion, mut v: ui.View<Act
     let w: f32 = 470.0
     let foot: f32 = 30.0
     let h = shown.to_f32() * row + 8.0 + foot
-    let top = TOOLBAR + TABS + JUMP + (if s.find is .Some(_) { FIND } else { 0.0 })
+    let top = s.toolbar() + TABS + JUMP + (if s.find is .Some(_) { FIND } else { 0.0 })
     let x = (if s.show_navigator { NAVIGATOR } else { 0.0 }) + s.gutter() + display_col(d.buffer.lines[done.from.line], done.from.col).saturating_sub(d.across).to_f32() * s.cell() - 34.0
     let y = top + (done.from.line.to_f32() + 1.0) * lh - d.scroll + 3.0
     if y + h > s.height - STATUS { y = y - h - lh - 6.0 }

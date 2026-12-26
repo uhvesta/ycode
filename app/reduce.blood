@@ -27,7 +27,7 @@ pub fn reduce(mut s: State, move action: Action, mut fx: tca.Effect<Action, Requ
             let to = if by < 0.0 { s.docs[i].across.saturating_sub(step) } else { s.docs[i].across + step }
             s.docs[i].across = lesser(to, (widest + 4).saturating_sub(s.columns()))
         }
-        .ScrollTree(dy) => s.tree_scroll = clamp_scroll(s.tree_scroll + dy, s.visible_entries().len().to_f32() * ROW, s.height - TOOLBAR - 70.0)
+        .ScrollTree(dy) => s.tree_scroll = clamp_scroll(s.tree_scroll + dy, s.visible_entries().len().to_f32() * ROW, s.height - s.toolbar() - 70.0)
         .ScrollConsole(dy) => s.console_scroll = clamp_scroll(s.console_scroll + dy, s.console.len().to_f32() * 17.0 + 12.0, DEBUG - 28.0)
         .SelectTab(i) => activate(mut s, i)
         .CloseTab(i) => close(mut s, i, mut fx)
@@ -690,7 +690,7 @@ priv fn reveal(mut s: State) {
     let rows = s.visible_entries()
     for i in 0..rows.len() {
         if s.entries[rows[i]].path == path {
-            let room = s.height - TOOLBAR - 70.0
+            let room = s.height - s.toolbar() - 70.0
             let y = i.to_f32() * ROW
             if y < s.tree_scroll || y > s.tree_scroll + room - ROW { s.tree_scroll = clamp_scroll(y - room * 0.5, rows.len().to_f32() * ROW, room) }
         }

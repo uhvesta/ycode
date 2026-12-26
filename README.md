@@ -75,9 +75,13 @@ Nothing about a language is in the code.
 - **Keys:** `~/.config/ycode/keymap.json` adds to or replaces the bindings.
 
 Colouring works for Go, Rust, Python, Java, Swift, TypeScript, TSX, Bazel, Starlark, Blood, C, JSON,
-Bash, TOML and YAML. Servers are found on `PATH`: gopls, rust-analyzer, pyright, `blood lsp` and
-typescript-language-server have been tried here; jdtls, sourcekit-lsp, starpls, clangd and
-bash-language-server are configured but haven't.
+Bash, TOML and YAML. Servers are found on `PATH`: gopls, rust-analyzer,
+pyright, typescript-language-server, sourcekit-lsp, jdtls, starpls and `blood lsp` have been tried here;
+clangd and bash-language-server are configured but haven't.
+
+## Inside another app
+
+The editor is also a C library with a Rust crate around it: see [`embed/`](embed/README.md).
 
 ## How it fits together
 
