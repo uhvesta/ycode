@@ -1,4 +1,11 @@
 Workspace {
-    members: ["treesitter", "app", "embed"]
+    members: ["treesitter", "app", "embed", "hold"]
     toolchain: "0.0.23"
+    // `ui.terminal` can also show a terminal over a WebSocket, which nothing here asks it to.
+    grants: [
+        Grant { via: ["ui.terminal", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Grant { via: ["ui.terminal", "http", "schedule"], caps: [.Clock] }
+        Grant { via: ["ui.terminal", "http", "tls"], caps: [.Fs] }
+        Grant { via: ["ui.terminal", "http", "tls.io"], caps: [.Fs, .Net] }
+    ]
 }

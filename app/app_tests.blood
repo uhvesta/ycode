@@ -490,3 +490,47 @@ test "names in manifests and in stack frames" {
     assert plain_name("blood$$kiln_kiln.fire$$b56beb") == "kiln.fire"
     assert plain_name("main.(*Loom).Weave") == "main.(*Loom).Weave"
 }
+
+test "a program in a terminal can ask for a file" {
+    let rest = std.bytes.Bytes.new()
+    let whole = "one \x1b[1mtwo${ASK_OPEN}${std.enc.base64_str(std.bytes.of_str("/srv/a b.go\n12\n3"), .Standard)}\x07 three"
+    // Cut anywhere, it is found once.
+    for cut in 0..whole.len() {
+        rest.clear()
+        let got = wishes_in(std.bytes.of_str(whole)[0..cut], mut rest)
+        for w in wishes_in(std.bytes.of_str(whole)[cut..], mut rest) { got.push(w.clone()) }
+        assert got == [Wish { path: "/srv/a b.go", line: 12, col: 3 }]
+    }
+    // A path that isn't whole could mean anything, and noise means nothing.
+    assert wishes_in(std.bytes.of_str("${ASK_OPEN}${std.enc.base64_str(std.bytes.of_str("a.go"), .Standard)}\x07"), mut rest).is_empty()
+    assert wishes_in(std.bytes.of_str("${ASK_OPEN}%%%\x07"), mut rest).is_empty()
+}
+
+test "the hosts of an SSH configuration, without its patterns" {
+    assert ssh_hosts("# mine\nHost build  *.corp !bad\n  HostName 10.0.0.1\nhost\tgate gate\nHost -oProxyCommand=x\n") == ["build", "gate"]
+}
+
+test "a terminal takes the keys, moves beside the code and gives them back" {
+    let st = opened("one")
+    st.send(.Resize { w: 1400.0, h: 900.0, scale: 2.0 })
+    st.send(.TermOpened { name: "demo-1", side: false, host: "", title: "", cwd: "/demo", front: true })
+    assert st.state.shows_terms(false)
+    let size: Option<(u64, u64)> = .None
+    while st.next_request(0) is .Some(r) { if r is .TermSize { rows, cols, .. } { size = .Some((rows, cols)) } }
+    assert size is .Some(_)
+    st.send(.Text("ls"))
+    let sent = ""
+    while st.next_request(0) is .Some(r) { if r is .TermSend { bytes, .. } { sent = "$sent${std.text.from_utf8_lossy(bytes.view_of())}" } }
+    assert sent == "ls"
+    // None of the code's own commands reach it from here.
+    st.send(.Command(.SelectAll))
+    st.send(.Command(.Undo))
+    assert st.state.docs[0].buffer.text() == "one"
+    st.send(.Command(.MoveTerminal))
+    assert st.state.shows_terms(true) && !st.state.shows_terms(false)
+    st.send(.Command(.TerminalBeside))
+    assert !st.state.shows_terms(true)
+    assert st.state.focus is .Editor
+    st.send(.TermOver("demo-1"))
+    assert st.state.terms.is_empty()
+}

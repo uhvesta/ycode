@@ -1,0 +1,155 @@
+/// The `hold` command.
+namespace hold
+
+pub const USAGE: str = "hold keeps terminal sessions running after their window closes, and their screens after that.
+
+  hold [list] [--json]              the sessions, and which of them run
+  hold new [OPTIONS] [-- COMMAND]   makes a session and shows it; COMMAND is your shell unless given
+      -n NAME   its name            -C DIR    the folder it starts in
+      -g GROUP  what to group it by -e K=V    sets a variable
+      -d        doesn't show it, and prints its name
+  hold open NAME [-- COMMAND]       shows a session: one that runs, one saved, or a new one
+  hold end NAME                     ends its program, and keeps its screen to resume
+  hold forget NAME                  ends it and removes what was saved
+  hold screen NAME                  prints its screen as text
+
+While a session shows, Ctrl-\\ leaves it running and goes back to your shell.
+"
+
+pub bundle Host = { Sys, std.sys.Stdio, std.sys.Tty }
+
+pub fn main() -> u8 {
+    provide { pty.PtySys, std.os.Libc, std.sys.Host } {
+        command(std.os.args(), [(try std.sys.Process.self_path()).ok() ?? "hold"])
+    }
+}
+
+priv fn say(text: str) -> u8 needs { std.sys.Stdio } { std.sys.Stdio.eprintln("hold: $text"); 1 }
+priv fn print(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(std.bytes.of_str("$text\n")) }
+
+/// Does what the command line asks. `launcher` is the command that got us here.
+pub fn command(args: Vec<str>, launcher: Vec<str>) -> u8 needs { Host } {
+    let what = args.get_cloned(0) ?? "list"
+    if what == "serve" { return serve(args.get_cloned(1) ?? "") }
+    if what == "list" || what == "--json" {
+        let all = sessions()
+        if args.contains("--json") { print(std.json.encode(all)); return 0 }
+        for a in all {
+            let run = if a.args.is_empty() { "shell" } else { std.text.join(a.args, " ") }
+            print("${a.name}\t${if a.pid != 0 { "running" } else { "saved" }}\t${a.cwd}\t$run")
+        }
+        return 0
+    }
+    if what == "new" || what == "open" {
+        let a = About { name: "" }
+        let quiet = false
+        let i: u64 = 1
+        while i < args.len() {
+            let x = args[i].clone()
+            let value = args.get_cloned(i + 1) ?? ""
+            if x == "--" { a.args = args.slice(i + 1, args.len()); break }
+            if x == "-d" { quiet = true; i += 1; continue }
+            if x == "-n" { a.name = value } else if x == "-C" { a.cwd = value } else if x == "-g" { a.group = value } else if x == "-e" {
+                let .Some(k) = (try value.find("=")).ok() else { return say("-e takes NAME=VALUE") }
+                let key = value[0..k].clone()
+                let rest = value[k + 1..].clone()
+                a.env.push(Setting { key, value: rest })
+            } else if x.starts_with("-") || !a.name.is_empty() { return say("don't know what to do with $x") } else { a.name = x; i += 1; continue }
+            i += 2
+        }
+        if a.name.is_empty() {
+            if what == "open" { return say("open which session?") }
+            a.name = free_name("term")
+        }
+        a.cwd = (try std.sys.Fs.resolve(if a.cwd.is_empty() { "." } else { a.cwd })).ok() ?? a.cwd
+        if !answers(a.name) {
+            let old = read_about(a.name)
+            if old is .Some(o) {
+                if what == "new" { return say("there is a session ${a.name} already") }
+                // Saved: it starts again where it was, with what it ran.
+                a = o
+            }
+            if (try begin(a, launcher)) is .Err(Failed.Because(why)) { return say(why) }
+        } else if what == "new" { return say("there is a session ${a.name} already") }
+        if quiet { print(a.name); return 0 }
+        return show(a.name)
+    }
+    let name = args.get_cloned(1) ?? ""
+    if what == "end" || what == "forget" {
+        if read_about(name) is .None { return say("no session named $name") }
+        if (move (try Client.attach(name, 24, 80)).ok()) is .Some(c) {
+            c.end()
+            let waste = std.bytes.Bytes.new()
+            let until = std.sys.Clock.now() + 5_000_000_000
+            while !c.over && std.sys.Clock.now() < until { c.read(mut waste); waste.clear(); std.sys.Clock.sleep(std.time.millis(5)) }
+            c.close()
+        }
+        if what == "forget" { forget(name) }
+        return 0
+    }
+    if what == "screen" {
+        let .Some(text) = (try std.sys.Fs.read_text("${folder()}/$name.screen")).ok() else { return say("no screen saved for $name") }
+        let t = vt.Terminal.new(24, 200)
+        t.feed_str(text)
+        print(vt.format_terminal_plain(t, KEPT).trim_end())
+        return 0
+    }
+    if what == "help" || what == "--help" || what == "-h" { print(USAGE); return 0 }
+    std.sys.Stdio.eprintln(USAGE)
+    say("no command named $what")
+}
+
+priv fn window_size() -> (u64, u64) needs { std.sys.Tty } {
+    let fd = std.os.from_raw(1)
+    let got = (try std.sys.Tty.winsize(fd)).ok()
+    let _ = std.os.into_raw(move fd)
+    match got { .Some(w) => if w.rows > 0 && w.cols > 0 { (w.rows.to_u64(), w.cols.to_u64()) } else { (24, 80) }, .None => (24, 80) }
+}
+
+/// Shows a session in the terminal this runs in, until it ends or the user leaves.
+priv fn show(name: str) -> u8 needs { Host } {
+    if !std.sys.Stdio.is_tty(0) { return say("this needs a terminal; `hold new -d` makes a session without one") }
+    if (std.sys.Env.var("HOLD_SESSION") ?? "") == name { return say("this is $name") }
+    let size = window_size()
+    let c = match try Client.attach(name, size.0, size.1) { .Ok(c) => c, .Err(Failed.Because(why)) => { return say(why) } }
+    let input = std.os.from_raw(0)
+    let .Some(before) = (try std.sys.Tty.raw_mode(input)).ok() else { let _ = std.os.into_raw(move input); c.close(); return say("can't read this terminal") }
+    let _ = try std.sys.Stdio.write_out(std.bytes.of_str("\x1b[H\x1b[2J"))
+    let left = false
+    let got = std.bytes.Bytes.new()
+    match try std.sys.Poll.open() {
+        .Ok(poll) => {
+            let reading = std.sys.Interest.of(.Readable)
+            let _ = try std.sys.Poll.register(mut poll, 0, std.sys.Token { raw: 0 }, reading)
+            let _ = try std.sys.Poll.register(mut poll, c.raw_fd(), std.sys.Token { raw: 1 }, reading)
+            let events: Vec<std.sys.PollEvent> = []
+            while !c.over && !left {
+                events.clear()
+                // Nothing tells us that the window changed size, so we look.
+                let _ = try std.sys.Poll.wait(mut poll, mut events, .Some(250_000_000))
+                let now = window_size()
+                if now != size { size = now; c.resize(now.0, now.1) }
+                got.clear()
+                c.read(mut got)
+                if !got.is_empty() { let _ = try std.sys.Stdio.write_out(got.view_of()) }
+                for e in events {
+                    if e.token.raw != 0 { continue }
+                    let keys = std.bytes.Bytes.new()
+                    let n = (try std.sys.Stdio.read_in_max(mut keys, 65536)).ok() ?? 0
+                    if n == 0 || (n == 1 && keys.view_of()[0] == 28) { left = true; break }
+                    c.send(keys.view_of())
+                }
+            }
+            let _ = try std.sys.Poll.close(mut poll)
+        }
+        .Err(_) => ()
+    }
+    // Whatever the program had switched on in this terminal goes off again.
+    let _ = try std.sys.Stdio.write_out(std.bytes.of_str("\x1b[0m\x1b[?1049l\x1b[?2004l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1l\x1b[?25h\x1b[999;1H\r\n"))
+    let _ = try std.sys.Tty.restore(input, before)
+    let _ = std.os.into_raw(move input)
+    let code = c.code
+    c.close()
+    if left { std.sys.Stdio.eprintln("[left $name running; hold open $name goes back]") }
+    code
+}

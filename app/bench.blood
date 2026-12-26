@@ -24,7 +24,7 @@ priv fn Timing.line(t: Timing) -> str {
     std.text.join(cells, "")
 }
 
-pub fn bench(mut d: Driver, o: Options, began: u64) -> u8 needs { ui.WindowHost, ts.Sys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Stdio } {
+pub fn bench(mut d: Driver, o: Options, began: u64) -> u8 needs { std.sys.Env, std.sys.Unix, ui.WindowHost, ts.Sys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Stdio } {
     say_out("ready to open a window     ${tenths(std.sys.Clock.now() - began)} ms, ${d.store.state.entries.len()} files and folders")
     let from = std.sys.Clock.now()
     let longest: u64 = 0
@@ -105,7 +105,7 @@ priv fn build_frame(d: Driver, mut sh: ui.Window, mut scene: ui.Scene<Action>) -
     built
 }
 
-priv fn Timing.measure(mut t: Timing, mut d: Driver, mut sh: ui.Window, mut scene: ui.Scene<Action>, move a: Action) needs { ui.WindowHost, ts.Sys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net } {
+priv fn Timing.measure(mut t: Timing, mut d: Driver, mut sh: ui.Window, mut scene: ui.Scene<Action>, move a: Action) needs { ui.WindowHost, ts.Sys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Unix, std.sys.Net } {
     let t0 = std.sys.Clock.now()
     d.store.send(move a)
     let t1 = std.sys.Clock.now()

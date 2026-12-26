@@ -1,0 +1,12 @@
+/// `hold`: terminal sessions that outlive the window they were opened in. See `README.md` here.
+Package {
+    name: "hold"
+    version: "0.1.0"
+    entry: "hold.main"
+    // Declared for `std.os.Libc`, which reading a terminal needs: there is no C here.
+    ffi: Ffi { symbols: [] }
+    deps: [
+        Dep { name: "pty", source: .Blood, allow_ffi: true }
+        Dep { name: "vt", source: .Blood }
+    ]
+}

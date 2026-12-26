@@ -134,14 +134,14 @@ pub struct Hit { pub path: str, pub line: u64, pub text: str, pub from: u64, pub
 
 /// Where typed text goes.
 @derive(Copy, Eq, Show)
-pub enum Focus { Editor, Palette, Find, Filter, Search, Message }
+pub enum Focus { Editor, Palette, Find, Filter, Search, Message, Terminal(bool) }
 
 /// What surrounds the editor: a window of its own with a toolbar, or nothing, inside another app.
 @derive(Copy, Eq, Show)
 pub enum Frame { Window, Panel }
 
 @derive(Copy, Eq, Show)
-pub enum PaletteMode { Files, Symbols, Actions, Themes, Line, Scheme, Rename }
+pub enum PaletteMode { Files, Symbols, Actions, Themes, Line, Scheme, Rename, Terminals }
 
 pub struct Pick {
     pub title: str
@@ -154,7 +154,7 @@ pub struct Pick {
 }
 
 @derive(Eq, Show)
-pub enum PickAction { Open { path: str, at: Option<ycode.Pos> }, Do(ycode.Cmd), Theme(u64), Line(u64), Rename(str) }
+pub enum PickAction { Open { path: str, at: Option<ycode.Pos> }, Do(ycode.Cmd), Theme(u64), Line(u64), Rename(str), Terminal(str), Resume(str) }
 
 pub struct Palette { pub mode: PaletteMode, pub query: str = "", pub selected: u64 = 0, pub picks: Vec<Pick> = [] }
 
@@ -259,6 +259,25 @@ pub struct State {
     pub parked: Vec<(str, Vec<u64>)> = []
     pub stops_off: bool = false
     pub paste_patch: bool = false
+    /// The terminals, at the bottom and beside the code, and which of each shows.
+    pub terms: Vec<Term> = []
+    pub front_low: str = ""
+    pub front_side: str = ""
+    pub show_low: bool = false
+    pub show_side: bool = false
+    pub low_height: f32 = 280.0
+    pub side_width: f32 = 520.0
+    /// Part of a line scrolled in a terminal, and where the hand took the edge.
+    pub term_wheel: f32 = 0.0
+    pub term_grip: Option<f32> = .None
+    /// The machines in the user's SSH configuration.
+    pub hosts: Vec<str> = []
+    /// Terminals that were ended and can be resumed: a name, and what it was doing where.
+    pub saved_terms: Vec<(str, str)> = []
+    /// The driver's clock, for what blinks or waits.
+    pub now: u64 = 0
+    /// When a terminal last received anything.
+    pub quiet_since: u64 = 0
     /// What the next commit is called, and the changed files left out of it.
     pub message: str = ""
     pub left_out: Vec<str> = []
@@ -277,6 +296,23 @@ pub enum Press { Down { clicks: u32, how: Click }, Drag, Up }
 
 @derive(Eq, Show)
 pub enum Action {
+    /// A session to show: an old one, or one just made, which also gets the keys.
+    TermOpened { name: str, side: bool, host: str, title: str, cwd: str, front: bool }
+    TermSaid { name: str, bytes: Vec<u8> }
+    TermOver(str)
+    TermsSaved(Vec<(str, str)>)
+    /// A program in a terminal asked for a file.
+    TermWish { host: str, wish: Wish }
+    TermInput { side: bool, input: ui.terminal.PaneInput }
+    TermWheel { side: bool, dy: f32, x: f32, y: f32 }
+    /// A drag of the edge between the terminals and the code.
+    TermEdge { side: bool, press: Press, x: f32, y: f32 }
+    TermTick(bool)
+    PickTerm(str)
+    CloseTerm(str)
+    NewTerm(bool)
+    MoveTerm(bool)
+    HideTerms(bool)
     /// The window's timer. It changes nothing; the redraw it brings shows what the driver changed.
     Tick
     Command(ycode.Cmd)
@@ -379,6 +415,17 @@ pub enum Action {
 
 @derive(Eq, Show)
 pub enum Request {
+    TermNew { side: bool, host: str }
+    TermSend { name: str, bytes: Vec<u8> }
+    TermSize { name: str, rows: u64, cols: u64 }
+    TermEnd(str)
+    TermResume(str)
+    /// Asks which sessions could be resumed.
+    TermsSaved
+    TermPlace { name: str, side: bool }
+    /// A file named in a terminal's text.
+    TermFile { host: str, path: str, at: ycode.Pos }
+    Browse(str)
     Load(str)
     Save { path: str, text: str, rev: u64 }
     Highlight(str)
@@ -514,7 +561,13 @@ pub fn State.gutter(s: State) -> f32 {
 }
 
 pub fn State.editor_width(s: State) -> f32 {
-    s.width - (if s.show_navigator { NAVIGATOR } else { 0.0 }) - (if s.show_inspector { INSPECTOR } else { 0.0 })
+    s.width - (if s.show_navigator { NAVIGATOR } else { 0.0 }) - (if s.show_inspector { INSPECTOR } else { 0.0 }) - s.side_room()
+}
+
+/// Brings the console up, in the terminals' place if they are there.
+pub fn State.show_console(mut s: State) {
+    s.show_debug = true
+    s.show_low = false
 }
 
 /// Whether the review has the editor's place.
@@ -524,7 +577,7 @@ pub fn State.in_review(s: State) -> bool { s.reviewing && s.review is .Some(_) }
 pub const COMMIT: f32 = 78.0
 
 pub fn State.editor_height(s: State) -> f32 {
-    let h = s.height - s.toolbar() - TABS - JUMP - STATUS - (if s.show_debug { DEBUG } else { 0.0 }) - (if s.find is .Some(_) { FIND } else { 0.0 })
+    let h = s.height - s.toolbar() - TABS - JUMP - STATUS - s.low_room() - (if s.find is .Some(_) { FIND } else { 0.0 })
     if h > 40.0 { h } else { 40.0 }
 }
 

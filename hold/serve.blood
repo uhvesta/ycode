@@ -1,0 +1,304 @@
+/// The process behind one session: it owns the terminal, keeps its screen, and shows it to
+/// whoever attaches.
+namespace hold
+
+/// Lines above the screen that are kept, on disk and for whoever attaches.
+const KEPT: u64 = 5000
+
+/// The screen is written this long after it last changed on disk, at the most.
+const EVERY: u64 = 2_000_000_000
+
+/// A client this far behind is sent the screen as it is instead of all it missed.
+const BEHIND: u64 = 4_000_000
+
+priv struct Viewer { fd: std.os.Fd, inbox: std.bytes.Bytes, outbox: std.bytes.Bytes, attached: bool = false, late: bool = false, gone: bool = false }
+
+/// Everything that shows a terminal's screen again, in a terminal that was just made or reset.
+/// A full-screen program's screen lies over the shell's, which comes back when it quits.
+pub fn screen_of(t: vt.Terminal) -> str {
+    if !t.is_alt_screen() { return vt.format_terminal_vt(t, KEPT) }
+    "${shell_screen(t)}\x1b[?1049h${vt.format_terminal_vt(t, 0)}"
+}
+
+/// The last row with anything on it, counted from one.
+priv fn last_row(t: vt.Terminal) -> u64 {
+    let n = t.rows()
+    while n > 1 && t.row_text(n - 1).trim().is_empty() { n -= 1 }
+    n
+}
+
+/// The shell's screen, with no full-screen program over it.
+pub fn shell_screen(t: vt.Terminal) -> str {
+    if !t.is_alt_screen() { return vt.format_terminal_vt(t, KEPT) }
+    let under = t.clone()
+    under.feed_str("\x1b[?1049l")
+    vt.format_terminal_vt(under, KEPT)
+}
+
+/// Runs session `name`, whose `NAME.json` is written already, until its program ends or this
+/// process is told to. Returns the exit code to leave with.
+pub fn serve(name: str) -> u8 needs { Sys } {
+    let .Some(about) = read_about(name) else { return 2 }
+    let at = folder()
+    if answers(name) { return 3 }
+    // Whatever is left of an earlier process has nobody listening.
+    let _ = try std.sys.Fs.remove("$at/$name.sock")
+    let .Some(listener) = (try std.sys.Unix.listen_with_mode("$at/$name.sock", 16, 384)).ok() else { return 2 }
+    let _ = try std.sys.Net.set_nonblocking(listener, true)
+
+    let set: Vec<(str, str)> = [("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), ("HOLD_SESSION", name.clone())]
+    for e in about.env { set.push((e.key.clone(), e.value.clone())) }
+    let shell = std.sys.Env.var("SHELL") ?? ""
+    if shell.is_empty() { shell = "/bin/sh" }
+    let args: Vec<str> = if about.args.is_empty() { [shell, "-l"] } else { about.args.clone() }
+    let cwd = about.cwd.clone()
+    if !((try std.sys.Fs.exists(cwd)).ok() ?? false) { cwd = std.sys.Env.var("HOME") ?? "/" }
+    let started: Option<pty.Pty> = (try pty.Pty.spawn(args[0], args.slice(1, args.len()), pty.SpawnOptions { cwd, env: .Overlay { set, unset: [] } })).ok()
+    let term = vt.Terminal.new(24, 80)
+    if (try std.sys.Fs.read_text("$at/$name.screen")).ok() is .Some(old) {
+        term.feed_str(old)
+        // What the old program had switched on isn't the new one's: only its text and colours stay.
+        term.feed_str("\x1b[0m\x1b[?2004l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1l\x1b[?25h\x1b[r\x1b[${last_row(term)};1H\r\n\x1b[2m— resumed —\x1b[0m\r\n")
+    }
+    let program = match move started {
+        .Some(p) => p
+        .None => {
+            term.feed_str("can't run ${args[0]}\r\n")
+            let _ = try std.sys.Fs.write_atomic("$at/$name.screen", std.bytes.of_str(shell_screen(term)))
+            about.pid = 0
+            write_about(about)
+            std.sys.Net.close_quiet(move listener)
+            let _ = try std.sys.Fs.remove("$at/$name.sock")
+            return 1
+        }
+    }
+    about.pid = std.sys.Process.pid().to_u64()
+    about.ended = false
+    write_about(about)
+
+    let s = Serving { about, term, program, listener, viewers: Vec.new_linear(), typed: std.bytes.Bytes.new() }
+    s.run()
+    s.finish()
+}
+
+priv struct Serving {
+    about: About
+    term: vt.Terminal
+    program: pty.Pty
+    listener: std.os.Fd
+    viewers: Vec<Viewer>
+    /// Typed, but the program hasn't read it yet.
+    typed: std.bytes.Bytes
+    changed: bool = true
+    saved: u64 = 0
+    /// Set once it is over: the program's exit code, unless this process was told to stop.
+    over: bool = false
+    code: Option<u8> = .None
+}
+
+priv const PROGRAM: u64 = 1
+priv const LISTENER: u64 = 2
+priv const SIGNAL: u64 = 3
+/// A viewer's token is its descriptor plus this.
+priv const VIEWER: u64 = 100
+
+priv fn Serving.run(mut s: Serving) needs { Sys } {
+    let master = s.program.wait_handle().as_raw_fd() ?? -1
+    let _ = try std.os.fcntl_nonblocking(master, true)
+    let .Some(poll) = (try std.sys.Poll.open()).ok() else { return }
+    let told: Vec<std.sys.SignalWatcher> = Vec.new_linear()
+    if move (try std.sys.Signals.open([.Term, .Hup, .Int])).ok() is .Some(w) { told.push_linear(move w) }
+    let reading = std.sys.Interest.of(.Readable)
+    let _ = try std.sys.Poll.register(mut poll, master, std.sys.Token { raw: PROGRAM }, reading)
+    let _ = try std.sys.Poll.register_fd(mut poll, s.listener.borrow(), std.sys.Token { raw: LISTENER }, reading)
+    for i in 0..told.len_linear() {
+        if std.sys.Signals.poll_fd(told[i]) is .Some(fd) { let _ = try std.sys.Poll.register_fd(mut poll, fd, std.sys.Token { raw: SIGNAL }, reading) }
+    }
+    let events: Vec<std.sys.PollEvent> = []
+    let got = std.bytes.Bytes.new()
+    while !s.over {
+        // The program may leave others holding its terminal, so its end is also looked for.
+        let wait: u64 = if s.changed || !s.typed.is_empty() { 200_000_000 } else { 5_000_000_000 }
+        events.clear()
+        let _ = try std.sys.Poll.wait(mut poll, mut events, .Some(wait))
+        got.clear()
+        for _ in 0..16 {
+            match try s.program.read_some(mut got) {
+                .Ok(n) => if n == 0 { s.over = true; break }
+                .Err(e) => { if !(e.kind is .WouldBlock | .TimedOut) { s.over = true }; break }
+            }
+        }
+        if !got.is_empty() { s.wrote(got) }
+        for e in events {
+            if e.token.raw == LISTENER { s.greet(mut poll) } else if e.token.raw == SIGNAL { s.over = true } else if e.token.raw >= VIEWER { s.read_viewer(e.token.raw) }
+        }
+        s.write_program()
+        s.write_viewers(mut poll)
+        if s.program.try_wait() is .Some(how) {
+            // What it wrote last is still to be read.
+            got.clear()
+            while ((try s.program.read_some(mut got)).ok() ?? 0) > 0 {}
+            if !got.is_empty() { s.wrote(got) }
+            // One that a signal killed is worth bringing back; one that finished isn't.
+            s.code = match how.code() { .Some(c) => .Some((c % 256).to_u8()), .None => .None }
+            s.over = true
+        }
+        if s.changed && std.sys.Clock.now() - s.saved > EVERY { s.save() }
+    }
+    for w in move told { let _ = try w.close() }
+    let _ = try std.sys.Poll.close(mut poll)
+}
+
+/// Takes in what the program wrote, and passes it on.
+priv fn Serving.wrote(mut s: Serving, got: std.bytes.Bytes) {
+    s.changed = true
+    s.term.feed(got.view_of())
+    let events: Vec<vt.Event> = []
+    s.term.drain_events(mut events)
+    let watched = false
+    for i in 0..s.viewers.len_linear() {
+        if !s.viewers[i].attached { continue }
+        watched = true
+        if s.viewers[i].late { continue }
+        if s.viewers[i].outbox.len() > BEHIND { s.viewers[i].late = true; continue }
+        put(mut s.viewers[i].outbox, DATA, got.view_of())
+    }
+    // A program may ask its terminal something. Whoever watches answers; else we do.
+    if !watched { for e in events { if e is .Reply(b) { s.typed.push_bytes(b.view_of()) } } }
+}
+
+/// Reads once from the socket `raw`, which something else owns.
+pub fn receive(raw: i32, mut into: std.bytes.Bytes, most: u64) -> u64 needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.os.from_raw(raw)
+    let got = try std.sys.Net.recv_upto(fd, mut into, most)
+    let _ = std.os.into_raw(move fd)
+    match got { .Ok(n) => n, .Err(e) => fail e }
+}
+
+priv fn Serving.greet(mut s: Serving, mut poll: std.sys.Poller) needs { Sys } {
+    while (move (try std.sys.Unix.accept(s.listener)).ok()) is .Some(fd) {
+        let _ = try std.sys.Net.set_nonblocking(fd, true)
+        let raw = fd.borrow().raw_fd()
+        let _ = try std.sys.Poll.register(mut poll, raw, std.sys.Token { raw: VIEWER + raw.to_u64() }, std.sys.Interest.of(.Readable))
+        s.viewers.push_linear(Viewer { fd, inbox: std.bytes.Bytes.new(), outbox: std.bytes.Bytes.new() })
+    }
+}
+
+priv fn Serving.read_viewer(mut s: Serving, token: u64) needs { Sys } {
+    for i in 0..s.viewers.len_linear() {
+        if s.viewers[i].fd.borrow().raw_fd().to_u64() + VIEWER != token { continue }
+        match try receive(s.viewers[i].fd.borrow().raw_fd(), mut s.viewers[i].inbox, 65536) {
+            .Ok(n) => if n == 0 { s.viewers[i].gone = true }
+            .Err(e) => if !(e.kind is .WouldBlock) { s.viewers[i].gone = true }
+        }
+        let at: u64 = 0
+        while next_message(s.viewers[i].inbox, at) is .Some((kind, from, to)) {
+            let size = size_in(s.viewers[i].inbox.view_range(from, to))
+            if kind == DATA { s.typed.push_bytes(s.viewers[i].inbox.view_range(from, to)) } else if kind == NOTE {
+                s.about.note = std.text.from_utf8_lossy(s.viewers[i].inbox.view_range(from, to))
+                write_about(s.about)
+            } else if kind == END {
+                s.about.ended = true
+                s.over = true
+            } else if (kind == ATTACH || kind == RESIZE) && size is .Some((rows, cols)) {
+                if rows != s.term.rows() || cols != s.term.cols() {
+                    s.term.resize(rows, cols)
+                    let _ = try s.program.resize(pty.WinSize.new(rows.to_u16(), cols.to_u16()))
+                }
+                if kind == ATTACH {
+                    s.viewers[i].attached = true
+                    put(mut s.viewers[i].outbox, DATA, std.bytes.of_str(screen_of(s.term)))
+                }
+            } else { s.viewers[i].gone = true; break }
+            at = to
+        }
+        s.viewers[i].inbox.consume(least(at, s.viewers[i].inbox.len()))
+        return
+    }
+}
+
+priv fn Serving.write_program(mut s: Serving) needs { Sys } {
+    while !s.typed.is_empty() {
+        let .Some(n) = (try s.program.write_some(s.typed.view_of())).ok() else { return }
+        if n == 0 { return }
+        s.typed.consume(n)
+    }
+}
+
+/// Writes what each viewer can take, and lets go of those that left.
+priv fn Serving.write_viewers(mut s: Serving, mut poll: std.sys.Poller) needs { Sys } {
+    let i: u64 = 0
+    while i < s.viewers.len_linear() {
+        while !s.viewers[i].gone && !s.viewers[i].outbox.is_empty() {
+            match try std.sys.Net.send_from(s.viewers[i].fd, s.viewers[i].outbox, 0) {
+                .Ok(n) => {
+                    s.viewers[i].outbox.consume(n)
+                    if s.viewers[i].outbox.is_empty() && s.viewers[i].late {
+                        s.viewers[i].late = false
+                        put(mut s.viewers[i].outbox, DATA, std.bytes.of_str("\x1bc${screen_of(s.term)}"))
+                    }
+                }
+                .Err(e) => { if !(e.kind is .WouldBlock) { s.viewers[i].gone = true }; break }
+            }
+        }
+        let raw = s.viewers[i].fd.borrow().raw_fd()
+        if s.viewers[i].gone {
+            let _ = try std.sys.Poll.deregister(mut poll, raw)
+            match try s.viewers.swap_remove(i) {
+                .Ok(v) => { let Viewer { fd, .. } = move v; std.sys.Net.close_quiet(move fd) }
+                .Err(_) => ()
+            }
+            continue
+        }
+        let want = std.sys.Interest.of(.Readable)
+        if !s.viewers[i].outbox.is_empty() { want = want.with(.Writable) }
+        let _ = try std.sys.Poll.modify(mut poll, raw, std.sys.Token { raw: VIEWER + raw.to_u64() }, want)
+        i += 1
+    }
+}
+
+priv fn Serving.save(mut s: Serving) needs { Sys } {
+    s.changed = false
+    s.saved = std.sys.Clock.now()
+    let _ = try std.sys.Fs.write_atomic("${folder()}/${s.about.name}.screen", std.bytes.of_str(shell_screen(s.term)))
+    let was = s.about.clone()
+    if s.term.title() != s.about.title { s.about.title = s.term.title().clone() }
+    let cwd = cwd_of(s.program.process_id().raw().to_u64())
+    if !cwd.is_empty() { s.about.cwd = cwd }
+    if s.about != was { write_about(s.about) }
+}
+
+/// The folder process `pid` is in, or "".
+priv fn cwd_of(pid: u64) -> str needs { std.sys.Fs, std.sys.Process } {
+    if (try std.sys.Fs.read_link("/proc/$pid/cwd")).ok() is .Some(at) { return at }
+    if !std.os.macos() { return "" }
+    let cmd = std.sys.Command { args: ["-a", "-p", "$pid", "-d", "cwd", "-Fn"], timeout_ns: 1_000_000_000, ..std.sys.command("/usr/sbin/lsof") }
+    let .Some(got) = (try std.sys.Process.run_status(cmd)).ok() else { return "" }
+    for line in got.stdout.split("\n") { if line.starts_with("n/") { return line[1..].clone() } }
+    ""
+}
+
+/// Saves what is worth keeping, tells the viewers, and lets everything go.
+priv fn Serving.finish(move s: Serving) -> u8 needs { Sys } {
+    let name = s.about.name.clone()
+    let keep = s.code is .None
+    s.save()
+    s.about.pid = 0
+    write_about(s.about)
+    let code = s.code ?? 0
+    let Serving { program, listener, viewers, .. } = move s
+    // Gone before the viewers hear of it, so that a name can be used again at once.
+    let _ = try std.sys.Fs.remove("${folder()}/$name.sock")
+    std.sys.Net.close_quiet(move listener)
+    if !keep { forget(name) }
+    let _ = program.kill_and_close()
+    for v in move viewers {
+        let Viewer { fd, outbox, .. } = move v
+        put(mut outbox, OVER, [code])
+        let _ = try std.sys.Net.set_nonblocking(fd, true)
+        let at: u64 = 0
+        while at < outbox.len() { match try std.sys.Net.send_from(fd, outbox, at) { .Ok(n) => at += n, .Err(_) => break } }
+        std.sys.Net.close_quiet(move fd)
+    }
+    0
+}

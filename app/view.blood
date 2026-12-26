@@ -23,8 +23,9 @@ pub fn draw(s: State, mut v: ui.View<Action>) {
                     editor(s, c, mut v)
                 }
                 status_bar(s, c, mut v)
-                if s.show_debug { debug_area(s, c, mut v) }
+                if s.shows_terms(false) { terminals(s, c, false, mut v) } else if s.show_debug { debug_area(s, c, mut v) }
             }
+            if s.shows_terms(true) { terminals(s, c, true, mut v) }
             if s.show_inspector { inspector(s, c, mut v) }
         }
         if s.completion is .Some(done) { completion_list(s, c, done, mut v) }
@@ -280,10 +281,12 @@ priv fn editor(s: State, c: Chrome, mut v: ui.View<Action>) {
         }
         v.spacer("fill", .Fill, .Fill)
     }
+    // Every message draws, so a mouse that only passes over says nothing.
+    let dragging = s.dragging
     v.on_input { move e =>
         match e.kind {
             .Down { clicks, .. } => .Send(.Editor { press: .Down { clicks, how: click_of(e.mods) }, x: e.x, y: e.y })
-            .Move => .Send(.Editor { press: .Drag, x: e.x, y: e.y })
+            .Move => if dragging { .Send(.Editor { press: .Drag, x: e.x, y: e.y }) } else { .Pass }
             .Up { .. } => .Send(.Editor { press: .Up, x: e.x, y: e.y })
             .Wheel { dx, dy, .. } => if dx.abs() > dy.abs() { .Send(.ScrollAcross(dx)) } else if e.mods.shift { .Send(.ScrollAcross(dy)) } else { .Send(.Scroll(dy)) }
             .Text { text } => .Send(.Text(text.clone()))
@@ -540,7 +543,7 @@ priv fn status_bar(s: State, c: Chrome, mut v: ui.View<Action>) {
             fill(mut v, 44.0, 10.0, 6.0, 6.0, if live { c.ok } else { c.faint }, 3.0)
             write(mut v, 55.0, 0.0, 240.0, STATUS, server, c.dim, ink(11.0, 0))
         }
-        icon_button(mut v, "debug", .SidebarBottom, 14.0, 28.0, 20.0, if s.show_debug { c.accent } else { c.dim }, c.hover, "Show or Hide Debug Area", .Command(.ToggleDebug))
+        icon_button(mut v, "debug", .SidebarBottom, 14.0, 28.0, 20.0, if s.show_debug && !s.show_low { c.accent } else { c.dim }, c.hover, "Show or Hide Debug Area", .Command(.ToggleDebug))
     }
 }
 

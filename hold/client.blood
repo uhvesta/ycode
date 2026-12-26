@@ -1,0 +1,108 @@
+/// Starting sessions, and watching one.
+namespace hold
+
+/// Makes a session and starts its process, which goes on after this one ends. `launcher` is the
+/// command that runs `hold`, such as its own path.
+pub fn begin(about: About, launcher: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Process } fails { Failed } {
+    if !is_name(about.name) { fail Failed.Because("${about.name} can't be a session's name: use letters, digits, - and _") }
+    make_folder()?
+    if answers(about.name) { fail Failed.Because("${about.name} is running already") }
+    let a = about.clone()
+    if a.made == 0 { a.made = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64() }
+    write_about(a)
+    let args = launcher.slice(1, launcher.len())
+    args.push("serve")
+    args.push(a.name.clone())
+    let cmd = std.sys.Command { args, cwd: "/", ..std.sys.command(launcher[0]) }
+    match try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }) {
+        .Ok(child) => match move child.detach() {
+            .Ok(_) => ()
+            .Err(e) => { let std.sys.IoDetachError { child, .. } = move e; std.sys.IoChild.abort(move child) }
+        }
+        .Err(e) => fail Failed.Because("can't start ${launcher[0]}: ${e.kind}")
+    }
+    let until = std.sys.Clock.now() + 5_000_000_000
+    while std.sys.Clock.now() < until {
+        if answers(a.name) { return }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    fail Failed.Because("${a.name} didn't start")
+}
+
+/// One look at a session, through its socket. It never waits.
+pub struct Client {
+    pub name: str
+    priv fd: std.os.Fd
+    priv inbox: std.bytes.Bytes
+    priv outbox: std.bytes.Bytes
+    /// Set once the session is over, or its process is gone. The code is what its program left with.
+    pub over: bool = false
+    pub code: u8 = 0
+}
+
+/// Attaches to a session that runs, whose screen then comes first.
+pub fn Client.attach(name: str, rows: u64, cols: u64) -> Client needs { std.sys.Env, std.sys.Unix, std.sys.Net } fails { Failed } {
+    let .Some(fd) = (try std.sys.Unix.connect("${folder()}/$name.sock")).ok() else { fail Failed.Because("$name isn't running") }
+    let _ = try std.sys.Net.set_nonblocking(fd, true)
+    let c = Client { name: name.clone(), fd, inbox: std.bytes.Bytes.new(), outbox: std.bytes.Bytes.new() }
+    put_size(mut c.outbox, ATTACH, rows, cols)
+    c.flush()
+    c
+}
+
+pub fn Client.raw_fd(c: Client) -> i32 { c.fd.borrow().raw_fd() }
+
+pub fn Client.flush(mut c: Client) needs { std.sys.Net } {
+    while !c.outbox.is_empty() {
+        match try std.sys.Net.send_from(c.fd, c.outbox, 0) {
+            .Ok(n) => c.outbox.consume(n)
+            .Err(_) => return
+        }
+    }
+}
+
+pub fn Client.send(mut c: Client, bytes: [u8]) needs { std.sys.Net } {
+    // A paste can be longer than one message may be.
+    let at: u64 = 0
+    while at < bytes.len() {
+        let to = least(at + 1_000_000, bytes.len())
+        put(mut c.outbox, DATA, bytes[at..to])
+        at = to
+    }
+    c.flush()
+}
+
+pub fn Client.resize(mut c: Client, rows: u64, cols: u64) needs { std.sys.Net } { put_size(mut c.outbox, RESIZE, rows, cols); c.flush() }
+
+pub fn Client.note(mut c: Client, text: str) needs { std.sys.Net } { put(mut c.outbox, NOTE, std.bytes.of_str(text)); c.flush() }
+
+/// Ends the session's program. Its screen stays on disk.
+pub fn Client.end(mut c: Client) needs { std.sys.Net } { put(mut c.outbox, END, []); c.flush() }
+
+/// Puts what the session has sent into `out`, up to about a megabyte at a time.
+pub fn Client.read(mut c: Client, mut out: std.bytes.Bytes) needs { std.sys.Net } {
+    c.flush()
+    let from = out.len()
+    let open = !c.over
+    while open && out.len() - from < 1_000_000 {
+        match try std.sys.Net.recv_upto(c.fd, mut c.inbox, 262144) {
+            .Ok(n) => if n == 0 { open = false; c.over = true }
+            .Err(e) => { if !(e.kind is .WouldBlock) { c.over = true }; open = false }
+        }
+        let at: u64 = 0
+        while next_message(c.inbox, at) is .Some((kind, a, b)) {
+            if kind == DATA { out.push_bytes(c.inbox.view_range(a, b)) } else if kind == OVER {
+                c.over = true
+                open = false
+                if b > a { c.code = c.inbox.view_range(a, b)[0] }
+            } else { c.over = true; open = false; break }
+            at = b
+        }
+        c.inbox.consume(at)
+    }
+}
+
+pub fn Client.close(move c: Client) needs { std.sys.Net } {
+    let Client { fd, .. } = move c
+    std.sys.Net.close_quiet(move fd)
+}

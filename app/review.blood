@@ -66,7 +66,7 @@ priv fn show_selected(mut s: State) {
     }
 }
 
-priv fn lesser_f(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+pub fn lesser_f(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
 
 /// Whether a comment is being written.
 priv fn drafting(s: State) -> bool { match s.review { .Some(r) => r.draft is .Some(_), .None => false } }

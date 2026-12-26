@@ -1,0 +1,35 @@
+namespace hold
+
+test "a message is taken once all of it is there" {
+    let box = std.bytes.Bytes.new()
+    put(mut box, DATA, std.bytes.of_str("hello"))
+    put_size(mut box, RESIZE, 40, 120)
+    let .Some((kind, from, to)) = next_message(box, 0) else { assert false; return }
+    assert kind == DATA
+    assert std.text.from_utf8_lossy(box.view_range(from, to)) == "hello"
+    let .Some((next, a, b)) = next_message(box, to) else { assert false; return }
+    assert next == RESIZE
+    assert size_in(box.view_range(a, b)) == .Some((40, 120))
+    let part = std.bytes.Bytes.new()
+    for b in box.view_range(0, to - 1) { part.push_byte(b) }
+    assert next_message(part, 0) is .None
+}
+
+test "a name can't lead out of the folder" {
+    assert is_name("courier-1")
+    assert !is_name("")
+    assert !is_name("../x")
+    assert !is_name("a/b")
+    assert !is_name("-n")
+}
+
+test "a full-screen program's screen lies over the shell's" {
+    let t = vt.Terminal.new(6, 20)
+    t.feed_str("under\r\n\x1b[?1049h\x1b[Hover")
+    let again = vt.Terminal.new(6, 20)
+    again.feed_str(screen_of(t))
+    assert again.row_text(0).contains("over")
+    again.feed_str("\x1b[?1049l")
+    assert again.row_text(0).contains("under")
+    assert last_row(again) == 1
+}

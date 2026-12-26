@@ -1,0 +1,164 @@
+/// What a session is, where it lives on disk, and what its process and its clients say to each
+/// other. Each session is one background process that owns a terminal, so one that breaks takes
+/// no other with it.
+namespace hold
+
+/// A session as it is written to `NAME.json`, beside its socket and its screen.
+@derive(std.Json, Eq, Show)
+pub struct About {
+    pub name: str
+    /// What it runs; empty for the login shell.
+    pub args: Vec<str> = []
+    /// Variables it was given on top of the environment.
+    pub env: Vec<Setting> = []
+    pub cwd: str = ""
+    pub title: str = ""
+    /// Whatever its maker groups it by, such as a project's folder.
+    pub group: str = ""
+    /// Anything its maker wants to find again, such as where it showed.
+    pub note: str = ""
+    /// Its process, or 0 once that is over and only the saved screen is left.
+    pub pid: u64 = 0
+    /// When it was made, in seconds since 1970.
+    pub made: u64 = 0
+    /// Whether someone ended it on purpose, so nobody should bring it back unasked.
+    pub ended: bool = false
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Setting { pub key: str, pub value: str }
+
+pub bundle Sys = { pty.PtySys, std.os.Libc, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process }
+
+/// Why something couldn't be done, in words for a person.
+@derive(Eq, Show)
+pub enum Failed { Because(str) }
+
+// ---- On disk
+
+/// Where sessions are kept: `$HOLD_DIR`, or `hold` in the user's state folder. Only the user can
+/// read it, since screens can hold anything.
+pub fn folder() -> str needs { std.sys.Env } {
+    let set = std.sys.Env.var("HOLD_DIR") ?? ""
+    if !set.is_empty() { return set }
+    let state = std.sys.Env.var("XDG_STATE_HOME") ?? ""
+    if state.is_empty() { state = "${std.sys.Env.var("HOME") ?? ""}/.local/state" }
+    "$state/hold"
+}
+
+pub fn make_folder() needs { std.sys.Env, std.sys.Fs } fails { Failed } {
+    let at = folder()
+    if (try std.sys.Fs.stat(at)).ok() is .Some(_) { return }
+    let above = match (try at.rfind("/")).ok() { .Some(i) => at[0..i].clone(), .None => "." }
+    if (try std.sys.Fs.make_dir_all(above)) is .Err(e) { fail Failed.Because("can't make $above: ${e.kind}") }
+    if (try std.sys.Fs.create_dir_mode(at, 448)) is .Err(e) {
+        if (try std.sys.Fs.stat(at)).ok() is .None { fail Failed.Because("can't make $at: ${e.kind}") }
+    }
+}
+
+/// Whether `name` can name a session: it becomes a file's name.
+pub fn is_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 40 || name.byte(0) == '.' || name.byte(0) == '-' { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.') { return false }
+    }
+    true
+}
+
+pub fn read_about(name: str) -> Option<About> needs { std.sys.Env, std.sys.Fs } {
+    let text = (try std.sys.Fs.read_text("${folder()}/$name.json")).ok()?
+    (try std.json.decode<About>(text)).ok()
+}
+
+pub fn write_about(a: About) needs { std.sys.Env, std.sys.Fs } {
+    let _ = try std.sys.Fs.write_atomic("${folder()}/${a.name}.json", std.bytes.of_str(std.json.encode(a)))
+}
+
+/// Every session, oldest first.
+pub fn sessions() -> Vec<About> needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net } {
+    let out: Vec<About> = []
+    for e in (try std.sys.Fs.list(folder())).ok() ?? [] {
+        if !e.name.ends_with(".json") { continue }
+        let .Some(a) = read_about(e.name[0..e.name.len() - 5]) else { continue }
+        // A process that was killed outright, or a machine that went down, leaves its number behind.
+        if a.pid != 0 && !answers(a.name) { a.pid = 0 }
+        out.push(move a)
+    }
+    out.sort_by { a, b => if a.made == b.made { a.name.cmp(b.name) } else { a.made.cmp(b.made) } }
+    out
+}
+
+/// Whether a process listens for session `name`.
+pub fn answers(name: str) -> bool needs { std.sys.Env, std.sys.Unix, std.sys.Net } {
+    match try std.sys.Unix.connect("${folder()}/$name.sock") {
+        .Ok(fd) => { std.sys.Net.close_quiet(move fd); true }
+        .Err(_) => false
+    }
+}
+
+/// Removes a session that isn't running.
+pub fn forget(name: str) needs { std.sys.Env, std.sys.Fs } {
+    if !is_name(name) { return }
+    for end in ["json", "screen", "sock"] { let _ = try std.sys.Fs.remove("${folder()}/$name.$end") }
+}
+
+/// A name no session has: the first free number after `stem`.
+pub fn free_name(stem: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let i: u64 = 1
+    while ((try std.sys.Fs.exists("${folder()}/$stem-$i.json")).ok() ?? false) { i += 1 }
+    "$stem-$i"
+}
+
+// ---- Messages: a kind, the length of what follows in four bytes, and that
+
+/// From a client: the window's size (rows and columns, two bytes each), which also asks for the screen.
+pub const ATTACH: u8 = 'a'
+/// From a client: the window's new size.
+pub const RESIZE: u8 = 'r'
+/// From a client: what was typed. From the session: what its program wrote.
+pub const DATA: u8 = 'd'
+/// From a client: end the program, but keep the screen.
+pub const END: u8 = 'e'
+/// From a client: the session's new note.
+pub const NOTE: u8 = 'n'
+/// From the session: it is over, with the program's exit code in one byte.
+pub const OVER: u8 = 'x'
+
+pub fn put(mut out: std.bytes.Bytes, kind: u8, body: [u8]) {
+    out.push_byte(kind)
+    out.push_u32_le(body.len().to_u32())
+    out.push_bytes(body)
+}
+
+pub fn put_size(mut out: std.bytes.Bytes, kind: u8, rows: u64, cols: u64) {
+    out.push_byte(kind)
+    out.push_u32_le(4)
+    out.push_u16_le(greatest(1, least(rows, 1000)).to_u16())
+    out.push_u16_le(greatest(1, least(cols, 1000)).to_u16())
+}
+
+/// Longer than any message ought to be, so one that claims more is from something else.
+const MOST: u64 = 16_000_000
+
+/// The first whole message in `box`: its kind, and where its body starts and ends. A length no
+/// message has gives a kind of 0.
+pub fn next_message(box: std.bytes.Bytes, at: u64) -> Option<(u8, u64, u64)> {
+    let all = box.view_of()
+    if all.len() < at + 5 { return .None }
+    let n = all[at + 1].to_u64() + all[at + 2].to_u64() * 256 + all[at + 3].to_u64() * 65536 + all[at + 4].to_u64() * 16777216
+    if n > MOST { return .Some((0, at + 5, at + 5)) }
+    if all.len() < at + 5 + n { return .None }
+    .Some((all[at], at + 5, at + 5 + n))
+}
+
+/// The rows and columns a size message holds.
+pub fn size_in(body: [u8]) -> Option<(u64, u64)> {
+    if body.len() != 4 { return .None }
+    let rows = body[0].to_u64() + body[1].to_u64() * 256
+    let cols = body[2].to_u64() + body[3].to_u64() * 256
+    if rows == 0 || cols == 0 || rows > 1000 || cols > 1000 { .None } else { .Some((rows, cols)) }
+}
+
+pub fn least(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
+pub fn greatest(a: u64, b: u64) -> u64 { if a > b { a } else { b } }

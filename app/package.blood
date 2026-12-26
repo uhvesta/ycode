@@ -3,9 +3,15 @@ Package {
     name: "ycode"
     version: "0.1.0"
     entry: "ycode.main"
+    // For `std.os.Libc`, which `ycode hold` reads terminals with: there is no C here.
+    ffi: Ffi { symbols: [] }
     deps: [
         Dep { name: "tca", source: .Git { url: "https://github.com/uhvesta/tca-blood.git", rev: "413bfe8c911a24a7dd4b8b0c22a9a87cc5a679c9" } }
         Dep { name: "ts", source: .Workspace, allow_ffi: true }
+        Dep { name: "hold", source: .Workspace, allow_ffi: true }
+        Dep { name: "pty", source: .Blood, allow_ffi: true }
+        Dep { name: "vt", source: .Blood }
+        Dep { name: "ui.terminal", source: .Blood, allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
         Dep { name: "ui.tokens", source: .Blood }
