@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <tree_sitter/api.h>
 #include <unistd.h>
 
@@ -17,8 +18,13 @@ typedef struct {
     TSQuery *query;
     regex_t *regex;      // one slot per query string, compiled if a #match? names it
     uint8_t *regex_set;  // 1 = compiled
+    char *source;        // the query's text, until it is compiled
+    uint32_t source_len;
+    int64_t state;       // COMING, READY, or the byte offset of the query's error; under g_made_lock
 } Grammar;
 
+#define COMING -2
+#define READY -1
 #define MAX_GRAMMARS 128
 static Grammar g_table[MAX_GRAMMARS];
 static uint32_t g_len = 0;
@@ -45,13 +51,14 @@ uint32_t yc_ts_load(const char *path, const char *symbol) {
     return ++g_len;
 }
 
-// Compiles a highlight query. Returns -1 on success, else the byte offset of the error.
-int64_t yc_ts_set_query(uint32_t h, const uint8_t *src, size_t len) {
-    Grammar *g = grammar_at(h);
-    if (!g) return 0;
+static pthread_mutex_t g_made_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_made = PTHREAD_COND_INITIALIZER;
+
+// Compiles a highlight query. Returns READY, or the byte offset of the error.
+static int64_t compile(Grammar *g, const char *src, uint32_t len) {
     uint32_t at = 0;
     TSQueryError err = TSQueryErrorNone;
-    TSQuery *q = ts_query_new(g->lang, (const char *)src, (uint32_t)len, &at, &err);
+    TSQuery *q = ts_query_new(g->lang, src, len, &at, &err);
     if (!q) return (int64_t)at;
     uint32_t n = ts_query_string_count(q);
     g->query = q;
@@ -70,7 +77,55 @@ int64_t yc_ts_set_query(uint32_t h, const uint8_t *src, size_t len) {
             g->regex_set[id] = regcomp(&g->regex[id], ts_query_string_value_for_id(q, id, &len), REG_EXTENDED | REG_NOSUB) == 0;
         }
     }
-    return -1;
+    return READY;
+}
+
+static void *compiler(void *of) {
+    Grammar *g = of;
+    int64_t said = compile(g, g->source, g->source_len);
+    free(g->source);
+    g->source = NULL;
+    pthread_mutex_lock(&g_made_lock);
+    g->state = said;
+    pthread_cond_broadcast(&g_made);
+    pthread_mutex_unlock(&g_made_lock);
+    return NULL;
+}
+
+// Starts to compile a highlight query on a thread of its own: Swift's takes a third of a second.
+void yc_ts_set_query(uint32_t h, const uint8_t *src, size_t len) {
+    Grammar *g = grammar_at(h);
+    if (!g) return;
+    g->state = COMING;
+    g->source_len = (uint32_t)len;
+    g->source = malloc(len ? len : 1);
+    if (!g->source) { g->state = 0; return; }
+    memcpy(g->source, src, len);
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_attr_setstacksize(&attr, 4u << 20);
+    pthread_t t;
+    if (pthread_create(&t, &attr, compiler, g) != 0) compiler(g);
+    pthread_attr_destroy(&attr);
+}
+
+// Waits up to `ms` for the query. Returns COMING, READY, or the byte offset of its error.
+int64_t yc_ts_ready(uint32_t h, uint32_t ms) {
+    Grammar *g = grammar_at(h);
+    if (!g) return 0;
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_sec += ms / 1000;
+    until.tv_nsec += (long)(ms % 1000) * 1000000;
+    if (until.tv_nsec >= 1000000000) { until.tv_sec++; until.tv_nsec -= 1000000000; }
+    pthread_mutex_lock(&g_made_lock);
+    while (g->state == COMING && ms > 0) {
+        if (pthread_cond_timedwait(&g_made, &g_made_lock, &until) != 0) break;
+    }
+    int64_t state = g->state;
+    pthread_mutex_unlock(&g_made_lock);
+    return state;
 }
 
 uint32_t yc_ts_capture_count(uint32_t h) {

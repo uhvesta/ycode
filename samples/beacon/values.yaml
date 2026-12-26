@@ -1,0 +1,13 @@
+# What a release can change.
+replicas: 3
+image: &image
+  repository: ghcr.io/example/beacon
+  tag: "2.1"
+probe:
+  <<: *image
+  enabled: true
+  every: 15
+ingress:
+  hosts: [beacon.example.com, health.example.com]
+notes: |
+  Rolls out one pod at a time.

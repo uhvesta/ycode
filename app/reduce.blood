@@ -328,6 +328,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             let open: Vec<str> = []
             for e in s.entries { if e.open { open.push(e.path.clone()) } }
             s.entries = move list
+            s.find_languages()
             for e in mut s.entries { e.open = e.is_dir && open.contains(e.path) }
             fx.run_as("status", .Status)
         }

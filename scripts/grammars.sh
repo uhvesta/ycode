@@ -2,9 +2,9 @@
 # Fetches the pinned tree-sitter grammars and builds them into resources/grammars/.
 #
 #   scripts/grammars.sh          everything
-#   scripts/grammars.sh --no-blood   skip Blood's, whose parser is generated with npx
+#   scripts/grammars.sh --no-npx     without what npx generates: no Blood, and TOML 1.0 for 1.1
 #
-# Needs curl, tar and a C compiler ($CC, else cc). Every download is checked against a SHA-256.
+# Needs curl, tar, patch and a C compiler ($CC, else cc). Every download is checked against a SHA-256.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -58,8 +58,34 @@ crate starlark 1.3.0 8934f282d085cc4b9ee28aa688aa3fbe8aa3766201c2a6252f411d45b4c
 crate json 0.24.8 4d727acca406c0020cffc6cf35516764f36c8e3dc4408e5ebe2cb35a947ec471 json & pids+=($!)
 crate bash 0.25.1 9e5ec769279cc91b561d3df0d8a5deb26b0ad40d183127f409494d6d8fc53062 bash & pids+=($!)
 crate c 0.24.2 a9b2eb57a55fed6b00812912e730b7a275cf4fe98bfd6a5d76263d4438371728 c & pids+=($!)
-crate toml-ng 0.7.0 e9adc2c898ae49730e857d75be403da3f92bb81d8e37a2f918a08dd10de5ebb1 toml & pids+=($!)
+crate hcl 1.1.0 5a7b2cc3d7121553b84309fab9d11b3ff3d420403eef9ae50f9fd1cd9d9cf012 hcl & pids+=($!)
 crate yaml 0.7.2 53c223db85f05e34794f065454843b0668ebc15d240ada63e2b5939f43ce7c97 yaml & pids+=($!)
+
+# The grammar as released knows TOML 1.0; the patch adds what 1.1 allows.
+toml() {
+  local dir=$work/toml/tree-sitter-toml-ng-0.7.0
+  mkdir -p "$work/toml"
+  fetch "https://static.crates.io/crates/tree-sitter-toml-ng/tree-sitter-toml-ng-0.7.0.crate" "$work/toml.crate" e9adc2c898ae49730e857d75be403da3f92bb81d8e37a2f918a08dd10de5ebb1
+  tar -xzf "$work/toml.crate" -C "$work/toml"
+  grep -E '^(license|authors|repository)' "$dir/Cargo.toml" > "$out/licenses/toml-ng"
+  if [ "$1" = --patch ]; then
+    patch -s "$dir/grammar.js" scripts/toml-1.1.patch
+    (cd "$dir" && npx --yes tree-sitter-cli@0.25.10 generate)
+  fi
+  build "$dir" toml
+}
+
+# Go's template language with Helm's names. Its author publishes it on GitHub only.
+helm() {
+  local base=https://raw.githubusercontent.com/ngalaiko/tree-sitter-go-template/06b2fd2ac32a7be71cdcf925eeeb868a68e2acde
+  local dir=$work/helm
+  mkdir -p "$dir/src/tree_sitter"
+  fetch "$base/dialects/helm/src/parser.c" "$dir/src/parser.c" 0d85a53aa5716563dc1a92da3b8f326a068679beb60aebf1f9d4b45b45af0690
+  fetch "$base/dialects/helm/src/tree_sitter/parser.h" "$dir/src/tree_sitter/parser.h" 180b893c8734778fd32f372dfbc27bd6ad1cd2221f26150b31256ff6716320d2
+  curl -sSfL -o "$out/licenses/go-template" "$base/LICENSE"
+  build "$dir" helm
+}
+helm & pids+=($!)
 
 blood() {
   local base=https://raw.githubusercontent.com/anomalyco/blood/2129643d2b608ccdee1292a4b51793262dc6b9d4/editors/tree-sitter
@@ -73,6 +99,11 @@ blood() {
   build "$dir" blood
 }
 
-if [ "${1:-}" != --no-blood ]; then blood & pids+=($!); fi
+if [ "${1:-}" != --no-npx ]; then
+  # One after the other: both have npx fetch the same program.
+  (toml --patch; blood) & pids+=($!)
+else
+  toml --plain & pids+=($!)
+fi
 # A bare wait would hide a failure.
 for pid in "${pids[@]}"; do wait "$pid"; done

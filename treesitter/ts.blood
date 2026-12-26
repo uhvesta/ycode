@@ -3,7 +3,8 @@ namespace ts
 
 extern service Sys {
     fn load(path: std.ffi.CStr, symbol: std.ffi.CStr) -> u32 = "yc_ts_load";
-    fn set_query(h: u32, src: [u8]) -> i64 = "yc_ts_set_query";
+    fn set_query(h: u32, src: [u8]) = "yc_ts_set_query";
+    fn ready(h: u32, ms: u32) -> i64 = "yc_ts_ready";
     fn capture_count(h: u32) -> u32 = "yc_ts_capture_count";
     fn capture_name(h: u32, ix: u32, mut out: [u8]) -> u64 = "yc_ts_capture_name";
     fn hold() -> u32 = "yc_ts_hold";
@@ -34,6 +35,7 @@ pub struct Grammar {
 @derive(Copy, Eq, Show)
 pub struct Capture { pub start: u32, pub end: u32, pub name: u32 }
 
+/// Loads a grammar, and starts on its query elsewhere. [[Grammar.ready]] tells when it can be used.
 pub fn Grammar.open(path: str, symbol: str, query: str) -> Grammar needs { ts.Sys } fails { LoadError } {
     let handle: u32 = provide { std.mem.Arena } {
         let p = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => fail LoadError.Grammar(path.clone()) }
@@ -41,15 +43,21 @@ pub fn Grammar.open(path: str, symbol: str, query: str) -> Grammar needs { ts.Sy
         ts.Sys.load(p, s)
     }
     if handle == 0 { fail LoadError.Grammar(path.clone()) }
-    let at = ts.Sys.set_query(handle, std.bytes.of_str(query))
+    ts.Sys.set_query(handle, std.bytes.of_str(query))
+    Grammar { handle, names: [] }
+}
+
+/// Waits up to `ms` for the grammar's query, and says whether it is there.
+pub fn Grammar.ready(mut g: Grammar, ms: u32) -> bool needs { ts.Sys } fails { LoadError } {
+    let at = ts.Sys.ready(g.handle, ms)
+    if at == -2 { return false }
     if at >= 0 { fail LoadError.Query { at: at.to_u64() } }
-    let names: Vec<str> = []
     let buf = Vec.filled<u8>(128, 0)
-    for i in 0..ts.Sys.capture_count(handle) {
-        let n = ts.Sys.capture_name(handle, i, mut buf)
-        names.push(std.text.from_utf8_lossy(buf.view_of()[0..n]))
+    for i in 0..ts.Sys.capture_count(g.handle) {
+        let n = ts.Sys.capture_name(g.handle, i, mut buf)
+        g.names.push(std.text.from_utf8_lossy(buf.view_of()[0..n]))
     }
-    Grammar { handle, names }
+    true
 }
 
 /// A text that stays parsed, so the next parse costs what an edit touched. Give it back with

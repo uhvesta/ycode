@@ -1,6 +1,7 @@
 (comment) @comment
 (string) @string
-[(integer) (float) (offset_date_time) (local_date)] @number
+(escape_sequence) @character
+[(integer) (float) (offset_date_time) (local_date) (local_date_time) (local_time)] @number
 (boolean) @keyword
 (bare_key) @prop
 (table (bare_key) @decl.type)

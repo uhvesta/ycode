@@ -294,6 +294,7 @@ priv fn edit_at_random() -> str needs { ts.Sys, std.sys.Fs } {
     for path in [
         "samples/courier/internal/queue/queue.go", "samples/ember/src/cache.rs", "samples/tidepool/tidepool/predict.py", "samples/ledger/src/main/java/dev/ledger/Ledger.java",
         "samples/Trailhead/Sources/Trailhead/RouteStore.swift", "samples/ripple/src/scheduler.ts", "samples/harbor/server/BUILD.bazel", "samples/harbor/tools/stamp.bzl", "app/fuzzy.blood",
+        "samples/beacon/values.yaml", "samples/beacon/beacon.json", "samples/beacon/beacon.toml", "samples/beacon/scripts/roll.sh", "samples/beacon/infra/main.tf",
     ] {
         let text = (try std.sys.Fs.read_text(path)).ok() ?? ""
         if text.len() < 100 { return "can't read $path" }
@@ -318,6 +319,60 @@ priv fn edit_at_random() -> str needs { ts.Sys, std.sys.Fs } {
     }
     x.keep([])
     if x.problems.is_empty() { "" } else { x.problems[0].clone() }
+}
+
+test "a chart's templates are Helm's, and other YAML is not" {
+    let langs = provide { std.sys.Host } { (try parse_languages((try std.sys.Fs.read_text("resources/languages.json")).ok() ?? "")).ok() ?? [] }
+    find_roots(mut langs, ["/p/web/Chart.yaml", "/p/web/templates/a.yaml", "/p/other/templates/b.yaml"])
+    assert id_of(langs, "/p/web/templates/a.yaml") == "helm" && id_of(langs, "/p/web/templates/sub/NOTES.txt") == "helm" && id_of(langs, "/p/x/_helpers.tpl") == "helm"
+    assert id_of(langs, "/p/other/templates/b.yaml") == "yaml" && id_of(langs, "/p/web/values.yaml") == "yaml"
+    assert id_of(langs, "/p/tsconfig.json") == "jsonc" && id_of(langs, "/p/package.json") == "json" && id_of(langs, "/p/Cargo.lock") == "toml" && id_of(langs, "/p/main.tf") == "terraform"
+}
+
+priv fn id_of(langs: Vec<Lang>, path: str) -> str { match lang_for(langs, path) { .Some(i) => langs[i].id.clone(), .None => "" } }
+
+test "a template's marks are blanked without moving anything" {
+    assert without_marks(["a: {{ .B }}-c", "  {{- if .X }}", "d: {{ f", "  g }} e"]) == ["a: xxxxxxxx-c", "              ", "d: xxxx", "xxxxxx e"]
+}
+
+test "TOML 1.1 and templates are coloured without a fault in them" {
+    let said = provide { ts.Sys, std.sys.Host } { kinds_in_beacon() }
+    assert said == "limits.connections number, 07:30 number, kind prop, include func, b"
+}
+
+test "every language's query fits its grammar" {
+    let said = provide { ts.Sys, std.sys.Host } { faults_in_queries() }
+    assert said == ""
+}
+
+priv fn faults_in_queries() -> str needs { ts.Sys, std.sys.Fs } {
+    let x = Syntax.new("resources")
+    for l in (try parse_languages((try std.sys.Fs.read_text("resources/languages.json")).ok() ?? "")).ok() ?? [] {
+        if l.id != "text" { let _ = x.read(l, ["x"]) }
+    }
+    std.text.join(x.problems, "; ")
+}
+
+/// Colours of places that a grammar for TOML 1.0, or one for plain YAML, gets wrong.
+priv fn kinds_in_beacon() -> str needs { ts.Sys, std.sys.Fs } {
+    let x = Syntax.new("resources")
+    let langs = (try parse_languages((try std.sys.Fs.read_text("resources/languages.json")).ok() ?? "")).ok() ?? []
+    let toml: Vec<str> = ["t = {", "  connections = 1_000,", "}", "o = 07:30"]
+    let helm: Vec<str> = ["kind: A", "  {{- include \"b\" . }}"]
+    let out: Vec<str> = []
+    out.push(if colour_at(mut x, langs, "toml", toml, 1, 16) == T_NUMBER { "limits.connections number" } else { "limits" })
+    out.push(if colour_at(mut x, langs, "toml", toml, 3, 5) == T_NUMBER { "07:30 number" } else { "07:30" })
+    out.push(if colour_at(mut x, langs, "helm", helm, 0, 1) != T_PLAIN { "kind prop" } else { "kind" })
+    out.push(if colour_at(mut x, langs, "helm", helm, 1, 7) != T_PLAIN { "include func" } else { "include" })
+    let (_, names) = x.read(langs[langs.find_index({ l => l.id == "helm" }) ?? 0], ["{{ define \"b\" }}", "{{ end }}"])
+    out.push(if names.is_empty() { "" } else { names[0].name.clone() })
+    std.text.join(out, ", ")
+}
+
+priv fn colour_at(mut x: Syntax, langs: Vec<Lang>, id: str, lines: Vec<str>, line: u64, col: u32) -> u8 needs { ts.Sys, std.sys.Fs } {
+    let l = langs.find_index({ l => l.id == id }) ?? 0
+    let (spans, _) = x.read(langs[l], lines)
+    match spans[line].find_index({ s => s.start <= col && col < s.end }) { .Some(i) => spans[line][i].tok, .None => T_PLAIN }
 }
 
 priv const PATCH: str = "From 1234 Mon Sep 17 00:00:00 2001\nSubject: [PATCH] Two things\n---\n a.go | 2 +-\n\ndiff --git a/a.go b/a.go\nindex 1..2 100644\n--- a/a.go\n+++ b/a.go\n@@ -3,4 +3,5 @@ func a() {\n one\n-old := 1\n+new := 1\n+more()\n two\n \n@@ -20 +21,0 @@\n--- a comment that looks like a header\ndiff --git a/x y.txt b/x y.txt\nnew file mode 100644\n--- /dev/null\n+++ b/x y.txt\n@@ -0,0 +1 @@\n+hi\n\\ No newline at end of file\ndiff --git a/old.rs b/new.rs\nsimilarity index 100%\nrename from old.rs\nrename to new.rs\ndiff --git a/p.png b/p.png\nBinary files a/p.png and b/p.png differ\n-- \n2.43.0\n"

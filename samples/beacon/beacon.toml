@@ -1,0 +1,15 @@
+# TOML 1.1: tables over several lines, short times, \e and \x escapes.
+title = "Beacon \x41 \e[1mlive\e[0m"
+opens = 07:30
+released = 2026-03-01 09:15
+
+[server]
+listen = "0.0.0.0:8080"
+limits = {
+  connections = 1_000,  # each
+  timeout = 2.5,
+}
+
+[[checks]]
+name = "database"
+every = 15

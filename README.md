@@ -116,9 +116,14 @@ Nothing about a language is in the code.
 - **Keys:** `~/.config/ycode/keymap.json` adds to or replaces the bindings.
 
 Colouring works for Go, Rust, Python, Java, Swift, TypeScript, TSX, Bazel, Starlark, Blood, C, JSON,
-Bash, TOML and YAML. Servers are found on `PATH`: gopls, rust-analyzer,
-pyright, typescript-language-server, sourcekit-lsp, jdtls, starpls and `blood lsp` have been tried here;
-clangd and bash-language-server are configured but haven't.
+Bash, TOML 1.1, YAML, Helm, Terraform and HCL. Servers are found on `PATH`: gopls, rust-analyzer,
+pyright, typescript-language-server, sourcekit-lsp, jdtls, starpls, `blood lsp`, bash-language-server,
+yaml-language-server, vscode-json-language-server, terraform-ls and tombi (TOML) have been tried here;
+clangd and helm_ls are configured but haven't. tombi reads a file as TOML 1.0 unless a `tombi.toml` in the
+project says `toml-version = "v1.1.0"`. In a chart, what is in `templates/` beside `Chart.yaml` is Helm:
+YAML's colours around the template language's own.
+
+![A Helm template beside Terraform, shell, TOML and YAML files](docs/helm.png)
 
 ## Inside another app
 

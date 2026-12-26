@@ -4,3 +4,5 @@
 [(boolean_scalar) (null_scalar)] @keyword
 (block_mapping_pair key: (_) @prop)
 [(anchor) (alias) (tag)] @attribute
+(stream (document (block_node (block_mapping (block_mapping_pair key: (_) @decl.prop)))))
+["---" "..."] @keyword

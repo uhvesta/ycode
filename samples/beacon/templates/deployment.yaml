@@ -1,0 +1,23 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-beacon
+  labels:
+    {{- include "beacon.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicas | default 2 }}
+  template:
+    spec:
+      containers:
+        - name: beacon
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          {{- if .Values.probe.enabled }}
+          livenessProbe:
+            periodSeconds: {{ .Values.probe.every }}
+            httpGet: { path: /healthz, port: 8080 }
+          {{- end }}
+          env:
+            {{- range $name, $value := .Values.env }}
+            - name: {{ $name | upper | quote }}
+              value: {{ $value | quote }}
+            {{- end }}

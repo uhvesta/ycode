@@ -30,7 +30,7 @@ priv fn meaning_of(name: str) -> Meaning {
     Meaning { tok: T_PLAIN, skip: true }
 }
 
-priv struct Loaded { lang: str, grammar: Option<ts.Grammar>, meanings: Vec<Meaning> }
+priv struct Loaded { lang: str, name: str, grammar: Option<ts.Grammar>, meanings: Vec<Meaning>, coming: Option<ts.Grammar> }
 
 /// The grammars loaded so far, and the names the project defines.
 pub struct Syntax {
@@ -40,6 +40,11 @@ pub struct Syntax {
     /// 1 for a type the project defines, 2 for a function.
     priv known: Map<str, u8>
     pub problems: Vec<str> = []
+    /// How long to hold up the caller for a language met for the first time. After that its text is
+    /// plain until [[Syntax.arrived]].
+    pub patience: u32 = 60_000
+    /// Something was left plain for want of a grammar.
+    priv missed: bool = false
     /// The open files' trees.
     priv held: Vec<(str, ts.Held)> = []
 }
@@ -64,28 +69,58 @@ priv fn library_suffix() -> str { if std.os.macos() { ".dylib" } else { ".so" } 
 
 /// Loads a language's grammar once. A grammar that can't load is a problem to show, not an
 /// error: the file still opens, uncoloured.
-priv fn Syntax.need(mut x: Syntax, lang: Lang) -> u64 needs { ts.Sys, std.sys.Fs } {
+priv fn Syntax.need(mut x: Syntax, lang: Lang, ms: u32) -> u64 needs { ts.Sys, std.sys.Fs } {
     let at = x.loaded.find_index({ l => l.lang == lang.id })
     if at is .Some(i) { return i }
+    let coming: Option<ts.Grammar> = .None
     let query = (try std.sys.Fs.read_text("${x.resources}/queries/${lang.query}.scm")).ok()
-    let got: Option<ts.Grammar> = match query {
+    match query {
         .Some(q) => {
             let path = "${x.resources}/grammars/${lang.grammar}${library_suffix()}"
             let opened = try ts.Grammar.open(path, "tree_sitter_${lang.grammar}", q)
             match move opened {
-                .Ok(g) => .Some(move g)
-                .Err(e) => {
-                    x.problems.push("${lang.name}: $e")
-                    .None
-                }
+                .Ok(g) => coming = .Some(move g)
+                .Err(e) => x.problems.push("${lang.name}: $e")
             }
         }
-        .None => .None
+        .None => ()
     }
-    let meanings: Vec<Meaning> = []
-    if got is .Some(g) { for n in g.names { meanings.push(meaning_of(n)) } }
-    x.loaded.push(Loaded { lang: lang.id.clone(), grammar: move got, meanings })
-    x.loaded.len() - 1
+    x.loaded.push(Loaded { lang: lang.id.clone(), name: lang.name.clone(), grammar: .None, meanings: [], coming: move coming })
+    let i = x.loaded.len() - 1
+    x.settle(i, ms)
+    i
+}
+
+/// Takes in a grammar whose query is ready.
+priv fn Syntax.settle(mut x: Syntax, i: u64, ms: u32) needs { ts.Sys } {
+    let .Some(g) = std.mem.replace(mut x.loaded[i].coming, .None) else { return }
+    match try g.ready(ms) {
+        .Ok(there) => if there {
+            for n in g.names { x.loaded[i].meanings.push(meaning_of(n)) }
+            x.loaded[i].grammar = .Some(move g)
+        } else { x.loaded[i].coming = .Some(move g) }
+        .Err(e) => x.problems.push("${x.loaded[i].name}: $e")
+    }
+}
+
+/// Whether a grammar is still on its way.
+pub fn Syntax.waits(x: Syntax) -> bool { x.loaded.find_index({ l => l.coming is .Some(_) }) is .Some(_) }
+
+/// Takes in what has come since. True if text that was left plain can now be coloured.
+pub fn Syntax.arrived(mut x: Syntax) -> bool needs { ts.Sys } {
+    let any = false
+    for i in 0..x.loaded.len() {
+        if x.loaded[i].coming is .Some(_) { x.settle(i, 0); any = any || x.loaded[i].coming is .None }
+    }
+    if !any || !x.missed { return false }
+    x.missed = x.waits()
+    true
+}
+
+/// Whether a language's files can be read yet. Doesn't wait.
+pub fn Syntax.has(mut x: Syntax, lang: Lang) -> bool needs { ts.Sys, std.sys.Fs } {
+    let at = x.need(lang, 0)
+    x.loaded[at].coming is .None
 }
 
 /// Colours `lines` and finds their symbols.
@@ -93,18 +128,19 @@ pub fn Syntax.read(mut x: Syntax, lang: Lang, lines: Vec<str>) -> (Vec<Vec<Span>
     let t = ts.Held.new()
     let p = x.paint(lang, t, lines, 0)
     t.drop()
+    if !lang.under.is_empty() { x.lay_under(lang, lines, mut p.spans) }
     (p.spans, p.symbols)
 }
 
 /// Asks the crew for a file's symbols. False if its language has none.
 pub fn Syntax.ask(mut x: Syntax, crew: ts.Crew, lang: Lang, id: u32, path: str) -> bool needs { ts.Sys, std.sys.Fs } {
-    let at = x.need(lang)
+    let at = x.need(lang, x.patience)
     if x.loaded[at].grammar is .Some(g) { crew.ask(g, id, path) } else { false }
 }
 
 /// What the crew found in a file of `lang`, as symbols.
 pub fn Syntax.symbols_from(mut x: Syntax, lang: Lang, found: Vec<ts.Named>) -> Vec<Symbol> needs { ts.Sys, std.sys.Fs } {
-    let at = x.need(lang)
+    let at = x.need(lang, x.patience)
     let out = Vec.with_capacity<Symbol>(found.len())
     for f in found {
         let .Some(kind) = x.loaded[at].meanings[f.capture.to_u64()].symbol else { continue }
@@ -119,6 +155,11 @@ pub fn Syntax.symbols_from(mut x: Syntax, lang: Lang, found: Vec<ts.Named>) -> V
 /// Colours the rows of an open file that changed since the last call for it. `had` is how many
 /// rows it has colours for; with none, every row is done.
 pub fn Syntax.follow(mut x: Syntax, lang: Lang, path: str, lines: Vec<str>, had: u64) -> Paint needs { ts.Sys, std.sys.Fs } {
+    if !lang.under.is_empty() {
+        // Two languages, and short files: done afresh.
+        let (spans, symbols) = x.read(lang, lines)
+        return Paint { from: 0, to: lines.len(), old_to: had, spans, symbols }
+    }
     let at = x.held.find_index({ h => h.0 == path })
     if at is .Some(i) && had == 0 { x.held[i].1.drop(); let _ = x.held.try_remove(i); at = .None }
     let t = match at {
@@ -132,6 +173,60 @@ pub fn Syntax.follow(mut x: Syntax, lang: Lang, path: str, lines: Vec<str>, had:
     x.paint(lang, t, lines, had)
 }
 
+/// Colours what is between a template's `{{ }}` as the language it writes.
+priv fn Syntax.lay_under(mut x: Syntax, lang: Lang, lines: Vec<str>, mut spans: Vec<Vec<Span>>) needs { ts.Sys, std.sys.Fs } {
+    let t = ts.Held.new()
+    let p = x.paint(Lang { id: lang.under.clone(), grammar: lang.under.clone(), query: lang.under.clone(), under: "", ..lang.clone() }, t, without_marks(lines), 0)
+    t.drop()
+    for i in 0..lines.len() {
+        let over = Vec.filled<u8>(lines[i].len(), T_PLAIN)
+        for sp in p.spans[i] { for k in sp.start.to_u64()..sp.end.to_u64() { over[k] = sp.tok } }
+        for sp in spans[i] { if sp.tok != T_PLAIN { for k in sp.start.to_u64()..sp.end.to_u64() { over[k] = sp.tok } } }
+        spans[i] = spans_of(over)
+    }
+}
+
+/// The same text with a template's `{{ }}` blanked out: by a word where it stands for a value, and
+/// by nothing where it has the line to itself.
+pub fn without_marks(lines: Vec<str>) -> Vec<str> {
+    let out = Vec.with_capacity<str>(lines.len())
+    let inside = false
+    for line in lines {
+        let n = line.len()
+        let marks = Vec.filled<u8>(n, 0)
+        let alone = true
+        let i: u64 = 0
+        while i < n {
+            if !inside && line.byte(i) == '{' && i + 1 < n && line.byte(i + 1) == '{' { inside = true }
+            if inside {
+                marks[i] = 1
+                if line.byte(i) == '}' && i + 1 < n && line.byte(i + 1) == '}' {
+                    marks[i + 1] = 1
+                    inside = false
+                    i += 1
+                }
+            } else if line.byte(i) != ' ' && line.byte(i) != '\t' { alone = false }
+            i += 1
+        }
+        let text = std.bytes.Bytes.new()
+        for k in 0..n { text.push_byte(if marks[k] == 0 { line.byte(k) } else if alone { ' ' } else { 'x' }) }
+        out.push(std.text.from_utf8_lossy(text.view_of()))
+    }
+    out
+}
+
+priv fn spans_of(toks: Vec<u8>) -> Vec<Span> {
+    let row: Vec<Span> = []
+    let a: u64 = 0
+    while a < toks.len() {
+        let b = a + 1
+        while b < toks.len() && toks[b] == toks[a] { b += 1 }
+        row.push(Span { start: a.to_u32(), end: b.to_u32(), tok: toks[a] })
+        a = b
+    }
+    row
+}
+
 /// Lets go of the trees of files that `open` doesn't name.
 pub fn Syntax.keep(mut x: Syntax, open: Vec<str>) needs { ts.Sys } {
     for h in x.held { if !open.contains(h.0) { h.1.drop() } }
@@ -139,7 +234,7 @@ pub fn Syntax.keep(mut x: Syntax, open: Vec<str>) needs { ts.Sys } {
 }
 
 priv fn Syntax.paint(mut x: Syntax, lang: Lang, t: ts.Held, lines: Vec<str>, had: u64) -> Paint needs { ts.Sys, std.sys.Fs } {
-    let at = x.need(lang)
+    let at = x.need(lang, x.patience)
     let text = std.text.Builder.new()
     let starts = Vec.with_capacity<u64>(lines.len())
     for line in lines {
@@ -152,6 +247,7 @@ priv fn Syntax.paint(mut x: Syntax, lang: Lang, t: ts.Held, lines: Vec<str>, had
     let to = lines.len()
     let symbols: Vec<Symbol> = []
     let caps: Vec<ts.Capture> = []
+    if x.loaded[at].coming is .Some(_) { x.missed = true }
     if x.loaded[at].grammar is .Some(g) {
         if g.update(t, bytes) is .Some(touched) {
             if !touched.whole && had > 0 {
@@ -187,7 +283,8 @@ priv fn Syntax.paint(mut x: Syntax, lang: Lang, t: ts.Held, lines: Vec<str>, had
         for i in greater(a, base)..lesser(b, end) { toks[i - base] = tok }
         if m.symbol is .Some(kind) && a >= base {
             let line = line_of(starts, a)
-            let name = std.text.from_utf8_lossy(bytes[a..b])
+            let quoted = b > a + 2 && bytes[a] == '"' && bytes[b - 1] == '"'
+            let name = if quoted { std.text.from_utf8_lossy(bytes[a + 1..b - 1]) } else { std.text.from_utf8_lossy(bytes[a..b]) }
             symbols.push(Symbol { name, kind, at: Pos { line, col: a - starts[line] } })
         }
     }

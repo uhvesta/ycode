@@ -1,0 +1,10 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Beacon",
+  "type": "object",
+  "properties": {
+    "replicas": { "type": "integer", "minimum": 1, "default": 3 },
+    "enabled": { "type": "boolean", "default": true }
+  },
+  "required": ["replicas"]
+}

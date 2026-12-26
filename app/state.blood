@@ -595,6 +595,13 @@ pub fn State.show_console(mut s: State) {
 /// Whether the review has the editor's place.
 pub fn State.in_review(s: State) -> bool { s.reviewing && s.review is .Some(_) }
 
+/// Takes in which folders of the project decide a file's language.
+pub fn State.find_languages(mut s: State) {
+    let files: Vec<str> = []
+    for e in s.entries { if !e.is_dir { files.push(e.path.clone()) } }
+    find_roots(mut s.langs, files)
+}
+
 /// Room for the commit's message above the list of changes.
 pub const COMMIT: f32 = 78.0
 

@@ -146,11 +146,14 @@ pub fn prepare(o: Options) -> Driver needs { ts.Sys, std.sys.Fs, std.sys.Env, st
         entries: read_tree(root), diagnostics: Map.new(), width: o.width, height: o.height, root, console: move problems,
     }
     state.top = repository_of(state.root)
+    state.find_languages()
     state.hosts = ssh_hosts((try std.sys.Fs.read_text("$home/.ssh/config")).ok() ?? "")
     let far = far_folder()
     if far_of(far, state.root) is .Some((host, path)) { state.far_host = host; state.far_root = path }
     let top = state.top.clone()
     let d = Driver { top, store: tca.Store.new(move state, reduce), syntax: Syntax.new(resources), servers: Vec.new_linear(), running: Vec.new_linear(), partial: std.bytes.Bytes.new(), debuggers: Vec.new_linear(), bases: Map.new(), stamps: Map.new(), git: Vec.new_linear(), git_out: std.bytes.Bytes.new(), crew: ts.Crew.new(), asked: Map.new(), jobs: Vec.new_linear(), wires: Vec.new_linear(), far, helpers: Vec.new_linear() }
+    // A window goes on without colours; a picture waits for them.
+    if o.snapshot.is_empty() { d.syntax.patience = 25 }
     // Reversed, because the next file comes off the end.
     for e in d.store.state.entries { if !e.is_dir && lang_for(d.store.state.langs, e.path) is .Some(_) { d.unread.push(e.path.clone()) } }
     d.unread.reverse()
@@ -218,7 +221,7 @@ pub struct Driver {
 }
 
 /// Whether [[Driver.work]] has anything left to do.
-pub fn Driver.has_work(d: Driver) -> bool { d.hunt is .Some(_) || !d.unread.is_empty() || !d.reread.is_empty() || d.asked.len() > 0 || d.recolour || d.tint is .Some(_) }
+pub fn Driver.has_work(d: Driver) -> bool { d.hunt is .Some(_) || !d.unread.is_empty() || !d.reread.is_empty() || d.asked.len() > 0 || d.recolour || d.tint is .Some(_) || d.syntax.waits() }
 
 /// Files the crew may have at once: enough to keep it busy between two looks.
 priv const MOST_ASKED: u64 = 256
@@ -237,6 +240,10 @@ pub fn Driver.work(mut d: Driver, until: u64) needs { ts.Sys, std.sys.Fs, std.sy
         }
         if more { d.hunt = .Some(move h) }
     }
+    if d.syntax.arrived() {
+        d.colour_all()
+        if d.store.state.review is .Some(_) { d.tint = .Some(0) }
+    }
     while d.tint is .Some(_) && std.sys.Clock.now() < until { d.tint_file() }
     let later: Vec<str> = []
     while d.asked.len() < MOST_ASKED {
@@ -250,10 +257,11 @@ pub fn Driver.work(mut d: Driver, until: u64) needs { ts.Sys, std.sys.Fs, std.sy
             for a in d.asked.values_view() { if a.0 == path { busy = true } }
             if busy { later.push(move path); continue }
         }
+        let .Some(l) = lang_for(d.store.state.langs, path) else { continue }
+        if !d.syntax.has(d.store.state.langs[l]) { later.push(move path); continue }
         let id = d.next_ask
         d.next_ask += 1
         d.asked.insert(id, (path.clone(), first))
-        let .Some(l) = lang_for(d.store.state.langs, path) else { let _ = d.asked.remove(id); continue }
         if !d.syntax.ask(d.crew, d.store.state.langs[l], id.to_u32(), path) { let _ = d.asked.remove(id) }
     }
     d.reread.append_move(move later)
@@ -270,19 +278,24 @@ pub fn Driver.work(mut d: Driver, until: u64) needs { ts.Sys, std.sys.Fs, std.sy
     }
     if !fresh.is_empty() { d.store.send(.Scanned { files: move fresh, fresh: true }) }
     if !again.is_empty() { d.store.send(.Scanned { files: move again, fresh: false }) }
-    let left = d.unread.len() + d.asked.len()
+    let left = d.unread.len() + d.asked.len() + d.reread.len()
     if d.store.state.unread != left { d.store.send(.Indexing(left)) }
     if d.recolour && left == 0 {
         // Now that every name is known, the open files can be coloured right.
         d.recolour = false
-        for i in 0..d.store.state.docs.len() {
-            let doc = d.store.state.docs[i].path.clone()
-            let .Some(l) = d.store.state.docs[i].lang else { continue }
-            let paint = d.syntax.follow(d.store.state.langs[l], doc, d.store.state.docs[i].buffer.lines, 0)
-            paint.old_to = d.store.state.docs[i].spans.len()
-            let rev = d.store.state.docs[i].buffer.rev
-            d.store.send(.Highlighted { path: doc, rev, paint })
-        }
+        d.colour_all()
+    }
+}
+
+/// Colours the open files anew.
+priv fn Driver.colour_all(mut d: Driver) needs { ts.Sys, std.sys.Fs } {
+    for i in 0..d.store.state.docs.len() {
+        let doc = d.store.state.docs[i].path.clone()
+        let .Some(l) = d.store.state.docs[i].lang else { continue }
+        let paint = d.syntax.follow(d.store.state.langs[l], doc, d.store.state.docs[i].buffer.lines, 0)
+        paint.old_to = d.store.state.docs[i].spans.len()
+        let rev = d.store.state.docs[i].buffer.rev
+        d.store.send(.Highlighted { path: doc, rev, paint })
     }
 }
 
@@ -1183,7 +1196,7 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { ui.WindowHost, ts.Sys, std
 // ---- Snapshots
 
 /// Runs one step of `--do`: `open:PATH`, `at:LINE:COL`, `type:TEXT`, or a command's name from `keymap.json`.
-priv fn step(mut d: Driver, text: str) needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process } {
+priv fn step(mut d: Driver, text: str) needs { ts.Sys, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process } {
     let split = (try text.find(":")).ok()
     let name = if split is .Some(i) { text[0..i].clone() } else { text.clone() }
     let rest = if split is .Some(i) { text[i + 1..].clone() } else { "" }
@@ -1209,6 +1222,15 @@ priv fn step(mut d: Driver, text: str) needs { std.sys.Env, std.sys.Unix, std.sy
     if name == "stage" { d.store.send(.StageFile("${d.store.state.root}/$rest")); return }
     if name == "message" { d.store.send(.FocusOn(.Message)); d.store.send(.Text(rest)); return }
     if name == "expand" { for e in mut d.store.state.entries { e.open = true }; return }
+    if name == "pause" {
+        let until = now() + ((try std.num.parse_u64(rest)).ok() ?? 0) * 1_000_000
+        while now() < until {
+            let _ = d.listen()
+            d.settle_all()
+            std.sys.Clock.sleep(std.time.millis(20))
+        }
+        return
+    }
     if name == "scroll" { d.store.send(.Scroll((try std.num.parse_f32(rest)).ok() ?? 0.0)); return }
     let known = commands()
     match known.find_index({ c => c.name == name }) {
