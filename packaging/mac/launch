@@ -1,0 +1,46 @@
+#!/bin/sh
+# What macOS starts, and what Homebrew links as `ycode`. The editor itself is ycode-bin.
+#
+#   ycode [PROJECT]     opens a project
+#   ycode --choose      asks for a folder first
+set -u
+
+self=$0
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case $link in /*) self=$link ;; *) self=$(dirname "$self")/$link ;; esac
+done
+contents=$(cd "$(dirname "$self")/.." && pwd)
+export YCODE_RESOURCES="$contents/Resources"
+export YCODE_LAUNCHER="$contents/MacOS/ycode"
+last="$HOME/.config/ycode/last-project"
+
+# From a terminal, the app starts apart from it, so closing the terminal doesn't close it.
+if [ -t 0 ] && [ "$#" -le 1 ]; then
+  case ${1:-.} in
+    -*) ;;
+    *)
+      folder=$(cd "${1:-.}" 2>/dev/null && pwd) || { echo "ycode: no folder at $1" >&2; exit 1; }
+      exec open -n -a "$(dirname "$contents")" --args "$folder"
+      ;;
+  esac
+fi
+
+# macOS gives an app a bare PATH; language servers and build tools are on the shell's.
+if [ "$PWD" = / ]; then
+  path=$("${SHELL:-/bin/zsh}" -lic 'printf "\n%s\n" "$PATH"' 2>/dev/null </dev/null | tail -n 1)
+  case $path in */*) export PATH="$path" ;; esac
+fi
+
+folder=
+if [ "$#" -eq 0 ]; then folder=$(cat "$last" 2>/dev/null); fi
+if [ "${1:-}" = --choose ] || { [ "$#" -eq 0 ] && [ ! -d "$folder" ]; }; then
+  folder=$(osascript -e 'POSIX path of (choose folder with prompt "Choose a project to open in ycode")' 2>/dev/null) || exit 0
+  folder=${folder%/}
+  set --
+fi
+if [ "$#" -eq 0 ]; then set -- "$folder"; fi
+if [ "$#" -eq 1 ] && [ -d "$1" ]; then
+  mkdir -p "$(dirname "$last")" && (cd "$1" && pwd) > "$last"
+fi
+exec "$contents/MacOS/ycode-bin" "$@"

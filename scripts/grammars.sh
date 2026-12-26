@@ -12,7 +12,7 @@ out=$PWD/resources/grammars
 cc=${CC:-cc}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$out"
+mkdir -p "$out/licenses"
 
 case $(uname) in
   Darwin) suffix=dylib; sum="shasum -a 256" ;;
@@ -37,6 +37,8 @@ crate() { # CRATE VERSION SHA256 [SUBDIR=]NAME...
   local dir=$work/tree-sitter-$1-$2
   fetch "https://static.crates.io/crates/tree-sitter-$1/tree-sitter-$1-$2.crate" "$dir.crate" "$3"
   tar -xzf "$dir.crate" -C "$work"
+  # The app ships these beside the grammars. A crate without its license file names it at least.
+  cat "$dir"/LICENSE* > "$out/licenses/$1" 2>/dev/null || grep -E '^(license|authors|repository)' "$dir/Cargo.toml" > "$out/licenses/$1"
   for want in "${@:4}"; do
     case $want in
       *=*) build "$dir/${want%%=*}" "${want#*=}" ;;
@@ -66,6 +68,7 @@ blood() {
   fetch "$base/grammar.js" "$dir/grammar.js" 1792cdb1db2dc0afef3741f0bc51abc34cf5a8d346ddc6511780e0123a85e8cd
   fetch "$base/src/scanner.c" "$dir/src/scanner.c" ae50c9e04f2b242f8e51e84c4a003c520b2a2bb9ff4fcb2e7985e4c2c0c3001f
   fetch "$base/tree-sitter.json" "$dir/tree-sitter.json" 5b0a26d9658d6caae8764d983de1e23ee4a436672822b48b82a472a742af643b
+  curl -sSfL -o "$out/licenses/blood" https://raw.githubusercontent.com/anomalyco/blood/2129643d2b608ccdee1292a4b51793262dc6b9d4/LICENSE
   (cd "$dir" && npx --yes tree-sitter-cli@0.25.10 generate)
   build "$dir" blood
 }

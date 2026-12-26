@@ -6,3 +6,4 @@
 /resources/grammars/
 /embed/rust/target/
 /embed/rust/Cargo.lock
+/dist/
