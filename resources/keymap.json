@@ -12,6 +12,7 @@
   ["cmd+opt+0", "toggle_inspector"],
   ["cmd+shift+y", "toggle_debug"],
   ["ctrl+shift+cmd+m", "toggle_minimap"],
+  ["ctrl+shift+cmd+l", "toggle_wrap"],
   ["ctrl+`", "terminal"],
   ["cmd+`", "terminal"],
   ["ctrl+opt+`", "terminal_beside"],

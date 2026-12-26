@@ -1,0 +1,173 @@
+/// Long lines on several rows. A line of code is one line everywhere else; only here, and in what
+/// draws or points at the text, does it have rows.
+namespace ycode
+
+/// A line that doesn't fit.
+@derive(Eq, Show)
+pub struct Wrap {
+    pub line: u64
+    /// Its first row, and how many rows the wrapped lines above it add.
+    pub row: u64
+    pub before: u64
+    /// The display column that each further row starts at, and how far in those rows are.
+    pub starts: Vec<u64>
+    pub inset: u64
+}
+
+/// What the rows were worked out for.
+@derive(Eq, Show)
+pub struct WrapKey { pub rev: u64 = 0, pub width: u64 = 0, pub folds: Vec<(u64, u64)> = [] }
+
+/// Where the rows of `line` start, for rows of `width` columns: after a gap or a piece of
+/// punctuation if there is one in the row's second half, and else wherever it is full.
+pub fn breaks_of(line: str, width: u64) -> (Vec<u64>, u64) {
+    let starts: Vec<u64> = []
+    let inset: u64 = 0
+    let col: u64 = 0
+    let from: u64 = 0
+    let room = width
+    let good: u64 = 0
+    let led = true
+    for i in 0..line.len() {
+        let b = line.byte(i)
+        if b >= 128 && b < 192 { continue }
+        if led && b != ' ' && b != '\t' {
+            led = false
+            inset = lesser(col + 4, width / 2)
+        }
+        let next = col + (if b == '\t' { TAB - col % TAB } else { cells_at(line, i) })
+        // A gap may hang over the edge, where it doesn't show.
+        if next - from > room && b != ' ' && b != '\t' {
+            from = if good > from + room / 2 { good } else { col }
+            starts.push(from)
+            room = width - inset
+        }
+        if !led && (b == ' ' || b == '\t' || b == ',' || b == ';' || b == '(' || b == '{' || b == '[' || b == '/') { good = next }
+        col = next
+    }
+    (starts, inset)
+}
+
+/// Works the rows out again if the text, the folds or the width have changed since. The width is
+/// 0 for no wrapping.
+pub fn Doc.wrap_to(mut d: Doc, width: u64) {
+    let key = WrapKey { rev: d.buffer.rev, width, folds: d.folds.clone() }
+    if d.wrapped == key { return }
+    d.wrapped = key
+    d.wraps.clear()
+    if width == 0 { return }
+    d.across = 0
+    let added: u64 = 0
+    for i in 0..d.buffer.lines.len() {
+        // Most lines are too short, tabs at their start and all. Seeing so takes no walk along them.
+        let len = d.buffer.lines[i].len()
+        if len * TAB <= width { continue }
+        let lead = d.buffer.lines[i].skip_bytes(0, { b => b == '\t' })
+        if (len + lead * (TAB - 1) <= width && !d.buffer.lines[i][lead..].contains("\t")) || d.hidden_by(i) is .Some(_) { continue }
+        let (starts, inset) = breaks_of(d.buffer.lines[i], width)
+        if starts.is_empty() { continue }
+        let n = starts.len()
+        d.wraps.push(Wrap { line: i, row: d.unwrapped_row(i) + added, before: added, starts, inset })
+        added += n
+    }
+}
+
+/// The last wrapped line before `line`, as an index one past it.
+priv fn Doc.wraps_before(d: Doc, line: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = d.wraps.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if d.wraps[mid].line < line { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+/// The first row that `line` shows on; a hidden line is on its fold's row.
+pub fn Doc.row_of(d: Doc, line: u64) -> u64 {
+    let row = d.unwrapped_row(line)
+    let n = d.wraps_before(line)
+    if n == 0 { row } else { row + d.wraps[n - 1].before + d.wraps[n - 1].starts.len() }
+}
+
+/// The line that shows on `row` and which of its rows that is, or the line count past the last.
+pub fn Doc.seat(d: Doc, row: u64) -> (u64, u64) {
+    let lo: u64 = 0
+    let hi = d.wraps.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if d.wraps[mid].row <= row { lo = mid + 1 } else { hi = mid }
+    }
+    if lo == 0 { return (d.unwrapped_line(row), 0) }
+    let n = d.wraps[lo - 1].starts.len()
+    let part = row - d.wraps[lo - 1].row
+    if part <= n { (d.wraps[lo - 1].line, part) } else { (d.unwrapped_line(row - d.wraps[lo - 1].before - n), 0) }
+}
+
+pub fn Doc.line_at(d: Doc, row: u64) -> u64 { d.seat(row).0 }
+
+/// How many rows the text takes.
+pub fn Doc.rows(d: Doc) -> u64 { d.row_of(d.buffer.lines.len()) }
+
+pub fn Doc.wrap_of(d: Doc, line: u64) -> Option<u64> {
+    let i = d.wraps_before(line)
+    if i < d.wraps.len() && d.wraps[i].line == line { .Some(i) } else { .None }
+}
+
+/// How many rows `line` takes.
+pub fn Doc.height_of(d: Doc, line: u64) -> u64 { match d.wrap_of(line) { .Some(i) => d.wraps[i].starts.len() + 1, .None => 1 } }
+
+/// The display columns on row `part` of a line, and the column of the screen they start at.
+pub fn Doc.part(d: Doc, wrap: Option<u64>, part: u64) -> (u64, u64, u64) {
+    let .Some(i) = wrap else { return (0, 1_000_000_000, 0) }
+    let n = d.wraps[i].starts.len()
+    let from = if part == 0 { 0 } else { d.wraps[i].starts[part - 1] }
+    (from, if part < n { d.wraps[i].starts[part] } else { 1_000_000_000 }, if part == 0 { 0 } else { d.wraps[i].inset })
+}
+
+/// The row that display column `col` of `line` is on, and its column there.
+pub fn Doc.spot(d: Doc, line: u64, col: u64) -> (u64, u64) {
+    let wrap = d.wrap_of(line)
+    let row = d.row_of(line)
+    let .Some(i) = wrap else { return (row, col) }
+    let part: u64 = 0
+    while part < d.wraps[i].starts.len() && d.wraps[i].starts[part] <= col { part += 1 }
+    let (from, _, inset) = d.part(wrap, part)
+    (row + part, col - from + inset)
+}
+
+/// The place in the text nearest to column `x` of the screen's `row`.
+pub fn Doc.place_at(d: Doc, row: u64, x: u64) -> Pos {
+    let (line, part) = d.seat(row)
+    if line >= d.buffer.lines.len() {
+        let last = d.buffer.lines.len() - 1
+        return Pos { line: last, col: byte_col(d.buffer.lines[last], x) }
+    }
+    let (from, to, inset) = d.part(d.wrap_of(line), part)
+    Pos { line, col: byte_col(d.buffer.lines[line], lesser(from + x.saturating_sub(inset), to - 1)) }
+}
+
+/// Where the columns from `a` to `b` of a line are: the row below its first, and the columns of the
+/// screen.
+pub fn Doc.pieces(d: Doc, line: u64, a: u64, b: u64) -> Vec<(u64, u64, u64)> {
+    let wrap = d.wrap_of(line)
+    if wrap is .None { return [(0, a, b)] }
+    let out: Vec<(u64, u64, u64)> = []
+    for part in 0..d.height_of(line) {
+        let (from, to, inset) = d.part(wrap, part)
+        if b < from { break }
+        if a >= to || (a == b && a < from) { continue }
+        out.push((part, greater(a, from) - from + inset, lesser(b, to) - from + inset))
+    }
+    out
+}
+
+/// Where moving `rows` up or down takes the caret when lines have several rows. `goal` is the
+/// column of the screen it keeps to.
+pub fn Doc.step(d: Doc, from: Pos, goal: u64, down: bool, rows: u64) -> Pos {
+    let row = d.spot(from.line, display_col(d.buffer.lines[from.line], from.col)).0
+    let last = d.rows() - 1
+    if !down && row == 0 { return Pos { line: from.line, col: 0 } }
+    if down && row >= last { return Pos { line: from.line, col: d.buffer.lines[from.line].len() } }
+    d.place_at(if down { lesser(row + rows, last) } else { row.saturating_sub(rows) }, goal)
+}

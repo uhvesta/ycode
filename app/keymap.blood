@@ -13,6 +13,7 @@ pub enum Cmd {
     ToggleInspector
     ToggleDebug
     ToggleMinimap
+    ToggleWrap
     OpenQuickly
     QuickActions
     Themes
@@ -134,7 +135,7 @@ pub fn commands() -> Vec<Command> {
     }
     let rest: Vec<(str, str, Cmd)> = [
         ("toggle_navigator", "Show or Hide Navigator", .ToggleNavigator), ("toggle_inspector", "Show or Hide Inspector", .ToggleInspector),
-        ("toggle_debug", "Show or Hide Debug Area", .ToggleDebug), ("toggle_minimap", "Show or Hide Minimap", .ToggleMinimap),
+        ("toggle_debug", "Show or Hide Debug Area", .ToggleDebug), ("toggle_wrap", "Wrap Lines", .ToggleWrap), ("toggle_minimap", "Show or Hide Minimap", .ToggleMinimap),
         ("open_quickly", "Open Quickly…", .OpenQuickly), ("quick_actions", "", .QuickActions), ("themes", "Change Theme…", .Themes),
         ("go_to_line", "Jump to Line…", .GoToLine), ("definition", "Jump to Definition", .Definition), ("quick_help", "Show Quick Help", .QuickHelp),
         ("fold", "Fold", .Fold), ("unfold", "Unfold", .Unfold), ("fold_all", "Fold Methods & Functions", .FoldAll), ("unfold_all", "Unfold All", .UnfoldAll),

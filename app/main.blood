@@ -1098,6 +1098,7 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { ui.WindowHost, ts.Sys, std
     let measured = false
     // Where the keys go, which only a message can change.
     let keyed = editor_id
+    let ime_at: (f32, f32, f32) = (0.0, 0.0, 0.0)
     let active = now()
     loop {
         // Servers answer quickly after input, and rarely otherwise.
@@ -1106,6 +1107,8 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { ui.WindowHost, ts.Sys, std
         if d.terms_due(now()) is .Some(at) { wait = lesser(wait, at.saturating_sub(now()) / 1_000_000 + 1) }
         r.set_idle_wait_ms(wait)
         let drawn = d.store.rev
+        let caret = d.store.state.typing_at()
+        if caret != ime_at && r.with_window(.Main, { mut w => let _ = w.set_ime_cursor(ui.ImeCursor.at(ui.Rect.new(caret.0, caret.1, 1.5, caret.2), 0, 0)) }) { ime_at = caret }
         let moved = keyed != (match d.store.state.focus { .Terminal(true) => side_id, .Terminal(false) => low_id, _ => editor_id })
         let open = r.next(mut inbox,
             { _, mut sh =>
@@ -1202,6 +1205,7 @@ priv fn step(mut d: Driver, text: str) needs { std.sys.Env, std.sys.Unix, std.sy
     }
     if name == "bring_back" { d.bring_back(); return }
     if name == "type" { for c in rest.chars() { d.store.send(.Text(std.text.from_scalar(c))) }; return }
+    if name == "compose" { d.store.send(.Compose { text: rest.clone(), caret: rest.len() }); return }
     if name == "stage" { d.store.send(.StageFile("${d.store.state.root}/$rest")); return }
     if name == "message" { d.store.send(.FocusOn(.Message)); d.store.send(.Text(rest)); return }
     if name == "expand" { for e in mut d.store.state.entries { e.open = true }; return }

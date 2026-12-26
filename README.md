@@ -101,6 +101,7 @@ Xcode's, all in `resources/keymap.json`. On Linux, Control stands for ⌘.
 | ⌃⇧↑, ⌃⇧↓, ⌥⌘E, ⌃⇧-click | More carets: above, below, next occurrence, anywhere |
 | ⌘/, ⌘[, ⌘], ⌥⌘[, ⌥⌘] | Comment, shift left and right, move line up and down |
 | ⌘\, ⌥⌘B | Toggle a breakpoint, a bookmark |
+| ⌃⇧⌘L | Wrap long lines, or scroll sideways |
 | ⌘, | Change theme |
 
 ## Make it yours
@@ -145,6 +146,7 @@ A snapshot runs steps, then writes one frame with no window:
 
 ## Not there yet
 
-- No line wrapping or input-method composition.
+- An input method shows in the text only; in Find and the other fields its text appears once done. On
+  Linux input methods work under Wayland and not X11, where the window library has none.
 - No debugger for TypeScript, Java or Bazel, and tests can't be debugged.
 - On Linux the minimise button is grey, because the window library can't minimise.

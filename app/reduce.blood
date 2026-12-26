@@ -8,12 +8,19 @@ priv const SYNC_AFTER: u64 = 150_000_000
 pub fn reduce(mut s: State, move action: Action, mut fx: tca.Effect<Action, Request>) {
     change_state(mut s, move action, mut fx)
     fit_terms(mut s, mut fx)
+    s.fit_rows()
 }
 
 priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Action, Request>) {
     match move action {
         .Command(cmd) => if !(s.in_review() && s.focus is .Editor && s.palette is .None && review_command(mut s, cmd, mut fx)) && !term_command(mut s, cmd, mut fx) { command(mut s, cmd, mut fx) }
-        .Text(text) => typed(mut s, text, mut fx)
+        .Text(text) => { s.composing = .None; typed(mut s, text, mut fx) }
+        .Compose { text, caret } => {
+            // It replaces a selection, as typing would.
+            if !text.is_empty() && s.active < s.docs.len() && s.docs[s.active].buffer.has_selection() { edit(mut s, mut fx) { mut b => b.each { mut b => b.insert("") } } }
+            s.composing = if text.is_empty() { .None } else { .Some((text, caret)) }
+            s.completion = .None
+        }
         .TermOpened { name, side, host, title, cwd, front } => {
             add_term(mut s, name, side, host, title, cwd)
             if front { show_term(mut s, name) } else if side { s.show_side = true } else { s.show_low = true }
@@ -72,7 +79,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
                 let to = r.across.to_f32() + dx / cell
                 r.across = if to < 0.0 { 0 } else { lesser((to + 0.5).to_u64(), 400) }
             }
-        } else if s.active < s.docs.len() {
+        } else if s.active < s.docs.len() && !s.wrap {
             let i = s.active
             let widest: u64 = 0
             for l in s.docs[i].buffer.lines { widest = greater(widest, l.len()) }
@@ -365,6 +372,7 @@ priv fn clamp_scroll(at: f32, content: f32, room: f32) -> f32 {
 
 priv fn scroll_by(mut s: State, dy: f32) {
     if s.active >= s.docs.len() { return }
+    s.fit_rows()
     // The last line can scroll up to the middle, as in Xcode.
     let content = s.docs[s.active].rows().to_f32() * s.line_height() + s.editor_height() * 0.5
     s.docs[s.active].scroll = clamp_scroll(s.docs[s.active].scroll + dy, content, s.editor_height())
@@ -405,7 +413,9 @@ priv fn show_caret(mut s: State) {
     let h = s.editor_height()
     // The caret can't be in a folded block.
     while s.docs[s.active].hidden_by(s.docs[s.active].buffer.cursor.line) is .Some(f) { s.docs[s.active].folds.retain { x => x != f } }
-    let y = s.docs[s.active].row_of(s.docs[s.active].buffer.cursor.line).to_f32() * lh
+    s.fit_rows()
+    let at = s.docs[s.active].buffer.cursor
+    let y = s.docs[s.active].spot(at.line, display_col(s.docs[s.active].buffer.lines[at.line], at.col)).0.to_f32() * lh
     let top = s.docs[s.active].scroll
     let next = if y < top - h || y > top + h * 2.0 {
         y - h * 0.4
@@ -419,6 +429,7 @@ priv fn show_caret(mut s: State) {
     scroll_by(mut s, next - top)
     let b = s.docs[s.active].buffer.cursor
     let col = display_col(s.docs[s.active].buffer.lines[b.line], b.col)
+    if s.docs[s.active].wrapped.width > 0 { return }
     let fit = s.columns()
     let across = s.docs[s.active].across
     // Four columns of what comes next stay in sight.
@@ -678,11 +689,12 @@ priv fn pointer(mut s: State, press: Press, x: f32, y: f32, mut fx: tca.Effect<A
     }
     if press is .Down { .. } && s.docs[i].folds.find_index({ f => f.0 == line }) is .Some(k) {
         // A click on the … after a folded line opens it.
-        let end = gutter + display_col(s.docs[i].buffer.lines[line], s.docs[i].buffer.lines[line].len()).saturating_sub(s.docs[i].across).to_f32() * s.cell()
-        if x > end { let _ = s.docs[i].folds.try_remove(k); return }
+        let (last, col) = s.docs[i].spot(line, display_col(s.docs[i].buffer.lines[line], s.docs[i].buffer.lines[line].len()))
+        let end = gutter + col.saturating_sub(s.docs[i].across).to_f32() * s.cell()
+        if x > end && row.to_u64() == last { let _ = s.docs[i].folds.try_remove(k); return }
     }
     let cell = ((if x > gutter { x - gutter } else { 0.0 }) / s.cell() + 0.5).to_u64() + s.docs[i].across
-    let at = Pos { line, col: byte_col(s.docs[i].buffer.lines[line], cell) }
+    let at = s.docs[i].place_at(row.to_u64(), cell)
     match press {
         .Down { clicks, how } => {
             if how is .Add { s.docs[i].buffer.add_caret(at, at) } else { s.docs[i].buffer.place(at, how is .Extend) }
@@ -1149,6 +1161,26 @@ priv fn reveal(mut s: State) {
     }
 }
 
+/// Moves every caret by rows, where a line can have several.
+priv fn step_rows(mut s: State, how: Move, extend: bool, page: u64) {
+    s.help = .None
+    let i = s.active
+    let down = how is .Down | .PageDown
+    let rows = if how is .Up | .Down { 1 } else { page }
+    let own = s.docs[i].buffer.cursor
+    let goal = s.docs[i].buffer.goal ?? s.docs[i].spot(own.line, display_col(s.docs[i].buffer.lines[own.line], own.col)).1
+    let to = s.docs[i].step(own, goal, down, rows)
+    let more: Vec<(Pos, Pos)> = []
+    for (at, anchor) in s.docs[i].buffer.more {
+        let next = s.docs[i].step(at, s.docs[i].spot(at.line, display_col(s.docs[i].buffer.lines[at.line], at.col)).1, down, rows)
+        more.push((next, if extend { anchor } else { next }))
+    }
+    s.docs[i].buffer.place(to, extend)
+    for (at, anchor) in more { s.docs[i].buffer.add_caret(at, anchor) }
+    s.docs[i].buffer.goal = .Some(goal)
+    show_caret(mut s)
+}
+
 priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
     let in_editor = s.focus is .Editor
     let has_doc = s.active < s.docs.len()
@@ -1161,6 +1193,7 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
             s.completion = .None
             if in_editor && has_doc {
                 // Moving by lines steps over what is folded.
+                if how is .Up | .Down | .PageUp | .PageDown && !s.docs[s.active].wraps.is_empty() { step_rows(mut s, how, extend, page); return }
                 let folds = s.docs[s.active].folds.clone()
                 edit(mut s, mut fx) { mut b => b.each { mut b =>
                     b.go(how, extend, page)
@@ -1283,6 +1316,7 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
             if s.show_low { s.show_console() } else { s.show_debug = !s.show_debug }
             show_caret(mut s)
         }
+        .ToggleWrap => s.wrap = !s.wrap
         .ToggleMinimap => s.show_minimap = !s.show_minimap
         .OpenQuickly => summon(mut s, .Files)
         .QuickActions => summon(mut s, .Actions)

@@ -126,6 +126,7 @@ test "fuzzy prefers a prefix and refuses missing letters" {
 test "the caret pulls a long line into view, and back" {
     let long = Vec.filled(400, "x")
     let st = opened(std.text.join(long, ""))
+    st.state.wrap = false
     st.send(.Command(.Go { how: .LineEnd, extend: false }))
     let d = st.state.docs[0].across
     assert d + st.state.columns() >= 400 && d > 0
@@ -558,4 +559,58 @@ test "a copy's files know where they came from" {
     assert here.program == "git" && here.cwd == "/home/me"
     let there = command_at("/c/far", ["git", "show", "it's"], "/c/far/box/srv", How {})
     assert there.program == "ssh"
+}
+
+test "a long line breaks after a gap, and its rows are found again" {
+    let (starts, inset) = breaks_of("    alpha beta gamma delta", 16)
+    assert inset == 8 && starts == [15, 21]
+    let st = opened("one two three four five six\nshort\none two three four five six\nend")
+    st.state.docs[0].wrap_to(12)
+    let d = st.state.docs[0]
+    let n = d.height_of(0)
+    assert n > 2 && d.rows() == n * 2 + 2 && d.row_of(1) == n && d.row_of(3) == n * 2 + 1
+    for row in 0..d.rows() {
+        let (line, part) = d.seat(row)
+        assert d.row_of(line) + part == row
+        let p = d.place_at(row, 5)
+        assert p.line == line
+        let (back, col) = d.spot(p.line, display_col(d.buffer.lines[p.line], p.col))
+        assert back == row && (col == 5 || p.col == d.buffer.lines[p.line].len())
+    }
+    assert d.line_at(d.rows()) == 4
+}
+
+test "folds hide the rows of wrapped lines" {
+    let st = opened("head head head head head\n    in in in in in in in in in\n    in\ntail")
+    st.state.docs[0].folds = [(0, 2)]
+    st.state.docs[0].wrap_to(12)
+    let d = st.state.docs[0]
+    let n = d.height_of(0)
+    assert n > 1 && d.row_of(3) == n && d.rows() == n + 1
+    assert d.seat(n) == (3, 0) && d.seat(n - 1) == (0, n - 1)
+}
+
+test "down goes by rows and keeps its column, and home rows don't stick" {
+    let st = opened("one two three four five six seven\nab\nend")
+    st.send(.Resize { w: 900.0, h: 600.0, scale: 1.0 })
+    st.state.docs[0].wrap_to(12)
+    let d = st.state.docs[0]
+    let p = d.step(Pos { line: 0, col: 2 }, 2, true, 1)
+    assert p.line == 0 && p.col > 2
+    assert d.step(p, d.spot(0, p.col).1, false, 1).line == 0
+    assert d.step(Pos { line: 2, col: 1 }, 1, true, 1) == (Pos { line: 2, col: 3 })
+    assert d.step(Pos { line: 0, col: 3 }, 3, false, 1) == (Pos { line: 0, col: 0 })
+}
+
+test "wide characters take two cells" {
+    assert display_col("日本 x", 7) == 5 && display_col("é1", 2) == 1 && display_col("🚀a", 4) == 2
+    assert byte_col("日本 x", 2) == 3 && byte_col("日本 x", 5) == 7
+}
+
+test "composed text is not in the file until it is done" {
+    let st = opened("ab")
+    st.send(.Compose { text: "に", caret: 3 })
+    assert st.state.docs[0].buffer.lines == ["ab"] && st.state.composing is .Some(_)
+    st.send(.Text("日"))
+    assert st.state.docs[0].buffer.lines == ["日ab"] && st.state.composing is .None
 }

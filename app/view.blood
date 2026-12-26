@@ -54,8 +54,8 @@ priv fn toolbar(s: State, c: Chrome, mut v: ui.View<Action>) {
     let bg = v.style(ui.Style { bg: .Some(c.toolbar) })
     v.row("toolbar", ui.Box { w: .Fill, h: fixed(TOOLBAR), align: .Center, style: bg, pad: ui.Insets { left, right: 10.0 } }) { mut v =>
         let x = left + (if s.show_navigator { 0.0 } else { 70.0 + own })
-        write(mut v, x, 9.0, 180.0, 18.0, s.project, c.text, ink(13.0, 2))
         let where_ = if s.far_host.is_empty() { s.branch.clone() } else if s.branch.is_empty() { "on ${s.far_host}" } else { "${s.branch} on ${s.far_host}" }
+        write(mut v, x, if where_.is_empty() { 17.0 } else { 9.0 }, 180.0, 18.0, s.project, c.text, ink(13.0, 2))
         if !where_.is_empty() { write(mut v, x, 26.0, 180.0, 15.0, fit(mut v, where_, 155.0, ink(11.0, 0)), c.dim, ink(11.0, 0)) }
         let sx = x + 170.0
         let sw: f32 = 200.0
@@ -291,6 +291,7 @@ priv fn editor(s: State, c: Chrome, mut v: ui.View<Action>) {
             .Up { .. } => .Send(.Editor { press: .Up, x: e.x, y: e.y })
             .Wheel { dx, dy, .. } => if dx.abs() > dy.abs() { .Send(.ScrollAcross(dx)) } else if e.mods.shift { .Send(.ScrollAcross(dy)) } else { .Send(.Scroll(dy)) }
             .Text { text } => .Send(.Text(text.clone()))
+            .Composing { text, caret } => .Send(.Compose { text: text.clone(), caret })
             .Key { key, .. } if key is .Space && !e.mods.ctrl && !e.mods.cmd => .Send(.Text(" "))
             _ => .Pass
         }
@@ -306,7 +307,7 @@ priv fn paint_code(s: State, c: Chrome, d: Doc, w: f32, h: f32, mut v: ui.View<A
     let code_w = w - mini
     // Lines from `first` to `last` are on show, but for those that are folded.
     let first = d.line_at((d.scroll / lh).to_u64())
-    let last = d.line_at(((d.scroll + h) / lh).to_u64() + 1)
+    let last = lesser(d.line_at(((d.scroll + h) / lh).to_u64()) + 1, d.buffer.lines.len())
     let top: fn(Doc, u64, f32) -> f32 = { d, line, lh => d.row_of(line).to_f32() * lh - d.scroll }
     let caret = d.buffer.cursor
     // The columns on show. Text is cut to them; rectangles that start left of them are covered by
@@ -320,7 +321,8 @@ priv fn paint_code(s: State, c: Chrome, d: Doc, w: f32, h: f32, mut v: ui.View<A
     let code_bold = ink(s.font_size, FACE_CODE_BOLD)
     let small = ui.Font { size_pt: s.font_size - 2.0, face: ui.FACE_MONO, explicit_face: true, align: .Right }
 
-    if !selecting { fill(mut v, 0.0, top(d, caret.line, lh), code_w, lh, t.line, 0.0) }
+    let tall: fn(Doc, u64, f32) -> f32 = { d, line, lh => d.height_of(line).to_f32() * lh }
+    if !selecting { fill(mut v, 0.0, top(d, caret.line, lh), code_w, tall(d, caret.line, lh), t.line, 0.0) }
     let issues: Vec<Diagnostic> = match s.diagnostics.get_view(d.path) { .Some(list) => list.to_owned(), .None => [] }
     // One pill a line: the worst diagnostic on it.
     let pills: Vec<u64> = []
@@ -332,18 +334,20 @@ priv fn paint_code(s: State, c: Chrome, d: Doc, w: f32, h: f32, mut v: ui.View<A
     }
     for i in pills {
         let color = if issues[i].severity is .Error { c.error } else if issues[i].severity is .Warning { c.warning } else { c.dim }
-        fill(mut v, gutter - 6.0, top(d, issues[i].from.line, lh), code_w - gutter + 6.0, lh, tint(t.bg, color, 0.17), 0.0)
+        fill(mut v, gutter - 6.0, top(d, issues[i].from.line, lh), code_w - gutter + 6.0, tall(d, issues[i].from.line, lh), tint(t.bg, color, 0.17), 0.0)
     }
     let picked: Vec<(Pos, Pos)> = if selecting { [(from, to)] } else { [] }
     for m in d.buffer.more { if m.0 < m.1 { picked.push((m.0, m.1)) } else if m.1 < m.0 { picked.push((m.1, m.0)) } }
     if s.stopped_at() is .Some(at) && at.0 == d.path && at.1 < d.buffer.lines.len() && d.hidden_by(at.1) is .None {
         let y = top(d, at.1, lh)
-        fill(mut v, 0.0, y, w, lh, tint(t.bg, c.ok, 0.24), 0.0)
+        fill(mut v, 0.0, y, w, tall(d, at.1, lh), tint(t.bg, c.ok, 0.24), 0.0)
         let why = match s.debug { .Some(k) => "Thread ${k.thread}: ${k.reason}", .None => "" }
         let font = ink(11.0, 1)
         let long = v.measure_text(why, font)
         // Only where the line leaves room for it.
-        let end = left + (display_col(d.buffer.lines[at.1], d.buffer.lines[at.1].len()).to_f32() + 2.0) * cell
+        let (row, col) = d.spot(at.1, display_col(d.buffer.lines[at.1], d.buffer.lines[at.1].len()))
+        y = row.to_f32() * lh - d.scroll
+        let end = left + (col.to_f32() + 2.0) * cell
         if end + long + 24.0 < code_w {
             fill(mut v, code_w - long - 20.0, y, long + 20.0, lh, tint(t.bg, c.ok, 0.5), 0.0)
             write(mut v, code_w - long - 10.0, y, long + 6.0, lh, why, WHITE, font)
@@ -352,9 +356,17 @@ priv fn paint_code(s: State, c: Chrome, d: Doc, w: f32, h: f32, mut v: ui.View<A
     for (from, to) in picked {
         for line in greater(from.line, first)..lesser(to.line + 1, last) {
             if d.hidden_by(line) is .Some(_) { continue }
-            let a = if line == from.line { display_col(d.buffer.lines[line], from.col).to_f32() * cell } else { 0.0 }
-            let b = if line == to.line { display_col(d.buffer.lines[line], to.col).to_f32() * cell } else { code_w - left }
-            fill(mut v, left + a, top(d, line, lh), b - a, lh, t.selection, 0.0)
+            let a = if line == from.line { display_col(d.buffer.lines[line], from.col) } else { 0 }
+            let text = d.buffer.lines[line].clone()
+            let b = display_col(text, if line == to.line { to.col } else { text.len() })
+            let y = top(d, line, lh)
+            let parts = d.pieces(line, a, b)
+            for i in 0..parts.len() {
+                let (part, x0, x1) = parts[i]
+                // Past the end of its text too, where the selection goes on below.
+                let end = if line == to.line && i + 1 == parts.len() { left + x1.to_f32() * cell } else { code_w }
+                fill(mut v, left + x0.to_f32() * cell, y + part.to_f32() * lh, end - left - x0.to_f32() * cell, lh, t.selection, 0.0)
+            }
         }
     }
     if s.find is .Some(f) {
@@ -364,7 +376,7 @@ priv fn paint_code(s: State, c: Chrome, d: Doc, w: f32, h: f32, mut v: ui.View<A
             let a = display_col(d.buffer.lines[p.line], p.col)
             let b = display_col(d.buffer.lines[p.line], p.col + f.needle.len())
             let color = if i == f.current { tint(t.bg, ui.Color.srgb(255, 214, 10, 1.0), 0.62) } else { tint(t.bg, ui.Color.srgb(255, 214, 10, 1.0), 0.26) }
-            fill(mut v, left + a.to_f32() * cell - 1.0, top(d, p.line, lh) + 1.0, (b - a).to_f32() * cell + 2.0, lh - 2.0, color, 3.0)
+            for (part, x0, x1) in d.pieces(p.line, a, b) { fill(mut v, left + x0.to_f32() * cell - 1.0, top(d, p.line, lh) + part.to_f32() * lh + 1.0, (x1 - x0).to_f32() * cell + 2.0, lh - 2.0, color, 3.0) }
         }
     }
     for line in first..last {
@@ -375,19 +387,22 @@ priv fn paint_code(s: State, c: Chrome, d: Doc, w: f32, h: f32, mut v: ui.View<A
         let number = if stop { WHITE } else if on { t.colors[T_PLAIN].with_alpha(0.85) } else { t.colors[T_COMMENT].with_alpha(0.75) }
         write(mut v, 0.0, y, gutter - 15.0, lh, "${line + 1}", number, small)
         let text = d.buffer.lines[line].clone()
+        let wrap = d.wrap_of(line)
         if line < d.spans.len() && (d.spans[line].is_empty() || d.spans[line][d.spans[line].len() - 1].end.to_u64() == text.len()) {
             let x: u64 = 0
             for sp in d.spans[line] {
                 let part = text[sp.start.to_u64()..sp.end.to_u64()].clone()
                 let end = display_col(text, sp.end.to_u64())
-                run(mut v, gutter, y, lh, cell, shown, x, part, t.colors[sp.tok.to_u64()], if t.bold[sp.tok.to_u64()] { code_bold } else { code })
+                run_rows(mut v, d, wrap, h, gutter, y, lh, cell, shown, x, part, t.colors[sp.tok.to_u64()], if t.bold[sp.tok.to_u64()] { code_bold } else { code })
                 x = end
             }
         } else {
-            run(mut v, gutter, y, lh, cell, shown, 0, text, t.colors[T_PLAIN], code)
+            run_rows(mut v, d, wrap, h, gutter, y, lh, cell, shown, 0, text, t.colors[T_PLAIN], code)
         }
         if d.folds.find_index({ f => f.0 == line }) is .Some(_) {
-            let x = left + (display_col(text, text.len()).to_f32() + 0.5) * cell
+            let (row, col) = d.spot(line, display_col(text, text.len()))
+            let x = left + (col.to_f32() + 0.5) * cell
+            y = row.to_f32() * lh - d.scroll
             if x > gutter {
                 fill(mut v, x, y + 3.0, 22.0, lh - 6.0, tint(t.bg, t.colors[T_PLAIN], 0.2), 4.0)
                 write_center(mut v, x - 4.0, y - 2.0, 30.0, lh, "…", t.colors[T_PLAIN], 12.0, 3)
@@ -398,25 +413,23 @@ priv fn paint_code(s: State, c: Chrome, d: Doc, w: f32, h: f32, mut v: ui.View<A
         // The match on show is black on yellow, whatever the theme's own colour there.
         let p = f.hits[f.current]
         let line = d.buffer.lines[p.line].clone()
-        let x = left + display_col(line, p.col).to_f32() * cell
         let y = top(d, p.line, lh)
         let to = lesser(p.col + f.needle.len(), line.len())
-        fill(mut v, x - 1.0, y + 1.0, (display_col(line, to) - display_col(line, p.col)).to_f32() * cell + 2.0, lh - 2.0, ui.Color.srgb(255, 214, 10, 1.0), 3.0)
-        run(mut v, gutter, y, lh, cell, shown, display_col(line, p.col), line[p.col..to].clone(), ui.Color.srgb(0, 0, 0, 1.0), code)
+        for (part, x0, x1) in d.pieces(p.line, display_col(line, p.col), display_col(line, to)) { fill(mut v, left + x0.to_f32() * cell - 1.0, y + part.to_f32() * lh + 1.0, (x1 - x0).to_f32() * cell + 2.0, lh - 2.0, ui.Color.srgb(255, 214, 10, 1.0), 3.0) }
+        run_rows(mut v, d, d.wrap_of(p.line), h, gutter, y, lh, cell, shown, display_col(line, p.col), line[p.col..to].clone(), ui.Color.srgb(0, 0, 0, 1.0), code)
     }
     for issue in issues {
         if issue.from.line < first || issue.from.line >= last || d.hidden_by(issue.from.line) is .Some(_) { continue }
         let line = d.buffer.lines[issue.from.line].clone()
-        let a = display_col(line, issue.from.col).to_f32() * cell
+        let a = display_col(line, issue.from.col)
         let end = if issue.to.line == issue.from.line { issue.to.col } else { line.len() }
-        let b = display_col(line, end).to_f32() * cell
+        let b = greater(display_col(line, end), a + 1)
         let color = if issue.severity is .Error { c.error } else if issue.severity is .Warning { c.warning } else { c.dim }
-        let width = if b - a > cell { b - a } else { cell }
-        fill(mut v, left + a, top(d, issue.from.line, lh) + lh - 2.0, width, 1.5, color, 0.75)
+        for (part, x0, x1) in d.pieces(issue.from.line, a, b) { fill(mut v, left + x0.to_f32() * cell, top(d, issue.from.line, lh) + (part.to_f32() + 1.0) * lh - 2.0, (x1 - x0).to_f32() * cell, 1.5, color, 0.75) }
     }
     if across > 0 {
         fill(mut v, 0.0, 0.0, gutter - 6.0, h, t.bg, 0.0)
-        if !selecting { fill(mut v, 0.0, top(d, caret.line, lh), gutter - 6.0, lh, t.line, 0.0) }
+        if !selecting { fill(mut v, 0.0, top(d, caret.line, lh), gutter - 6.0, tall(d, caret.line, lh), t.line, 0.0) }
     }
     for line in d.breakpoints { if d.hidden_by(line) is .None { fill(mut v, 5.0, top(d, line, lh) + 1.5, gutter - 16.0, lh - 3.0, if s.stops_off { c.accent.with_alpha(0.35) } else { c.accent }, 3.5) } }
     for b in d.bars {
@@ -430,8 +443,19 @@ priv fn paint_code(s: State, c: Chrome, d: Doc, w: f32, h: f32, mut v: ui.View<A
         let carets = d.buffer.more.clone()
         carets.push((caret, caret))
         for (at, _) in carets {
-            let col = display_col(d.buffer.lines[at.line], at.col)
-            if col >= across && d.hidden_by(at.line) is .None { fill(mut v, left + col.to_f32() * cell - 0.75, top(d, at.line, lh) + 1.0, 1.75, lh - 2.0, t.cursor, 0.5) }
+            let (row, col) = d.spot(at.line, display_col(d.buffer.lines[at.line], at.col))
+            if col < across || d.hidden_by(at.line) is .Some(_) { continue }
+            let x = left + col.to_f32() * cell
+            let y = row.to_f32() * lh - d.scroll
+            if at == caret && s.composing is .Some((text, inner)) {
+                // Not in the file yet: over what follows it, and underlined.
+                let long = v.measure_text(text, code)
+                fill(mut v, x, y, long + 2.0, lh, tint(t.bg, t.colors[T_PLAIN], 0.1), 0.0)
+                write(mut v, x, y, long + 8.0, lh, text, t.colors[T_PLAIN], code)
+                fill(mut v, x, y + lh - 2.0, long, 1.0, t.colors[T_PLAIN], 0.0)
+                x += v.measure_text(text[0..lesser(inner, text.len())], code)
+            }
+            fill(mut v, x - 0.75, y + 1.0, 1.75, lh - 2.0, t.cursor, 0.5)
         }
     }
     if s.show_minimap { minimap(s, c, d, code_w, h, mut v) }
@@ -440,6 +464,19 @@ priv fn paint_code(s: State, c: Chrome, d: Doc, w: f32, h: f32, mut v: ui.View<A
 /// The columns of code on show.
 @derive(Copy)
 pub struct Window { from: u64, to: u64 }
+
+/// Paints `text` where it goes on the rows of its line.
+priv fn run_rows(mut v: ui.View<Action>, d: Doc, wrap: Option<u64>, h: f32, x: f32, y: f32, lh: f32, cell: f32, shown: Window, at: u64, text: str, color: ui.Color, font: ui.Font) {
+    if wrap is .None { run(mut v, x, y, lh, cell, shown, at, text, color, font); return }
+    let to = at + display_col(text, text.len()) + TAB
+    for part in 0..(match wrap { .Some(i) => d.wraps[i].starts.len() + 1, .None => 1 }) {
+        let (a, b, inset) = d.part(wrap, part)
+        if b <= at { continue }
+        let top = y + part.to_f32() * lh
+        if a >= to || top > h { break }
+        if top + lh > 0.0 { run(mut v, x + inset.to_f32() * cell, top, lh, cell, Window { from: a, to: b }, at, text, color, font) }
+    }
+}
 
 /// Paints `text`, which starts at column `at`, on the character grid: a word at a time around
 /// tabs and gaps, and only the part inside `shown`.
@@ -452,7 +489,10 @@ pub fn run(mut v: ui.View<Action>, x: f32, y: f32, lh: f32, cell: f32, shown: Wi
         for i in from..start { col += if text.byte(i) == '\t' { TAB - col % TAB } else { 1 } }
         if start >= n { break }
         let to = start
-        while to < n && text.byte(to) != '\t' && !(text.byte(to) == ' ' && to + 1 < n && text.byte(to + 1) == ' ') { to += 1 }
+        if text.byte(start) >= 128 && cells_at(text, start) == 2 {
+            // Its font has its own idea of how wide it is, so it is placed by itself.
+            to = text.next_grapheme(start)
+        } else { while to < n && text.byte(to) != '\t' && !(text.byte(to) == ' ' && to + 1 < n && text.byte(to + 1) == ' ') && !(text.byte(to) >= 192 && cells_at(text, to) == 2) { to += 1 } }
         let part = text[start..to].clone()
         let cells = display_col(part, part.len())
         if col + cells > shown.from && col < shown.to {
@@ -472,13 +512,14 @@ priv fn pill(s: State, c: Chrome, d: Diagnostic, doc: Doc, code_w: f32, mut v: u
     let color = if d.severity is .Error { c.error } else if d.severity is .Warning { c.warning } else { c.dim }
     let font = ink(11.5, 1)
     let line = doc.buffer.lines[d.from.line].clone()
-    let used = s.gutter() + display_col(line, line.len()).saturating_sub(doc.across).to_f32() * s.cell() + 24.0
+    let (row, col) = doc.spot(d.from.line, display_col(line, line.len()))
+    let used = s.gutter() + col.saturating_sub(doc.across).to_f32() * s.cell() + 24.0
     let room = code_w - used
     if room < 80.0 { room = 80.0 }
     let first = d.message.split("\n")[0].clone()
     let text = fit(mut v, first, room - 34.0, font)
     let w = v.measure_text(text, font) + 34.0
-    let y = doc.row_of(d.from.line).to_f32() * lh - doc.scroll
+    let y = row.to_f32() * lh - doc.scroll
     let x = code_w - w
     let base = s.colors().bg
     fill(mut v, x, y, w, lh, tint(base, color, 0.36), 4.0)
@@ -499,7 +540,8 @@ priv fn minimap(s: State, c: Chrome, d: Doc, x: f32, h: f32, mut v: ui.View<Acti
     let last = lesser(first + (h / MINI_LINE).to_u64() + 1, d.rows())
     let most = MINIMAP - 16.0
     for row in first..last {
-        let line = d.line_at(row)
+        let (line, part) = d.seat(row)
+        let (from, to, inset) = d.part(d.wrap_of(line), part)
         if line >= d.spans.len() || line >= d.buffer.lines.len() { break }
         let y = 6.0 + row.to_f32() * MINI_LINE - shift
         let text = d.buffer.lines[line].clone()
@@ -508,8 +550,11 @@ priv fn minimap(s: State, c: Chrome, d: Doc, x: f32, h: f32, mut v: ui.View<Acti
             let b = lesser(sp.end.to_u64(), text.len())
             while a < b && (text.byte(a) == ' ' || text.byte(a) == '\t') { a += 1 }
             if a >= b { continue }
-            let x0 = display_col(text, a).to_f32() * 0.95
-            let x1 = display_col(text, b).to_f32() * 0.95
+            let c0 = greater(display_col(text, a), from)
+            let c1 = lesser(display_col(text, b), to)
+            if c1 <= c0 { continue }
+            let x0 = (c0 - from + inset).to_f32() * 0.95
+            let x1 = (c1 - from + inset).to_f32() * 0.95
             if x0 >= most { break }
             if x1 > most { x1 = most }
             fill(mut v, x + 8.0 + x0, y, x1 - x0, 1.6, t.colors[sp.tok.to_u64()].with_alpha(0.6), 0.0)
@@ -521,6 +566,21 @@ priv fn minimap(s: State, c: Chrome, d: Doc, x: f32, h: f32, mut v: ui.View<Acti
             fill(mut v, x + 2.0, 5.0 + d.row_of(list[i].from.line).to_f32() * MINI_LINE - shift, 3.0, 3.0, color, 1.5)
         }
     }
+}
+
+/// Where text goes in: the caret's left, top and height in the window. An input method shows its
+/// choices there.
+pub fn State.typing_at(s: State) -> (f32, f32, f32) {
+    let left = if s.show_navigator { NAVIGATOR } else { 0.0 }
+    let lh = s.line_height()
+    if s.focus is .Editor && s.palette is .None && s.doc() is .Some(d) {
+        let at = d.buffer.cursor
+        let (row, col) = d.spot(at.line, display_col(d.buffer.lines[at.line], at.col))
+        let top = s.toolbar() + TABS + JUMP + (if s.find is .Some(_) { FIND } else { 0.0 })
+        return (left + s.gutter() + col.saturating_sub(d.across).to_f32() * s.cell(), top + row.to_f32() * lh - d.scroll, lh)
+    }
+    if s.focus is .Terminal(side) { return (if side { left + s.editor_width() } else { left }, s.height - (if side { s.height * 0.5 } else { s.low_room() }), lh) }
+    (left + s.editor_width() * 0.5, s.toolbar() + 60.0, lh)
 }
 
 priv fn status_bar(s: State, c: Chrome, mut v: ui.View<Action>) {

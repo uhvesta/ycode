@@ -306,12 +306,28 @@ pub enum Move { Left, Right, Up, Down, WordLeft, WordRight, LineStart, LineEnd, 
 
 pub fn is_word(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b >= 128 }
 
-/// The display column of byte `col`: tabs stop every [[TAB]] cells, and each character takes one.
+/// The cells that the character at byte `i` takes: two for Chinese, Japanese, Korean and emoji.
+/// The bytes inside a character take none.
+pub fn cells_at(line: str, i: u64) -> u64 {
+    let b = line.byte(i)
+    if b < 128 { return 1 }
+    if b < 192 { return 0 }
+    if b < 0xE1 || i + 2 >= line.len() { return 1 }
+    let next = line.byte(i + 1).to_u64() & 63
+    if b < 0xF0 {
+        let c = ((b.to_u64() & 15) << 12) | (next << 6) | (line.byte(i + 2).to_u64() & 63)
+        return if (c >= 0x1100 && c < 0x1160) || (c >= 0x2E80 && c < 0xA4D0 && c != 0x303F) || (c >= 0xAC00 && c < 0xD7A4) || (c >= 0xF900 && c < 0xFB00) || (c >= 0xFE30 && c < 0xFE70) || (c >= 0xFF00 && c < 0xFF61) || (c >= 0xFFE0 && c < 0xFFE7) { 2 } else { 1 }
+    }
+    let c = ((b.to_u64() & 7) << 18) | (next << 12) | ((line.byte(i + 2).to_u64() & 63) << 6)
+    if (c >= 0x1F300 && c < 0x1FB00) || (c >= 0x20000 && c < 0x40000) { 2 } else { 1 }
+}
+
+/// The display column of byte `col`: tabs stop every [[TAB]] cells.
 pub fn display_col(line: str, col: u64) -> u64 {
     let x: u64 = 0
     for i in 0..lesser(col, line.len()) {
         let c = line.byte(i)
-        if c == '\t' { x += TAB - x % TAB } else if c < 128 || c >= 192 { x += 1 }
+        if c == '\t' { x += TAB - x % TAB } else if c < 128 { x += 1 } else { x += cells_at(line, i) }
     }
     x
 }
@@ -323,7 +339,7 @@ pub fn byte_col(line: str, want: u64) -> u64 {
         let c = line.byte(i)
         if c >= 128 && c < 192 { continue }
         if x >= want { return i }
-        x += if c == '\t' { TAB - x % TAB } else { 1 }
+        x += if c == '\t' { TAB - x % TAB } else { cells_at(line, i) }
     }
     line.len()
 }
