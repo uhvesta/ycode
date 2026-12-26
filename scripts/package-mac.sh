@@ -14,12 +14,14 @@ cd "$(dirname "$0")/.."
 case $(uname -sm) in
   "Darwin arm64")
     otool=otool
+    compile() { cc "$@"; }
     sign() { codesign --force --sign - "$1"; }
     pack() { ditto -c -k --keepParent "$1" "$2"; }
     ;;
   Linux*)
     otool=llvm-otool-19
-    sign() { rcodesign sign "$1" >/dev/null; }
+    compile() { scripts/cc "$@"; }
+    sign() { rcodesign sign "$1" >/dev/null 2>&1 || rcodesign sign "$1"; }
     pack() { (cd "$(dirname "$1")" && zip -qry "$2" "$(basename "$1")"); }
     ;;
   *) echo "This needs Linux, or a Mac with Apple silicon." >&2; exit 1 ;;
@@ -29,12 +31,11 @@ app=$PWD/dist/ycode.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 (cd app && blood build --release --target macos-arm64 -o "$app/Contents/MacOS/ycode-bin")
-cp packaging/mac/launch "$app/Contents/MacOS/ycode"
-chmod 755 "$app/Contents/MacOS/ycode"
+compile --target=arm64-apple-macosx15.0 -O1 -Wall -Werror -o "$app/Contents/MacOS/ycode" packaging/mac/start.c
 cp -R resources/. packaging/mac/icon.icns "$app/Contents/Resources/"
 rm -f "$app"/Contents/Resources/grammars/*.so
 install -d "$app/Contents/Resources/bin"
-install -m 755 packaging/mac/hold "$app/Contents/Resources/bin/hold"
+install -m 755 packaging/mac/hold packaging/mac/launch "$app/Contents/Resources/bin/"
 cp treesitter/vendor/tree-sitter/LICENSE "$app/Contents/Resources/grammars/licenses/tree-sitter"
 
 # The oldest macOS that the compiler built for.

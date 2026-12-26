@@ -1,16 +1,11 @@
 #!/bin/sh
-# What macOS starts, and what Homebrew links as `ycode`. The editor itself is ycode-bin.
+# What the app does on starting, as `ycode` too. MacOS/ycode runs this, and the editor is ycode-bin.
 #
 #   ycode [FILE | PROJECT | HOST:FOLDER]...   opens it; see ycode --help
 #   ycode --choose                            asks for a folder first
 set -u
 
-self=$0
-while [ -L "$self" ]; do
-  link=$(readlink "$self")
-  case $link in /*) self=$link ;; *) self=$(dirname "$self")/$link ;; esac
-done
-contents=$(cd "$(dirname "$self")/.." && pwd)
+contents=$(cd "$(dirname "$0")/../.." && pwd)
 export YCODE_RESOURCES="$contents/Resources"
 export YCODE_LAUNCHER="$contents/MacOS/ycode"
 last="$HOME/.config/ycode/last-project"
