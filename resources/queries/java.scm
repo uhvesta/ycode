@@ -14,10 +14,30 @@
 (method_invocation name: (identifier) @func)
 ((method_invocation object: (identifier) @type) (#match? @type "^[A-Z][a-z]"))
 ((identifier) @const (#match? @const "^[A-Z][A-Z0-9_]+$"))
-(annotation name: (identifier) @attribute)
-(marker_annotation) @attribute
-(package_declaration (scoped_identifier) @plain)
-(import_declaration (scoped_identifier) @plain)
+(escape_sequence) @character
+(annotation "@" @macro name: (_) @macro)
+(marker_annotation) @macro
+; What every file has to say steps back, so that what it does stands out.
+(package_declaration "package" @quiet (_) @quiet)
+(import_declaration ["import" "static"] @quiet)
+(import_declaration (_) @quiet)
+((import_declaration (scoped_identifier name: (identifier) @type)) (#match? @type "^[A-Z]"))
+(modifiers ["public" "private" "protected" "static" "final"] @quiet)
+";" @quiet
+[(true) (false) (null_literal)] @number
+; A field is coloured where the file uses one that it declares, unless a local has its name too.
+(field_declaration declarator: (variable_declarator name: (identifier) @field.name))
+(record_declaration parameters: (formal_parameters (formal_parameter name: (identifier) @field.name)))
+(local_variable_declaration declarator: (variable_declarator name: (identifier) @local.name))
+(method_declaration parameters: (formal_parameters (formal_parameter name: (identifier) @local.name)))
+(enhanced_for_statement name: (identifier) @local.name)
+(catch_formal_parameter name: (identifier) @local.name)
+(lambda_expression parameters: (identifier) @local.name)
+(inferred_parameters (identifier) @local.name)
+(resource name: (identifier) @local.name)
+(method_invocation object: (identifier) @field)
+(field_access object: (identifier) @field)
+(array_access array: (identifier) @field)
 (class_declaration name: (identifier) @decl.class)
 (record_declaration name: (identifier) @decl.struct)
 (interface_declaration name: (identifier) @decl.protocol)

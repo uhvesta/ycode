@@ -6,8 +6,13 @@ namespace ycode
 priv struct Meaning {
     tok: u8
     symbol: Option<Kind> = .None
-    /// A type or function the project may define: 1 a type, 2 a function.
+    /// A type or function the project may define: 1 a type, 2 a function. A name the file itself may
+    /// define: 3 a module, 4 a field.
     lookup: u8 = 0
+    /// What the file defines by this name, as in [[Meant.marks]]. It colours nothing.
+    defines: u8 = 0
+    /// The name is the last part of a quoted path.
+    path: bool = false
     skip: bool = false
 }
 
@@ -16,7 +21,7 @@ priv fn meaning_of(name: str) -> Meaning {
         ("plain", Meaning { tok: T_PLAIN }), ("comment", Meaning { tok: T_COMMENT }), ("doc", Meaning { tok: T_DOC }), ("mark", Meaning { tok: T_MARK }),
         ("string", Meaning { tok: T_STRING }), ("character", Meaning { tok: T_CHARACTER }), ("number", Meaning { tok: T_NUMBER }),
         ("keyword", Meaning { tok: T_KEYWORD }), ("preprocessor", Meaning { tok: T_PREPROCESSOR }), ("url", Meaning { tok: T_URL }),
-        ("attribute", Meaning { tok: T_ATTRIBUTE }), ("macro", Meaning { tok: T_MACRO }), ("const", Meaning { tok: T_CONST }), ("prop", Meaning { tok: T_VAR }),
+        ("attribute", Meaning { tok: T_ATTRIBUTE }), ("macro", Meaning { tok: T_MACRO }), ("quiet", Meaning { tok: T_QUIET }), ("const", Meaning { tok: T_CONST }), ("prop", Meaning { tok: T_VAR }),
         ("type", Meaning { tok: T_TYPE, lookup: 1 }), ("type.builtin", Meaning { tok: T_TYPE_SYSTEM }),
         ("func", Meaning { tok: T_FUNC, lookup: 2 }), ("func.builtin", Meaning { tok: T_FUNC_SYSTEM }),
         ("decl.struct", Meaning { tok: T_DECL_TYPE, symbol: .Some(.Struct) }), ("decl.class", Meaning { tok: T_DECL_TYPE, symbol: .Some(.Class) }),
@@ -25,9 +30,114 @@ priv fn meaning_of(name: str) -> Meaning {
         ("decl.func", Meaning { tok: T_DECL_OTHER, symbol: .Some(.Function) }), ("decl.method", Meaning { tok: T_DECL_OTHER, symbol: .Some(.Method) }),
         ("decl.prop", Meaning { tok: T_DECL_OTHER, symbol: .Some(.Property) }), ("decl.case", Meaning { tok: T_DECL_OTHER, symbol: .Some(.Case) }),
         ("decl.const", Meaning { tok: T_DECL_OTHER, symbol: .Some(.Constant) }), ("decl.target", Meaning { tok: T_STRING, symbol: .Some(.Target) }),
+        ("module", Meaning { tok: T_TYPE_SYSTEM, lookup: 3 }), ("field", Meaning { tok: T_VAR, lookup: 4 }),
+        ("module.name", Meaning { tok: T_PLAIN, defines: MODULE }), ("module.path", Meaning { tok: T_PLAIN, defines: MODULE, path: true }),
+        ("field.name", Meaning { tok: T_PLAIN, defines: FIELD }), ("local.name", Meaning { tok: T_PLAIN, defines: LOCAL }),
     ]
     for (n, m) in table { if n == name { return m } }
     Meaning { tok: T_PLAIN, skip: true }
+}
+
+/// Below every row.
+priv const NO_ROW: u64 = 0xFFFF_FFFF_FFFF
+
+priv const MODULE: u8 = 1
+priv const FIELD: u8 = 2
+priv const LOCAL: u8 = 4
+
+/// A name that a file defines, and the row it does so on.
+@derive(Eq)
+priv struct Defined { name: str, line: u64, what: u8 }
+
+/// What the modules, fields and locals of one file are, by which it colours their uses.
+priv struct Meant {
+    rows: Vec<Defined> = []
+    names: Names
+    /// For each name, every way the file defines it: [[MODULE]], [[FIELD]] and [[LOCAL]], added.
+    marks: Vec<u8> = []
+}
+
+priv fn Meant.new() -> Meant { Meant { names: Names.new() } }
+
+priv fn Meant.mark(h: Meant, name: [u8]) -> u8 { match h.names.find(name) { .Some(i) => h.marks[i.to_u64()], .None => 0 } }
+
+/// Whether a use of `name` is of a module (3) or a field (4) that the file defines.
+priv fn Meant.has(h: Meant, name: [u8], lookup: u8) -> bool {
+    let m = h.mark(name)
+    if lookup == 3 { m & MODULE != 0 } else { m & FIELD != 0 && m & LOCAL == 0 }
+}
+
+/// Moves the names after rows `from..old_to`, which are `from..to` now.
+priv fn Meant.shift(mut h: Meant, from: u64, to: u64, old_to: u64) {
+    for i in 0..h.rows.len() {
+        let line = h.rows[i].line
+        if line >= old_to { h.rows[i].line = line + to - old_to } else if line >= from { h.rows[i].line = from }
+    }
+}
+
+/// Puts `fresh` in place of what rows `from..old_to` defined. Returns the names that mean something
+/// else now.
+priv fn Meant.take(mut h: Meant, from: u64, to: u64, old_to: u64, move fresh: Vec<Defined>) -> Vec<str> {
+    let same = true
+    let n: u64 = 0
+    for r in h.rows {
+        if r.line < from || r.line >= old_to { continue }
+        if n >= fresh.len() || fresh[n].name != r.name || fresh[n].what != r.what { same = false; break }
+        n += 1
+    }
+    if same && n == fresh.len() && to == old_to {
+        let k: u64 = 0
+        for i in 0..h.rows.len() { if h.rows[i].line >= from && h.rows[i].line < old_to { h.rows[i].line = fresh[k].line; k += 1 } }
+        return []
+    }
+    let old = std.mem.replace(mut h.rows, [])
+    let after: Vec<Defined> = []
+    let gone: Vec<str> = []
+    for r in move old {
+        if r.line < from { h.rows.push(move r) } else if r.line >= old_to { r.line = r.line + to - old_to; after.push(move r) } else { gone.push(r.name.clone()) }
+    }
+    let come: Vec<str> = []
+    for r in move fresh { come.push(r.name.clone()); h.rows.push(move r) }
+    for r in move after { h.rows.push(move r) }
+    if same && n == come.len() { return [] }
+    let before = std.mem.replace(mut h.names, Names.new())
+    let marks = std.mem.replace(mut h.marks, [])
+    for r in h.rows {
+        let i = h.names.take(std.bytes.of_str(r.name)).to_u64()
+        while h.marks.len() <= i { h.marks.push(0) }
+        h.marks[i] = h.marks[i] | r.what
+    }
+    let out: Vec<str> = []
+    for name in gone { if !come.contains(name) { come.push(name.clone()) } }
+    for name in come {
+        let was: u8 = match before.find(std.bytes.of_str(name)) { .Some(i) => marks[i.to_u64()], .None => 0 }
+        if was != h.mark(std.bytes.of_str(name)) && !out.contains(name) { out.push(name.clone()) }
+    }
+    out
+}
+
+/// The name that a Go import goes by: `yaml` for `"gopkg.in/yaml.v3"`, `chi` for `"x.dev/chi/v5"`.
+pub fn module_of(path: str) -> str {
+    let last: str = ""
+    if path.len() < 3 { return "" }
+    for part in path[1..path.len() - 1].clone().split("/") {
+        let version = part.len() > 1 && part.byte(0) == 'v' && part.byte(1) >= '0' && part.byte(1) <= '9'
+        if !part.is_empty() && !(version && !last.is_empty()) { last = part.clone() }
+    }
+    if (try last.find(".v")).ok() is .Some(i) { last = last[0..i].clone() }
+    if last.starts_with("go-") { last[3..last.len()].clone() } else { last }
+}
+
+/// Whether `word` stands by itself somewhere in `bytes`.
+priv fn has_word(bytes: [u8], word: [u8]) -> bool {
+    let n = word.len()
+    if n == 0 || n > bytes.len() { return false }
+    let i: u64 = 0
+    while i + n <= bytes.len() {
+        if bytes[i] == word[0] && (i == 0 || !word_byte(bytes[i - 1])) && bytes[i..i + n] == word && (i + n == bytes.len() || !word_byte(bytes[i + n])) { return true }
+        i += 1
+    }
+    false
 }
 
 /// A grammar and its query, which languages such as Bazel and Starlark share.
@@ -51,8 +161,8 @@ pub struct Syntax {
     pub langs: Vec<Lang> = []
     /// The fences seen last, and their colours, so that only one that changed is read again.
     priv fenced: Vec<(str, Vec<str>, Vec<Vec<Span>>)> = []
-    /// The open files' trees.
-    priv held: Vec<(str, ts.Held)> = []
+    /// The open files' trees, and the names that each defines.
+    priv held: Vec<(str, ts.Held, Meant)> = []
 }
 
 /// New colours and symbols for rows `from..to`, which stand where `from..old_to` did.
@@ -136,7 +246,8 @@ pub fn Syntax.is_late(x: Syntax) -> bool needs { ts.Sys } { x.held.any({ h => h.
 pub fn Syntax.read(mut x: Syntax, lang: Lang, lines: Vec<str>, index: Index) -> (Vec<Vec<Span>>, Vec<Symbol>) needs { ts.Sys, std.sys.Fs } {
     if lang.prose { return x.read_page(lines, index) }
     let t = ts.Held.new()
-    let p = x.paint(lang, t, lines, 0, index)
+    let meant = Meant.new()
+    let p = x.paint(lang, t, lines, 0, index, mut meant)
     t.drop()
     if !lang.under.is_empty() { x.lay_under(lang, lines, mut p.spans, index) }
     (p.spans, p.symbols)
@@ -166,15 +277,17 @@ pub fn Syntax.follow(mut x: Syntax, lang: Lang, path: str, lines: Vec<str>, had:
         return Paint { from: 0, to: lines.len(), old_to: had, spans, symbols }
     }
     let at = x.held.find_index({ h => h.0 == path })
-    let t = match at {
-        .Some(i) => x.held[i].1
+    let i = match at {
+        .Some(i) => i
         .None => {
-            let fresh = ts.Held.new()
-            x.held.push((path.clone(), fresh))
-            fresh
+            x.held.push((path.clone(), ts.Held.new(), Meant.new()))
+            x.held.len() - 1
         }
     }
-    x.paint(lang, t, lines, had, index)
+    let meant = std.mem.replace(mut x.held[i].2, Meant.new())
+    let p = x.paint(lang, x.held[i].1, lines, had, index, mut meant)
+    x.held[i].2 = move meant
+    p
 }
 
 /// Colours Markdown, and each fence as the language it names.
@@ -200,7 +313,8 @@ priv fn Syntax.read_page(mut x: Syntax, lines: Vec<str>, index: Index) -> (Vec<V
 /// Colours what is between a template's `{{ }}` as the language it writes.
 priv fn Syntax.lay_under(mut x: Syntax, lang: Lang, lines: Vec<str>, mut spans: Vec<Vec<Span>>, index: Index) needs { ts.Sys, std.sys.Fs } {
     let t = ts.Held.new()
-    let p = x.paint(Lang { id: lang.under.clone(), grammar: lang.under.clone(), query: lang.under.clone(), under: "", ..lang.clone() }, t, without_marks(lines), 0, index)
+    let meant = Meant.new()
+    let p = x.paint(Lang { id: lang.under.clone(), grammar: lang.under.clone(), query: lang.under.clone(), under: "", ..lang.clone() }, t, without_marks(lines), 0, index, mut meant)
     t.drop()
     for i in 0..lines.len() {
         let over = Vec.filled<u8>(lines[i].len(), T_PLAIN)
@@ -257,7 +371,7 @@ pub fn Syntax.keep(mut x: Syntax, open: Vec<str>) needs { ts.Sys } {
     x.held.retain { h => open.contains(h.0) }
 }
 
-priv fn Syntax.paint(mut x: Syntax, lang: Lang, t: ts.Held, lines: Vec<str>, had: u64, index: Index) -> Paint needs { ts.Sys, std.sys.Fs } {
+priv fn Syntax.paint(mut x: Syntax, lang: Lang, t: ts.Held, lines: Vec<str>, had: u64, index: Index, mut meant: Meant) -> Paint needs { ts.Sys, std.sys.Fs } {
     let at = x.need(lang, x.patience)
     let text = std.text.Builder.new()
     let starts = Vec.with_capacity<u64>(lines.len())
@@ -282,6 +396,7 @@ priv fn Syntax.paint(mut x: Syntax, lang: Lang, t: ts.Held, lines: Vec<str>, had
             if touched.late {
                 let old_to = (to + had).saturating_sub(lines.len())
                 if old_to < from { return Paint { from: 0, to: 0, old_to: 0, spans: [], symbols: [] } }
+                meant.shift(from, to, old_to)
                 let widths: Vec<u64> = []
                 for i in from..to { widths.push(lines[i].len()) }
                 let tail = (starts[to - 1] + lines[to - 1].len()).saturating_sub(touched.to.to_u64())
@@ -289,6 +404,24 @@ priv fn Syntax.paint(mut x: Syntax, lang: Lang, t: ts.Held, lines: Vec<str>, had
             }
             let end = if to < starts.len() { starts[to] } else { bytes.len() }
             caps = t.captures(starts[from].to_u32(), end.to_u32())
+            if x.loaded[at].meanings.any({ m => m.defines > 0 }) {
+                let fresh: Vec<Defined> = []
+                for c in caps {
+                    let m = x.loaded[at].meanings[c.name.to_u64()]
+                    if m.defines == 0 || c.start.to_u64() < starts[from] || c.start.to_u64() >= end { continue }
+                    let name = std.text.from_utf8_lossy(bytes[c.start.to_u64()..lesser(c.end.to_u64(), bytes.len())])
+                    fresh.push(Defined { name: if m.path { module_of(name) } else { name }, line: line_of(starts, c.start.to_u64()), what: m.defines })
+                }
+                let whole = from == 0 && to == lines.len()
+                let old_to: u64 = if whole { NO_ROW } else { to + had - lines.len() }
+                let changed = meant.take(from, if whole { NO_ROW } else { to }, old_to, move fresh)
+                // A name that means something else now is looked for in the rows that didn't change.
+                if !whole && changed.any({ w => has_word(bytes[0..starts[from]], std.bytes.of_str(w)) || has_word(bytes[end..bytes.len()], std.bytes.of_str(w)) }) {
+                    from = 0
+                    to = lines.len()
+                    caps = t.captures(0, bytes.len().to_u32())
+                }
+            }
         }
     }
     let base = starts[from]
@@ -296,11 +429,13 @@ priv fn Syntax.paint(mut x: Syntax, lang: Lang, t: ts.Held, lines: Vec<str>, had
     let toks = Vec.filled<u8>(end - base, T_PLAIN)
     for c in caps {
         let m = x.loaded[at].meanings[c.name.to_u64()]
-        if m.skip { continue }
+        if m.skip || m.defines > 0 { continue }
         let a = c.start.to_u64()
         let b = lesser(c.end.to_u64(), bytes.len())
         let tok = m.tok
-        if m.lookup > 0 {
+        if m.lookup > 2 {
+            if !meant.has(bytes[a..b], m.lookup) { continue }
+        } else if m.lookup > 0 {
             if index.declares(bytes[a..b]) != m.lookup { tok = if m.lookup == 1 { T_TYPE_SYSTEM } else { T_FUNC_SYSTEM } }
         }
         // A long comment can start above these rows and end below them.

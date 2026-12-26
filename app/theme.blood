@@ -24,9 +24,11 @@ pub const T_VAR: u8 = 18
 pub const T_VAR_SYSTEM: u8 = 19
 pub const T_MACRO: u8 = 20
 pub const T_MARK: u8 = 21
-pub const TOKENS: u64 = 22
+/// What every file has to say. Xcode has no key for it, so [[Theme.parse]] works it out.
+pub const T_QUIET: u8 = 22
+pub const TOKENS: u64 = 23
 
-/// The `xcode.syntax.*` key behind each token class, in order.
+/// The `xcode.syntax.*` key behind each token class before [[T_QUIET]], in order.
 priv const SYNTAX_KEYS: [str; 22] = [
     "plain", "comment", "comment.doc", "string", "character", "number", "keyword", "preprocessor", "url", "attribute",
     "declaration.type", "declaration.other", "identifier.type", "identifier.type.system", "identifier.function",
@@ -93,7 +95,7 @@ pub fn Theme.parse(name: str, text: str) -> Theme fails { NotATheme } {
         let color = parse_color(value)
         let syntax = key.starts_with("xcode.syntax.")
         if syntax {
-            for i in 0..TOKENS {
+            for i in 0..SYNTAX_KEYS.len() {
                 if key[13..] != SYNTAX_KEYS[i] { continue }
                 match color {
                     .Some(c) => {
@@ -122,6 +124,9 @@ pub fn Theme.parse(name: str, text: str) -> Theme fails { NotATheme } {
     }
     // Flattened here, since the renderer would blend a translucent colour in linear light.
     for i in 0..TOKENS { t.colors[i] = tint(t.bg, t.colors[i].with_alpha(1.0), t.colors[i].a) }
+    // Between plain text and a comment. A theme that sets marks apart has such a colour already.
+    let mark = t.colors[T_MARK.to_u64()]
+    t.colors[T_QUIET.to_u64()] = if mark != t.colors[T_COMMENT.to_u64()] && mark != gray { mark } else { tint(t.bg, t.colors[T_PLAIN.to_u64()], 0.7) }
     if !has_bg || !has_plain { fail NotATheme { name: name.clone() } }
     t
 }

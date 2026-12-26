@@ -168,6 +168,9 @@ Nothing about a language is in the code.
 - **Languages:** `resources/languages.json` names each one's extensions, the programs in a script's
   `#!` line, grammar, query, server, and build, run and test commands. A new language is an entry
   there, a grammar library in `resources/grammars/` and a query in `resources/queries/`.
+- **Colours:** a query's captures are Xcode's token classes, plus `@quiet` for what every file has to
+  say, such as Go's `if err != nil` and Java's `public static final`. `@module` and `@field` colour a
+  name only where its file imports or declares it.
 - **Build, run and test:** an `ycode.json` at the top of a project replaces the language's commands. Each is
   a shell command, and one that is left out stays as it was. With breakpoints set, ⌘R still starts the
   language's debugger.
