@@ -35,6 +35,31 @@ priv fn take_review(mut s: State, move source: Source, move files: Vec<FileDiff>
     s.completion = .None
     fx.run(.ColourReview)
     if one is .Some(f) { fx.run(.WholeFile(f)) }
+    regrow(mut s)
+    if !s.wanted.is_empty() {
+        let path = std.mem.replace(mut s.wanted, "")
+        let at: Option<u64> = match s.review { .Some(r) => r.files.find_index({ f => f.path == path }), .None => .None }
+        if at is .Some(f) { show_alone(mut s, f, mut fx) }
+    }
+}
+
+/// Puts the tree of changed files beside the review.
+priv fn show_twigs(mut s: State) {
+    if s.frame is .Window { s.show_navigator = true }
+    if s.navigator != 1 { s.navigator = 1; s.list_scroll = 0.0 }
+}
+
+/// Shows a file alone and whole.
+priv fn show_alone(mut s: State, f: u64, mut fx: tca.Effect<Action, Request>) {
+    let n = match s.review { .Some(r) => r.files.len(), .None => 0 }
+    if f >= n { return }
+    s.reviewing = true
+    s.focus = .Editor
+    rework(mut s) { mut r => r.draft = .None; r.only = .Some(f); r.at = 0; r.scroll = 0.0 }
+    rework(mut s) { mut r => first_change(mut r) }
+    fx.run(.WholeFile(f))
+    regrow(mut s)
+    show_selected(mut s)
 }
 
 /// Works on the review and lays it out again.
@@ -75,13 +100,7 @@ priv fn drafting(s: State) -> bool { match s.review { .Some(r) => r.draft is .So
 priv fn show_file(mut s: State, f: u64, mut fx: tca.Effect<Action, Request>) {
     let h = s.editor_height()
     let one = match s.review { .Some(r) => f < r.files.len() && r.only is .Some(_), .None => false }
-    if one {
-        rework(mut s) { mut r => r.only = .Some(f); r.at = 0; r.scroll = 0.0 }
-        fx.run(.WholeFile(f))
-        rework(mut s) { mut r => first_change(mut r) }
-        show_selected(mut s)
-        return
-    }
+    if one { show_alone(mut s, f, mut fx); return }
     change(mut s.review) { mut r =>
         let .Some(i) = r.placed.find_index({ p => p.what == Band.File(f) }) else { return }
         r.scroll = clamp_scroll(r.placed[i].y, r.height() + h * 0.3, h)
@@ -109,6 +128,7 @@ priv fn show_one(mut s: State, on: bool, mut fx: tca.Effect<Action, Request>) {
         r.settle_side()
     }
     if on { fx.run(.WholeFile(f)) }
+    regrow(mut s)
     show_selected(mut s)
 }
 
@@ -287,7 +307,7 @@ pub const STRIP: f32 = 13.0
 priv fn close_review(mut s: State) {
     s.reviewing = false
     // Comments are kept for when it opens again; without any, nothing is lost.
-    if s.review is .Some(r) && r.notes.is_empty() { s.review = .None }
+    if s.review is .Some(r) && r.notes.is_empty() { s.review = .None; regrow(mut s) }
 }
 
 /// The comments, for the host's session or the clipboard.
@@ -307,6 +327,9 @@ pub fn State.review_gutter(s: State) -> f32 {
     let split = match s.review { .Some(r) => r.split, .None => false }
     if split { 58.0 } else { 100.0 }
 }
+
+/// Whether the tree has the commit's message over it.
+pub fn State.commits(s: State) -> bool { !s.changes.is_empty() && (match s.review { .Some(r) => r.source is .Working, .None => true }) }
 
 /// The files that Commit would take.
 pub fn State.staged(s: State) -> Vec<str> {

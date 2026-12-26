@@ -151,7 +151,11 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         .PickScheme => summon(mut s, .Scheme)
         .FocusOn(f) => s.focus = f
         .ReviewPress { x, y, clicks } => press_review(mut s, x, y, clicks, mut fx)
-        .ReviewFile(f) => show_file(mut s, f, mut fx)
+        .ReviewFile(f) => show_alone(mut s, f, mut fx)
+        .ReviewPath(path) => show_change(mut s, path, mut fx)
+        .ReviewHunk { file, row } => show_hunk(mut s, file, row, mut fx)
+        .AllFiles => { s.reviewing = s.review is .Some(_); show_one(mut s, false, mut fx) }
+        .Turn { path, open } => turn(mut s, path, open)
         .Viewed(f) => mark_viewed(mut s, f, mut fx)
         .ReviewSplit(on) => {
             rework(mut s) { mut r => r.split = on; r.settle_side() }
@@ -178,19 +182,26 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         .StageFile(path) => if s.left_out.contains(path) { s.left_out.retain { p => p != path } } else { s.left_out.push(move path) }
         .Patch { name, text } => {
             let files = parse_diff(text)
-            if files.is_empty() { s.console.push("$name holds no patch"); s.show_console() } else { take_review(mut s, .Patch(name), move files, mut fx) }
+            if files.is_empty() { s.console.push("$name holds no patch"); s.show_console() } else { sort_tree(mut files); show_twigs(mut s); take_review(mut s, .Patch(name), move files, mut fx) }
         }
         .ReviewOf(source) => {
             let split = match s.review { .Some(r) => r.split, .None => false }
             s.review = .Some(Review { source: source.clone(), split })
             s.reviewing = true
+            show_twigs(mut s)
+            regrow(mut s)
             s.focus = .Editor
             fx.run_as("review", .Review(move source))
         }
         .Commit => commit(mut s, mut fx)
         .Reviewed { source, files } => {
             // One that was closed while git worked stays closed.
-            if s.review is .Some(r) && r.source == source { take_review(mut s, move source, move files, mut fx) }
+            if s.review is .Some(r) && r.source == source {
+                let on = s.reviewing
+                take_review(mut s, move source, move files, mut fx)
+                // The tree can want it while a file is on show.
+                s.reviewing = on
+            }
         }
         .DiffColoured { file, spans } => change(mut s.review) { mut r =>
             if file < r.files.len() && r.files[file].rows.len() == spans.len() {
@@ -394,7 +405,9 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         }
         .Changed(list) => {
             s.changes = move list
-            if s.reviewing && s.review is .Some(r) && !(r.source is .Patch(_)) { fx.run_as("review", .Review(r.source.clone())) }
+            s.changes.sort_by { a, b => tree_key(a.path).cmp(tree_key(b.path)) }
+            if s.review is .None { regrow(mut s) }
+            if (s.reviewing || s.show_navigator && s.navigator == 1) && s.review is .Some(r) && !(r.source is .Patch(_)) { fx.run_as("review", .Review(r.source.clone())) }
         }
         .ShowReport(i) => if i < s.reports.len() {
             s.show_console()
@@ -1550,6 +1563,7 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
                 s.list_scroll = 0.0
             }
             if i == 3 { s.focus = .Search }
+            if i == 1 && !s.reviewing && s.review is .Some(r) && !(r.source is .Patch(_)) { fx.run_as("review", .Review(r.source.clone())) }
         }
         .ToggleNavigator => s.show_navigator = !s.show_navigator
         .ToggleInspector => s.show_inspector = !s.show_inspector
@@ -1726,6 +1740,8 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
         .Review => if s.reviewing { close_review(mut s) } else {
             if s.review is .None { s.review = .Some(Review { source: .Working }) }
             s.reviewing = true
+            show_twigs(mut s)
+            regrow(mut s)
             s.focus = .Editor
             if s.review is .Some(r) && !(r.source is .Patch(_)) { fx.run_as("review", .Review(r.source.clone())) }
         }

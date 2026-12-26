@@ -1,0 +1,300 @@
+/// The tree of changed files beside a review: folders, their files, and each file's hunks.
+namespace ycode
+
+@derive(Copy, Eq, Show)
+pub enum Leaf {
+    /// Every file, one after another.
+    All
+    Folder
+    /// A file of the review, or of the changes when no review is open.
+    File(u64)
+    Hunk { file: u64, row: u64 }
+}
+
+/// A row of the tree. `path` is what opens and closes it.
+@derive(Eq, Show)
+pub struct Twig { pub what: Leaf, pub depth: u64, pub name: str, pub path: str = "", pub open: bool = false }
+
+/// More hunks than this stay closed until their file is looked at.
+priv const MANY_HUNKS: u64 = 40
+
+/// Sorts paths as a tree shows them: in each folder, its folders before its files.
+pub fn tree_key(path: str) -> str {
+    let out = std.text.Builder.new()
+    let parts = path.split("/")
+    for i in 0..parts.len() { out.push_str(if i + 1 < parts.len() { "0${parts[i]}/" } else { "1${parts[i]}" }) }
+    out.finish()
+}
+
+pub fn sort_tree(mut files: Vec<FileDiff>) { files.sort_by { a, b => tree_key(a.path).cmp(tree_key(b.path)) } }
+
+/// Whether something in the tree is open: as it was last left, or else as `usual`.
+priv fn is_turned(turned: Vec<(str, bool)>, path: str, usual: bool) -> bool {
+    match turned.find_index({ t => t.0 == path }) { .Some(i) => turned[i].1, .None => usual }
+}
+
+/// The path of a change from the repository's folder, as git writes it.
+pub fn State.from_top(s: State, path: str) -> str {
+    let top = if s.top.is_empty() { s.root.clone() } else { s.top.clone() }
+    if path.starts_with("$top/") { path[top.len() + 1..].clone() } else { path.clone() }
+}
+
+/// Makes the tree again, after the files or what is open changed.
+pub fn regrow(mut s: State) {
+    let out: Vec<Twig> = []
+    let paths: Vec<str> = []
+    let hunks: Vec<Vec<Twig>> = []
+    if s.review is .Some(r) {
+        let all: u64 = 0
+        for f in r.files { for row in f.rows { if row.kind is .Hunk { all += 1 } } }
+        for f in 0..r.files.len() {
+            paths.push(r.files[f].path.clone())
+            let kids: Vec<Twig> = []
+            let on = r.only is .Some(o) && o == f
+            if is_turned(s.turned, r.files[f].path, on || all <= MANY_HUNKS) {
+                let rows = r.files[f].rows
+                for i in 0..rows.len() { if rows[i].kind is .Hunk { kids.push(Twig { what: .Hunk { file: f, row: i }, depth: 0, name: hunk_name(rows, i) }) } }
+            }
+            hunks.push(kids)
+        }
+    } else {
+        for x in s.changes { paths.push(s.from_top(x.path)); hunks.push([]) }
+    }
+    if s.review is .Some(_) && paths.len() > 0 { out.push(Twig { what: .All, depth: 0, name: "All Changes" }) }
+    grow(mut out, s.turned, paths, hunks, 0, paths.len(), 0, 0)
+    s.twigs = move out
+}
+
+/// Adds the files `from..to`, which are all in one folder whose path is `skip` bytes long.
+priv fn grow(mut out: Vec<Twig>, turned: Vec<(str, bool)>, paths: Vec<str>, hunks: Vec<Vec<Twig>>, from: u64, to: u64, skip: u64, depth: u64) {
+    let i = from
+    while i < to {
+        let rest = paths[i][skip..].clone()
+        let .Some(cut) = (try rest.find("/")).ok() else {
+            out.push(Twig { what: .File(i), depth, name: rest, path: paths[i].clone(), open: !hunks[i].is_empty() })
+            for k in hunks[i] { out.push(Twig { depth: depth + 1, ..k.clone() }) }
+            i += 1
+            continue
+        }
+        let end = skip + cut + 1
+        let n = i
+        while n < to && paths[n].starts_with(paths[i][0..end]) { n += 1 }
+        // A folder that holds one folder and nothing else is one row with it.
+        loop {
+            let .Some(more) = (try paths[i][end..].find("/")).ok() else { break }
+            if !paths[n - 1].starts_with(paths[i][0..end + more + 1]) { break }
+            end += more + 1
+        }
+        let path = paths[i][0..end].clone()
+        let open = is_turned(turned, path, true)
+        out.push(Twig { what: .Folder, depth, name: paths[i][skip..end - 1].clone(), path, open })
+        if open { grow(mut out, turned, paths, hunks, i, n, end, depth + 1) }
+        i = n
+    }
+}
+
+/// What to call a hunk: the first line it changes that says something.
+priv fn hunk_name(rows: Vec<DiffRow>, at: u64) -> str {
+    let best = ""
+    let most: u64 = 0
+    let i = at + 1
+    while i < rows.len() && !(rows[i].kind is .Hunk) {
+        let t = rows[i].text.trim()
+        if !(rows[i].kind is .Same) && !t.is_empty() {
+            let says = t.len() > 2 && !(t.starts_with("//") || t.starts_with("#") || t.starts_with("/*") || t.starts_with("*") || t.starts_with("--"))
+            // What came is better than what went.
+            let worth: u64 = (if says { 3 } else { 1 }) + (if rows[i].kind is .New { 1 } else { 0 })
+            if worth > most { most = worth; best = t.clone() }
+            if most == 4 { break }
+        }
+        i += 1
+    }
+    if best.is_empty() { "Blank lines" } else { best }
+}
+
+/// The first line that a hunk changes: which side it is on, its number there, and what kinds the hunk has.
+pub fn hunk_start(rows: Vec<DiffRow>, at: u64) -> (bool, u64, bool, bool) {
+    let first: Option<(bool, u64)> = .None
+    let gone = false
+    let new = false
+    let i = at + 1
+    while i < rows.len() && !(rows[i].kind is .Hunk) {
+        if rows[i].kind is .Gone { gone = true; if first is .None { first = .Some((true, rows[i].old)) } }
+        if rows[i].kind is .New { new = true; if first is .None || first is .Some((true, _)) { first = .Some((false, rows[i].new)) } }
+        i += 1
+    }
+    let (old, line) = first ?? (false, 1)
+    (old, line, gone, new)
+}
+
+/// The hunk that the selected line is in, or the last before it.
+pub fn Review.hunk_at(r: Review) -> Option<(u64, u64)> {
+    let .Some((f, i, left)) = r.selected() else { return .None }
+    let n = if left { r.rows(f)[i].old } else { r.rows(f)[i].new }
+    let best: Option<u64> = .None
+    let rows = r.files[f].rows
+    for k in 0..rows.len() {
+        if !(rows[k].kind is .Hunk) { continue }
+        if best is .Some(_) && (if left { rows[k].old } else { rows[k].new }) > n { break }
+        best = .Some(k)
+    }
+    match best { .Some(k) => .Some((f, k)), .None => .None }
+}
+
+/// Opens or closes a row of the tree.
+pub fn turn(mut s: State, path: str, open: bool) {
+    s.turned.retain { t => t.0 != path }
+    s.turned.push((path.clone(), open))
+    regrow(mut s)
+}
+
+/// Shows the file of a hunk alone, with the hunk in sight.
+priv fn show_hunk(mut s: State, f: u64, row: u64, mut fx: tca.Effect<Action, Request>) {
+    let at: Option<(str, bool, u64)> = match s.review {
+        .Some(r) => if f < r.files.len() && row < r.files[f].rows.len() { let (old, line, _, _) = hunk_start(r.files[f].rows, row); .Some((r.files[f].path.clone(), old, line)) } else { .None }
+        .None => .None
+    }
+    if at is .None { return }
+    show_alone(mut s, f, mut fx)
+    change(mut s.review) { mut r => r.return_to(at); r.settle_side() }
+    show_selected(mut s)
+}
+
+/// Shows one of the changed files alone, comparing it first if no review is open.
+priv fn show_change(mut s: State, path: str, mut fx: tca.Effect<Action, Request>) {
+    s.wanted = path.clone()
+    if s.review is .None { reduce(mut s, .Command(.Review), mut fx) }
+}
+
+/// How tall the tree is.
+pub fn State.twig_height(s: State) -> f32 { s.twigs.len().to_f32() * TWIG }
+pub const TWIG: f32 = 23.0
+
+// ---- Drawing
+
+pub fn twig_list(s: State, c: Chrome, mut v: ui.View<Action>) {
+    let at: Option<u64> = if s.reviewing { match s.review { .Some(r) => r.file_of(r.at), .None => .None } } else { .None }
+    let hunk: Option<(u64, u64)> = if s.reviewing { match s.review { .Some(r) => r.hunk_at(), .None => .None } } else { .None }
+    let alone = match s.review { .Some(r) => r.only is .Some(_), .None => false }
+    let working = match s.review { .Some(r) => r.source is .Working, .None => true }
+    v.col("changes", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }), pad: ui.Insets { top: 6.0 } }) { mut v =>
+        for i in 0..s.twigs.len() {
+            if !s.lists(i.to_f32() * TWIG, TWIG) { continue }
+            let t = s.twigs[i].clone()
+            let x = 10.0 + t.depth.to_f32() * 12.0
+            let hover = v.style(ui.Style { hover_bg: .Some(c.hover) })
+            v.row_ix(i, ui.Box { w: .Fill, h: fixed(TWIG), style: hover }) { mut v =>
+                match t.what {
+                    .All => all_row(s, c, s.reviewing && !alone, mut v)
+                    .Folder => {
+                        folder_icon(mut v, x + 14.0, 5.0, 12.0, c.folder)
+                        let font = ink(12.0, 0)
+                        write(mut v, x + 33.0, 0.0, NAVIGATOR, TWIG, fit(mut v, t.name, NAVIGATOR - x - 46.0, font), c.text, font)
+                    }
+                    .File(f) => file_row(s, c, f, t, x, at == .Some(f), alone, working, mut v)
+                    .Hunk { file, row } => hunk_row(s, c, file, row, t, x, hunk == .Some((file, row)), mut v)
+                }
+                let opens = match t.what { .Folder => true, .File(f) => match s.review { .Some(r) => r.files[f].rows.len() > 0, .None => false }, _ => false }
+                if opens {
+                    v.spacer("in", fixed(x - 3.0), .Fill)
+                    v.row("chevron", ui.Box { w: fixed(16.0), h: .Fill, align: .Center, justify: .Center }) { mut v => icon(mut v, "i", if t.open { .ChevronDown } else { .ChevronRight }, 9.0, if at == (match t.what { .File(f) => .Some(f), _ => .None }) && alone { WHITE } else { c.dim }) }
+                    v.on_click(.Turn { path: t.path.clone(), open: !t.open })
+                    v.describe(0, if t.open { "Close ${t.name}" } else { "Open ${t.name}" })
+                } else { v.spacer("pad", fixed(1.0), .Fill) }
+                if t.what is .File(_) && working {
+                    v.space()
+                    let path = s.in_project(t.path)
+                    v.row("take", ui.Box { w: fixed(26.0), h: .Fill }) { mut v =>
+                        let on = !s.left_out.contains(path)
+                        outline(mut v, 4.0, 5.0, 13.0, 13.0, if on { c.accent } else { c.pill }, c.faint, 3.0)
+                        if on { write_center(mut v, 0.0, 5.0, 21.0, 13.0, "✓", WHITE, 9.5, 3) }
+                        v.spacer("pad", fixed(1.0), .Fill)
+                    }
+                    v.on_click(.StageFile(path.clone()))
+                    v.describe(0, "Take ${base_name(path)} into the Commit")
+                }
+            }
+            match t.what {
+                .All => v.on_click(.AllFiles)
+                .Folder => v.on_click(.Turn { path: t.path.clone(), open: !t.open })
+                .File(f) => if s.review is .Some(_) { v.on_click(.ReviewFile(f)) } else { v.on_click(.ReviewPath(t.path.clone())) }
+                .Hunk { file, row } => v.on_click(.ReviewHunk { file, row })
+            }
+            v.describe(0, t.name)
+        }
+    }
+    v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.ScrollList(dy)), _ => .Pass } }
+}
+
+/// Paints how many lines came and went up to `right`, and returns where that starts.
+priv fn tally(mut v: ui.View<Action>, c: Chrome, right: f32, added: u64, removed: u64, white: bool) -> f32 {
+    let font = ink(10.5, 0)
+    let x = right
+    if removed > 0 {
+        let t = "−$removed"
+        let w = v.measure_text(t, font)
+        x -= w
+        write(mut v, x, 0.0, w + 4.0, TWIG, t, if white { WHITE } else { c.error }, font)
+        x -= 5.0
+    }
+    if added > 0 {
+        let t = "+$added"
+        let w = v.measure_text(t, font)
+        x -= w
+        write(mut v, x, 0.0, w + 4.0, TWIG, t, if white { WHITE } else { c.ok }, font)
+    }
+    x
+}
+
+priv fn all_row(s: State, c: Chrome, on: bool, mut v: ui.View<Action>) {
+    if on { fill(mut v, 8.0, 0.0, NAVIGATOR - 17.0, TWIG, c.row, 5.0) }
+    let added: u64 = 0
+    let removed: u64 = 0
+    if s.review is .Some(r) { for f in r.files { added += f.added; removed += f.removed } }
+    write(mut v, 16.0, 0.0, 150.0, TWIG, "All Changes", if on { WHITE } else { c.text }, ink(12.0, 2))
+    let _ = tally(mut v, c, NAVIGATOR - 18.0, added, removed, on)
+}
+
+priv fn file_row(s: State, c: Chrome, f: u64, t: Twig, x: f32, on: bool, alone: bool, working: bool, mut v: ui.View<Action>) {
+    if on { fill(mut v, 8.0, 0.0, NAVIGATOR - 17.0, TWIG, if alone { c.row } else { c.hover }, 5.0) }
+    let white = on && alone
+    file_icon(mut v, x + 14.0, 5.0, 13.0, s.langs, lang_for(s.langs, t.path))
+    let status = match s.review { .Some(r) => r.files[f].status.clone(), .None => s.changes[f].status.clone() }
+    let right = NAVIGATOR - (if working { 32.0 } else { 18.0 })
+    let viewed = false
+    if s.review is .Some(r) {
+        right = tally(mut v, c, right, r.files[f].added, r.files[f].removed, white) - 6.0
+        viewed = r.files[f].viewed
+        let n: u64 = 0
+        for k in r.notes { if k.path == r.files[f].path { n += 1 } }
+        if n > 0 {
+            let w: f32 = if n > 9 { 20.0 } else { 14.0 }
+            fill(mut v, right - w, 5.0, w, 13.0, if white { WHITE.with_alpha(0.3) } else { c.accent }, 4.0)
+            write_center(mut v, right - w - 4.0, 5.0, w + 8.0, 13.0, "$n", WHITE, 9.5, 2)
+            right -= w + 5.0
+        }
+        if viewed { write(mut v, right - 11.0, 0.0, 14.0, TWIG, "✓", if white { WHITE } else { c.dim }, ink(10.5, 2)); right -= 15.0 }
+    } else {
+        write_right(mut v, right - 24.0, 0.0, 22.0, TWIG, if status == "?" { "A" } else { status }, if status == "M" { c.accent } else if status == "D" { c.error } else { c.ok }, 11.0)
+        right -= 26.0
+    }
+    let font = ink(12.0, 0)
+    let name = fit(mut v, t.name, right - x - 35.0, font)
+    let color = if white { WHITE } else if status == "D" { c.error } else if viewed { c.dim } else { c.text }
+    write(mut v, x + 33.0, 0.0, NAVIGATOR, TWIG, name, color, font)
+    // What is gone is struck out.
+    if status == "D" { fill(mut v, x + 33.0, TWIG * 0.5, v.measure_text(name, font), 1.0, color, 0.0) }
+}
+
+priv fn hunk_row(s: State, c: Chrome, f: u64, row: u64, t: Twig, x: f32, on: bool, mut v: ui.View<Action>) {
+    let .Some(r) = s.review else { return }
+    let (_, line, gone, new) = hunk_start(r.files[f].rows, row)
+    if on { fill(mut v, 8.0, 0.0, NAVIGATOR - 17.0, TWIG, c.hover, 5.0) }
+    fill(mut v, x + 8.0, 6.0, 3.0, TWIG - 12.0, if gone && new { c.accent } else if gone { c.error } else { c.ok }, 1.5)
+    let num = ink(10.5, ui.FACE_MONO)
+    let no = "$line"
+    let w = v.measure_text(no, num)
+    write(mut v, x + 17.0, 0.0, w + 4.0, TWIG, no, if on { c.text } else { c.faint }, num)
+    let from = x + 17.0 + (if w < 21.0 { 21.0 } else { w }) + 7.0
+    write(mut v, from, 0.0, NAVIGATOR, TWIG, fit(mut v, t.name, NAVIGATOR - from - 14.0, num), if on { c.text } else { c.dim }, num)
+}

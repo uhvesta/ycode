@@ -296,6 +296,11 @@ pub struct State {
     /// The review, kept while another tab shows, and whether it is on show.
     pub review: Option<Review> = .None
     pub reviewing: bool = false
+    /// The changed files as a tree, what of it was opened or closed by hand, and the file to show
+    /// alone once the review has it.
+    pub twigs: Vec<Twig> = []
+    pub turned: Vec<(str, bool)> = []
+    pub wanted: str = ""
     /// Set when the clipboard's text is to be read as a patch.
     /// The call graph, while it has the editor's place.
     pub graph: Option<Graph> = .None
@@ -436,6 +441,10 @@ pub enum Action {
     /// A press on the review, in points from its top left corner.
     ReviewPress { x: f32, y: f32, clicks: u32 }
     ReviewFile(u64)
+    ReviewPath(str)
+    ReviewHunk { file: u64, row: u64 }
+    AllFiles
+    Turn { path: str, open: bool }
     /// Reads and collapses a file, or opens it again.
     Viewed(u64)
     ReviewSplit(bool)
@@ -783,8 +792,7 @@ pub fn click_of(mods: ui.Mods) -> Click {
 pub fn State.list_height(s: State) -> f32 {
     let rows: f32 = 12.0
     if s.navigator == 3 && s.calls is .Some(k) { return rows + s.visible_calls(k).len().to_f32() * 36.0 }
-    if s.navigator == 1 && s.reviewing && s.review is .Some(r) { return rows + r.files.len().to_f32() * 36.0 }
-    if s.navigator == 1 { return rows + COMMIT + s.changes.len().to_f32() * 36.0 }
+    if s.navigator == 1 { return rows + (if s.commits() { COMMIT } else { 0.0 }) + s.twig_height() }
     if s.navigator == 3 {
         let path = ""
         for h in s.hits { if h.path != path { path = h.path.clone(); rows += 24.0 } }

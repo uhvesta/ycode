@@ -486,7 +486,7 @@ priv fn Driver.hear_jobs(mut d: Driver) -> bool needs { std.sys.Process, std.sys
                         .None => files.push(FileDiff { path: name, status: "A", binary: true })
                     }
                 }
-                files.sort_by { a, b => a.path.cmp(b.path) }
+                sort_tree(mut files)
                 d.store.send(.Reviewed { source: source.clone(), files })
             }
         }
@@ -514,8 +514,12 @@ priv fn Driver.whole_file(mut d: Driver, f: u64) needs { ts.Sys, std.sys.Fs } {
     if f >= r.files.len() { return }
     let path = r.files[f].path.clone()
     let hunks = r.files[f].rows.clone()
+    let source = r.source.clone()
     let now = d.lines_of(d.store.state.in_project(path))
-    let .Some(rows) = whole_rows(hunks, now) else { return }
+    // A patch that isn't applied yet starts from the file on disk instead of leading to it.
+    let all = whole_rows(hunks, now)
+    if all is .None && source is .Patch(_) { all = whole_before(hunks, now) }
+    let .Some(rows) = all else { return }
     let spans = d.colours_of(path, rows, now)
     for i in 0..spans.len() { rows[i].spans = spans[i].clone() }
     d.store.send(.Whole { path, rows })
@@ -1540,6 +1544,14 @@ priv fn step(mut d: Driver, text: str) needs { ts.Sys, std.sys.Env, std.sys.Unix
             d.settle_all()
             std.sys.Clock.sleep(std.time.millis(20))
         }
+        return
+    }
+    if name == "twig" {
+        // Clicks a row of the tree of changes.
+        let i = (try std.num.parse_u64(rest)).ok() ?? 0
+        if i >= d.store.state.twigs.len() { return }
+        let t = d.store.state.twigs[i].clone()
+        d.store.send(match t.what { .All => .AllFiles, .Folder => .Turn { path: t.path, open: !t.open }, .File(f) => if d.store.state.review is .Some(_) { .ReviewFile(f) } else { .ReviewPath(t.path) }, .Hunk { file, row } => .ReviewHunk { file, row } })
         return
     }
     if name == "scroll" { d.store.send(.Scroll((try std.num.parse_f32(rest)).ok() ?? 0.0)); return }

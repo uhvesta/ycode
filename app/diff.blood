@@ -281,6 +281,27 @@ pub fn whole_rows(rows: Vec<DiffRow>, lines: Vec<str>) -> Option<Vec<DiffRow>> {
     .Some(out)
 }
 
+/// The same, from the lines of the file as it was before the patch.
+pub fn whole_before(rows: Vec<DiffRow>, lines: Vec<str>) -> Option<Vec<DiffRow>> {
+    let turned: Vec<DiffRow> = []
+    for r in rows { turned.push(DiffRow { kind: match r.kind { .Gone => .New, .New => .Gone, k => k }, old: r.new, new: r.old, text: if r.kind is .Hunk { swapped(r.text) } else { r.text.clone() }, from: r.from, to: r.to }) }
+    let .Some(out) = whole_rows(turned, lines) else { return .None }
+    for r in mut out {
+        let old = r.new
+        r.new = r.old
+        r.old = old
+        r.kind = match r.kind { .Gone => .New, .New => .Gone, k => k }
+    }
+    .Some(out)
+}
+
+/// A hunk's header with its sides changed over.
+priv fn swapped(text: str) -> str {
+    let words = text.split(" ")
+    if words.len() < 4 { return text.clone() }
+    "@@ -${words[2][1..].clone()} +${words[1][1..].clone()} @@"
+}
+
 pub const FILE_BAND: f32 = 36.0
 priv const GAP_BAND: f32 = 14.0
 pub const NOTE_LINE: f32 = 17.0

@@ -99,6 +99,12 @@ can read them, and answer beside the code, with `ycode comments`.
 
 ![Comments in the code](docs/comments.png)
 
+## Reviewing changes
+
+⌥⇧⌘↩ compares the working tree with the last commit; `ycode review main` compares it with a branch, and `ycode review fix.patch` reads a patch. The changed files are a tree on the left, each with its hunks under it. Click a file to see that file alone, from its first line to its last, or a hunk to go straight to it; **All Changes** goes back to every file, one after another.
+
+`j` and `k` move by line, `n` and `p` by change, `]` and `[` by file. `c` writes a comment, `v` ticks a file off, `s` puts the sides next to each other.
+
 ## On another machine
 
 ![Debugging on another machine](docs/remote.png)

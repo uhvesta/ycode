@@ -619,6 +619,42 @@ test "one file shows whole, and the changes lead on to the next file" {
     assert only_of(st.state) == .None
 }
 
+test "the tree has folders before files, hunks under files, and a click shows one file" {
+    let hunk = "@@ -1 +1 @@\n-a\n+// note\n@@ -9 +9 @@\n-old line\n+new line\n"
+    let st = opened("one")
+    st.send(.Patch { name: "p", text: "--- a/z.txt\n+++ b/z.txt\n$hunk--- a/src/deep/er/x.txt\n+++ b/src/deep/er/x.txt\n$hunk--- a/src/deep/er/y/w.txt\n+++ b/src/deep/er/y/w.txt\n$hunk" })
+    let seen: Vec<str> = []
+    for t in st.state.twigs { seen.push("${t.depth} ${t.name}") }
+    assert seen == ["0 All Changes", "0 src/deep/er", "1 y", "2 w.txt", "3 // note", "3 new line", "1 x.txt", "2 // note", "2 new line", "0 z.txt", "1 // note", "1 new line"]
+    assert only_of(st.state) is .None
+    st.send(.ReviewFile(1))
+    assert only_of(st.state) == .Some(1)
+    st.send(.ReviewHunk { file: 2, row: 3 })
+    let at: Option<(str, bool, u64)> = match st.state.review { .Some(r) => r.anchor(), .None => .None }
+    assert at == .Some(("z.txt", false, 9)) && only_of(st.state) == .Some(2)
+    st.send(.Turn { path: "src/deep/er/", open: false })
+    assert st.state.twigs.len() == 5
+    st.send(.AllFiles)
+    assert only_of(st.state) is .None
+    // With no review open the tree has the changes, and a click compares them first.
+    st.send(.Command(.CloseTab))
+    st.send(.Changed([FileChange { path: "/demo/b.txt", status: "M" }, FileChange { path: "/demo/a/c.txt", status: "?" }]))
+    assert st.state.twigs.len() == 3 && st.state.twigs[0].name == "a"
+    while st.next_request(0) is .Some(_) {}
+    st.send(.ReviewPath("b.txt"))
+    assert st.next_request(0) == .Some(Request.Review(.Working))
+    st.send(.Reviewed { source: .Working, files: parse_diff("--- a/a/c.txt\n+++ b/a/c.txt\n$hunk--- a/b.txt\n+++ b/b.txt\n$hunk") })
+    assert only_of(st.state) == .Some(1)
+}
+
+test "a patch that isn't applied yet shows whole over the file it starts from" {
+    let files = parse_diff("--- a/x.txt\n+++ b/x.txt\n@@ -2,2 +2,3 @@\n b\n-c\n+new\n+more\n")
+    assert whole_rows(files[0].rows, ["a", "b", "c", "d", ""]) is .None
+    let .Some(rows) = whole_before(files[0].rows, ["a", "b", "c", "d", ""]) else { assert false; return }
+    assert rows.len() == 6 && rows[2].kind is .Gone && rows[2].old == 3 && rows[3].kind is .New && rows[3].new == 3
+    assert rows[5].text == "d" && rows[5].old == 4 && rows[5].new == 5
+}
+
 test "a file's calls make a graph that a loop doesn't upset" {
     let st = opened("fn main() {\n    helper()\n    // unused()\n}\nfn helper() {\n    deep()\n}\nfn deep() {\n    helper()\n    deep()\n}\nfn unused() {\n}")
     let found: Vec<(str, u64)> = [("main", 0), ("helper", 4), ("deep", 7), ("unused", 11)]
