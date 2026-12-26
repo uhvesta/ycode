@@ -20,9 +20,7 @@ pub struct Graph {
 
 /// `Queue.Push` and `queue::push` are called as `Push` and `push`.
 pub fn last_part(name: str) -> str {
-    let from: u64 = 0
-    for i in 0..name.len() { if name.byte(i) == '.' || name.byte(i) == ':' { from = i + 1 } }
-    name[from..].clone()
+    name[after_dots(name)..].clone()
 }
 
 pub fn word_byte(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b > 127 }

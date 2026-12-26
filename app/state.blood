@@ -126,9 +126,6 @@ pub struct Calls { pub incoming: bool, pub nodes: Vec<CallNode> = [], pub next_i
 @derive(Eq, Show)
 pub struct Entry { pub path: str, pub name: str, pub depth: u64, pub is_dir: bool, pub open: bool = false }
 
-/// A symbol somewhere in the project.
-pub struct Indexed { pub symbol: Symbol, pub path: str }
-
 /// A line that a project search found, and the matching bytes in it.
 @derive(Eq, Show)
 pub struct Hit { pub path: str, pub line: u64, pub text: str, pub from: u64, pub to: u64 }
@@ -196,7 +193,7 @@ pub struct State {
     pub langs: Vec<ycode.Lang>
     pub keymap: Vec<ycode.Binding>
     pub entries: Vec<Entry> = []
-    pub index: Vec<Indexed> = []
+    pub index: Index
     pub docs: Vec<Doc> = []
     pub active: u64 = 0
     pub diagnostics: Map<str, Vec<Diagnostic>>
@@ -303,10 +300,6 @@ pub struct State {
     pub left_out: Vec<str> = []
 }
 
-/// One file's symbols.
-@derive(Eq, Show)
-pub struct Scan { pub path: str, pub symbols: Vec<Symbol> }
-
 /// What a click does besides putting the caret there.
 @derive(Copy, Eq, Show)
 pub enum Click { Plain, Extend, Help, Jump, Menu, Add }
@@ -376,7 +369,7 @@ pub enum Action {
     Saved { path: str, rev: u64 }
     Highlighted { path: str, rev: u64, paint: Paint }
     /// Symbols of files; `fresh` ones were never listed before.
-    Scanned { files: Vec<Scan>, fresh: bool }
+    Scanned { files: Batch, fresh: bool }
     /// How many files still wait to be read for their symbols.
     Indexing(u64)
     Diagnosed { path: str, list: Vec<Diagnostic> }
@@ -702,7 +695,7 @@ pub fn State.list_height(s: State) -> f32 {
         return rows
     }
     if s.navigator == 5 {
-        for x in s.index { if is_test(x.symbol) { rows += 24.0 } }
+        for x in s.index.rows { if is_test(s.index, x) { rows += 24.0 } }
         return rows
     }
     if s.navigator == 8 { return rows + s.reports.len().to_f32() * 36.0 }
@@ -713,11 +706,10 @@ pub fn State.list_height(s: State) -> f32 {
 pub fn State.lists(s: State, y: f32, h: f32) -> bool { y + h > s.list_scroll + 0.5 && y < s.list_scroll + s.height }
 
 /// A function whose name starts with `test`, in any case.
-pub fn is_test(s: Symbol) -> bool {
-    if !(s.kind is .Function | .Method) || s.name.len() < 4 { return false }
-    let want = "test"
-    for i in 0..4 { if (s.name.byte(i) | 32) != want.byte(i) { return false } }
-    true
+pub fn is_test(x: Index, s: Listed) -> bool {
+    if !(s.kind is .Function | .Method) { return false }
+    let name = x.names.at(s.name)
+    name.len() >= 4 && (name[0] | 32) == 't' && (name[1] | 32) == 'e' && (name[2] | 32) == 's' && (name[3] | 32) == 't'
 }
 
 /// The breakpoints that count, by file.
@@ -740,9 +732,12 @@ pub fn State.stopped_at(s: State) -> Option<(str, u64)> {
 pub fn State.main_folder(s: State, lang: u64) -> str {
     if s.doc() is .Some(d) && d.lang == .Some(lang) && d.symbols.find_index({ x => x.name == "main" }) is .Some(_) { return folder_of(d.path) }
     let best = ""
-    for x in s.index {
-        if x.symbol.name != "main" || lang_for(s.langs, x.path) != .Some(lang) { continue }
-        if best.is_empty() || x.path.len() < best.len() { best = x.path.clone() }
+    if s.index.names.find("main") is .Some(main) {
+        for x in s.index.rows {
+            if x.name != main { continue }
+            let path = s.index.path(x)
+            if lang_for(s.langs, path) == .Some(lang) && (best.is_empty() || path.len() < best.len()) { best = move path }
+        }
     }
     if best.is_empty() { s.root.clone() } else { folder_of(best) }
 }

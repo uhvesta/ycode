@@ -4,7 +4,7 @@ priv fn sample() -> State {
     let keymap: Vec<Binding> = []
     let theme = Theme { name: "Plain", bg: ui.Color.srgb(0, 0, 0, 1.0), line: ui.Color.srgb(9, 9, 9, 1.0), selection: ui.Color.srgb(60, 60, 60, 1.0), cursor: ui.Color.srgb(255, 255, 255, 1.0), invisibles: ui.Color.srgb(90, 90, 90, 1.0), colors: Vec.filled(TOKENS, ui.Color.srgb(255, 255, 255, 1.0)), bold: Vec.filled(TOKENS, false), dark: true }
     State {
-        project: "demo", root: "/demo", branch: "main", themes: [theme], langs: [], keymap, entries: [], diagnostics: Map.new(),
+        project: "demo", root: "/demo", branch: "main", themes: [theme], langs: [], keymap, entries: [], index: Index.new(), diagnostics: Map.new(),
     }
 }
 
@@ -309,18 +309,18 @@ priv fn edit_at_random(hurried: bool) -> str needs { ts.Sys, std.sys.Fs, std.sys
         let spans: Vec<Vec<Span>> = []
         let symbols: Vec<Symbol> = []
         for turn in 0..120 {
-            x.follow(langs[l], path, b.lines, spans.len()).lay(mut spans, mut symbols)
+            x.follow(langs[l], path, b.lines, spans.len(), Index.new()).lay(mut spans, mut symbols)
             if x.is_late() {
                 // Till they come, the colours are a guess that fits the text. The next edit may come first.
                 if spans.len() != b.lines.len() { return "$path, edit $turn: a guess of ${spans.len()} rows for ${b.lines.len()}" }
                 for i in 0..spans.len() { if (if spans[i].is_empty() { 0 } else { spans[i][spans[i].len() - 1].end.to_u64() }) != b.lines[i].len() { return "$path, edit $turn: guess at line ${i + 1}" } }
                 if seed % 2 == 0 {
                     while x.late() is .None { std.sys.Clock.sleep(std.time.millis(1)) }
-                    x.follow(langs[l], path, b.lines, spans.len()).lay(mut spans, mut symbols)
+                    x.follow(langs[l], path, b.lines, spans.len(), Index.new()).lay(mut spans, mut symbols)
                 }
             }
             if !x.is_late() {
-            let (want, names) = x.read(langs[l], b.lines)
+            let (want, names) = x.read(langs[l], b.lines, Index.new())
             for i in 0..want.len() { if i >= spans.len() || spans[i] != want[i] { return "$path, edit $turn, line ${i + 1}: ${b.lines[i]}" } }
             if spans.len() != want.len() { return "$path, edit $turn: ${spans.len()} rows for ${want.len()}" }
             if symbols != names { return "$path, edit $turn: symbols" }
@@ -365,7 +365,7 @@ test "every language's query fits its grammar" {
 priv fn faults_in_queries() -> str needs { ts.Sys, std.sys.Fs } {
     let x = Syntax.new("resources")
     for l in (try parse_languages((try std.sys.Fs.read_text("resources/languages.json")).ok() ?? "")).ok() ?? [] {
-        if l.id != "text" { let _ = x.read(l, ["x"]) }
+        if l.id != "text" { let _ = x.read(l, ["x"], Index.new()) }
     }
     std.text.join(x.problems, "; ")
 }
@@ -381,14 +381,14 @@ priv fn kinds_in_beacon() -> str needs { ts.Sys, std.sys.Fs } {
     out.push(if colour_at(mut x, langs, "toml", toml, 3, 5) == T_NUMBER { "07:30 number" } else { "07:30" })
     out.push(if colour_at(mut x, langs, "helm", helm, 0, 1) != T_PLAIN { "kind prop" } else { "kind" })
     out.push(if colour_at(mut x, langs, "helm", helm, 1, 7) != T_PLAIN { "include func" } else { "include" })
-    let (_, names) = x.read(langs[langs.find_index({ l => l.id == "helm" }) ?? 0], ["{{ define \"b\" }}", "{{ end }}"])
+    let (_, names) = x.read(langs[langs.find_index({ l => l.id == "helm" }) ?? 0], ["{{ define \"b\" }}", "{{ end }}"], Index.new())
     out.push(if names.is_empty() { "" } else { names[0].name.clone() })
     std.text.join(out, ", ")
 }
 
 priv fn colour_at(mut x: Syntax, langs: Vec<Lang>, id: str, lines: Vec<str>, line: u64, col: u32) -> u8 needs { ts.Sys, std.sys.Fs } {
     let l = langs.find_index({ l => l.id == id }) ?? 0
-    let (spans, _) = x.read(langs[l], lines)
+    let (spans, _) = x.read(langs[l], lines, Index.new())
     match spans[line].find_index({ s => s.start <= col && col < s.end }) { .Some(i) => spans[line][i].tok, .None => T_PLAIN }
 }
 
@@ -837,18 +837,68 @@ test "what comes packed is unpacked, whichever way" {
     assert (try unpacked(move cut)) is .Err(_)
 }
 
-priv fn listed(name: str, kind: Kind, line: u64) -> Indexed { Indexed { symbol: Symbol { name: name.clone(), kind, at: Pos { line, col: 4 } }, path: "/p/a b.go" } }
+test "a name is kept once, and found again" {
+    let n = Names.new()
+    for i in 0..500 { assert n.take("name$i") == i.to_u32() }
+    for i in 0..500 { assert n.take("name$i") == i.to_u32() && n.str_at(i.to_u32()) == "name$i" }
+    assert n.len() == 500 && n.find("name77") == .Some(77) && n.find("name500") is .None
+    assert n.find("") is .None && n.take("") == 500 && n.at(500).is_empty() && n.take("after") == 501 && n.str_at(501) == "after"
+}
+
+priv fn some_symbols() -> Batch {
+    let b = Batch {}
+    b.open("/p/empty.go")
+    b.open("/p/a b.go")
+    b.push("Run", .Function, 1, 4)
+    b.push("push", .Function, 3, 4)
+    b.push("Queue.push", .Method, 3, 4)
+    b.open("/q/c.go")
+    b.push("Run", .Struct, 3, 4)
+    b
+}
+
+test "the index keeps each file's symbols and what the project declares" {
+    let x = Index.new()
+    x.take(some_symbols())
+    let seen: Vec<str> = []
+    for r in x.rows { seen.push("${x.path(r)} ${x.name(r)} ${r.line}") }
+    assert seen == ["/p/a b.go Run 1", "/p/a b.go Queue.push 3", "/q/c.go Run 3"]
+    // The last one counts, and a method goes by its last part.
+    let shown: Vec<str> = []
+    for r in x.rows { if x.fits("q p")[r.name.to_u64()] { shown.push(x.name(r)) } }
+    assert shown == ["Queue.push"] && x.fits("r")[x.rows[0].name.to_u64()] && !x.fits("pq")[x.rows[1].name.to_u64()]
+    assert x.declares("Run") == 1 && x.declares("push") == 2 && x.declares("Queue.push") == 0 && x.declares("pop") == 0
+    let called = x.called("push")
+    assert called.contains(x.rows[1].name) && !called.contains(x.rows[0].name)
+    let again = Batch {}
+    again.open("/p/a b.go")
+    again.push("Stop", .Function, 9, 0)
+    x.drop_files(again)
+    x.take(again)
+    assert x.rows.len() == 2 && x.name(x.rows[0]) == "Run" && x.name(x.rows[1]) == "Stop"
+}
 
 test "remembered symbols come back as they were" {
+    let x = Index.new()
+    x.take(some_symbols())
     let out = std.bytes.Bytes.new()
-    put_scan(mut out, "/p/a b.go", Stamp { mtime: 7, size: 9 }, [listed("Run", .Function, 1), listed("operator + (a)", .Method, 3)])
-    put_scan(mut out, "/p/empty.go", Stamp { mtime: 8, size: 0 }, [])
-    let lines = std.text.from_utf8_lossy(out.view_of()).split("\n")
-    assert lines.try_pop() == .Some("")
-    let .Some((none, s)) = take_scan(mut lines) else { assert false; return }
-    assert none.path == "/p/empty.go" && none.symbols.is_empty() && s == Stamp { mtime: 8, size: 0 }
-    let .Some((two, _)) = take_scan(mut lines) else { assert false; return }
-    assert two.path == "/p/a b.go"
-    assert two.symbols == [listed("Run", .Function, 1).symbol, listed("operator + (a)", .Method, 3).symbol]
-    assert take_scan(mut lines) is .None
+    put_scan(mut out, "/p/empty.go", Stamp { mtime: 8, size: 0 }, x, 0, 0)
+    put_scan(mut out, "/p/a b.go", Stamp { mtime: 7, size: 9 }, x, 0, 2)
+    let at: u64 = 0
+    let b = Batch {}
+    let .Some((none, s, no)) = take_file(out.view_of(), mut at) else { assert false; return }
+    assert none == "/p/empty.go" && no == 0 && s == Stamp { mtime: 8, size: 0 }
+    let .Some((path, _, count)) = take_file(out.view_of(), mut at) else { assert false; return }
+    assert path == "/p/a b.go" && count == 2
+    b.open(path)
+    take_rows(out.view_of(), mut at, count, true, mut b)
+    let y = Index.new()
+    y.take(b)
+    assert y.rows == x.rows.slice(0, 2) && y.name(y.rows[1]) == "Queue.push"
+    assert at == out.len() && take_file(out.view_of(), mut at) is .None
+    // One that was cut short ends early instead of going wrong.
+    for n in 0..out.len() {
+        let at: u64 = 0
+        while take_file(out.view_of()[0..n], mut at) is .Some((path, _, count)) { let b = Batch {}; b.open(path); take_rows(out.view_of()[0..n], mut at, count, true, mut b) }
+    }
 }

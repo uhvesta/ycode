@@ -14,9 +14,126 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <time.h>
 #include <tree_sitter/api.h>
 #include <unistd.h>
+
+// ---- Memory for one file at a time
+
+// While a worker reads a file, what tree-sitter asks for comes from here: a pointer moves along
+// chunks that are the thread's own, and the whole file's worth goes at once. No lock, no search for
+// a place, no walk over the tree to free it, and no holes left between what the editor keeps.
+typedef struct Chunk { struct Chunk *next; size_t size; } Chunk;
+typedef struct Spare { struct Spare *next; } Spare;
+
+#define FIRST_CHUNK ((size_t)1 << 20)
+#define MOST_KEPT ((size_t)16 << 20)
+#define CLASSES 33
+
+typedef struct {
+    bool on;
+    Chunk *first, *chunk;  // all of them, and the one being filled
+    char *at, *end;
+    Spare *spare[CLASSES]; // freed blocks of up to 512 bytes, by size in sixteens
+} Arena;
+
+static _Thread_local Arena t_arena;
+
+// Each block has its size in front of it. Sizes end on 8 past a multiple of 16, as with malloc.
+#define SIZE_OF(p) (((size_t *)(p))[-1])
+
+static void arena_enter(Arena *a, Chunk *c) {
+    a->chunk = c;
+    a->at = (char *)(c + 1);
+    a->end = (char *)c + c->size;
+}
+
+static void arena_chunk(Arena *a, size_t need) {
+    // One that an earlier file left may do.
+    Chunk *last = a->chunk;
+    if (last && last->next && last->next->size >= need + sizeof(Chunk)) { arena_enter(a, last->next); return; }
+    size_t size = last ? last->size * 2 : FIRST_CHUNK;
+    while (size < need + sizeof(Chunk)) size *= 2;
+    Chunk *c = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (c == MAP_FAILED) { fprintf(stderr, "ycode: no memory for %zu bytes\n", need); abort(); }
+    c->size = size;
+    c->next = last ? last->next : NULL;
+    if (last) last->next = c; else a->first = c;
+    arena_enter(a, c);
+}
+
+static void *arena_take(Arena *a, size_t n) {
+    size_t size = ((n + 7) & ~(size_t)15) + 8;
+    size_t class = (size + 8) / 16;
+    if (class < CLASSES && a->spare[class]) {
+        Spare *s = a->spare[class];
+        a->spare[class] = s->next;
+        return s;
+    }
+    if (!a->chunk || (size_t)(a->end - a->at) < size + 8) arena_chunk(a, size + 8);
+    size_t *p = (size_t *)a->at;
+    a->at += size + 8;
+    *p = size;
+    return p + 1;
+}
+
+static void arena_give(Arena *a, void *p) {
+    size_t class = (SIZE_OF(p) + 8) / 16;
+    if (class >= CLASSES) return;
+    ((Spare *)p)->next = a->spare[class];
+    a->spare[class] = p;
+}
+
+// Empties it for the next file, or for good with `keep` 0.
+static void arena_clear(Arena *a, size_t keep) {
+    size_t held = 0;
+    for (Chunk **link = &a->first; *link;) {
+        Chunk *c = *link;
+        held += c->size;
+        if (held > keep) { *link = c->next; munmap(c, c->size); } else link = &c->next;
+    }
+    memset(a->spare, 0, sizeof(a->spare));
+    a->chunk = NULL;
+    a->at = a->end = NULL;
+    if (a->first) arena_enter(a, a->first);
+}
+
+static void *checked(void *p, size_t n) {
+    if (!p && n) { fprintf(stderr, "ycode: no memory for %zu bytes\n", n); abort(); }
+    return p;
+}
+
+static void *ts_take(size_t n) { return t_arena.on ? arena_take(&t_arena, n) : checked(malloc(n), n); }
+
+static void *ts_take_clear(size_t count, size_t n) {
+    if (!t_arena.on) return checked(calloc(count, n), count * n);
+    return memset(arena_take(&t_arena, count * n), 0, count * n);
+}
+
+static void *ts_take_more(void *p, size_t n) {
+    Arena *a = &t_arena;
+    if (!a->on) return checked(realloc(p, n), n);
+    if (!p) return arena_take(a, n);
+    size_t had = SIZE_OF(p);
+    if (n <= had) return p;
+    // The last block grows where it is.
+    size_t size = ((n + 7) & ~(size_t)15) + 8;
+    if ((char *)p + had == a->at && (size_t)(a->end - (char *)p) >= size) {
+        SIZE_OF(p) = size;
+        a->at = (char *)p + size;
+        return p;
+    }
+    void *to = arena_take(a, n);
+    memcpy(to, p, had);
+    arena_give(a, p);
+    return to;
+}
+
+static void ts_give(void *p) {
+    if (!p) return;
+    if (t_arena.on) arena_give(&t_arena, p); else free(p);
+}
 
 typedef struct {
     const TSLanguage *lang;
@@ -40,6 +157,7 @@ static Grammar *grammar_at(uint32_t h) { return h == 0 || h > g_len ? NULL : &g_
 // Loads `symbol` (such as tree_sitter_go) from `path`. Returns a handle, or 0.
 uint32_t yc_ts_load(const char *path, const char *symbol) {
     if (g_len >= MAX_GRAMMARS) return 0;
+    if (g_len == 0) ts_set_allocator(ts_take, ts_take_clear, ts_take_more, ts_give);
     void *lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (!lib) return 0;
     const TSLanguage *(*entry)(void);
@@ -541,9 +659,7 @@ static void remove_owner(Queue *q, uint32_t owner) {
 static void add(Job *j, const void *p, size_t n) {
     if (j->len + n > j->cap) {
         size_t cap = (j->len + n) * 2;
-        char *more = realloc(j->found, cap);
-        if (!more) return;
-        j->found = more;
+        j->found = ts_take_more(j->found, cap);
         j->cap = cap;
     }
     memcpy(j->found + j->len, p, n);
@@ -560,7 +676,7 @@ static uint8_t *read_file(const char *path, size_t *len) {
     if (fseek(f, 0, SEEK_END) == 0) {
         long n = ftell(f);
         rewind(f);
-        if (n > 0 && n <= MOST_BYTES && (b = malloc((size_t)n))) *len = fread(b, 1, (size_t)n, f);
+        if (n > 0 && n <= MOST_BYTES && (b = ts_take((size_t)n))) *len = fread(b, 1, (size_t)n, f);
     }
     fclose(f);
     return b;
@@ -568,10 +684,13 @@ static uint8_t *read_file(const char *path, size_t *len) {
 
 static int word_byte(uint8_t c) { return c == '_' || c > 127 || (c >= '0' && c <= '9') || ((c | 32) >= 'a' && (c | 32) <= 'z'); }
 
-static void run_job(Job *j, Grammar *g, TSParser *parser, TSQueryCursor *cursor) {
+// Everything it takes comes from the thread's arena, and goes with it.
+static void run_job(Job *j, Grammar *g) {
     size_t len = 0;
     uint8_t *src = read_file(j->path, &len);
     if (!src) return;
+    TSParser *parser = ts_parser_new();
+    TSQueryCursor *cursor = ts_query_cursor_new();
     TSTree *tree = ts_parser_set_language(parser, g->lang) ? ts_parser_parse_string(parser, NULL, (const char *)src, (uint32_t)len) : NULL;
     if (tree) {
         ts_query_cursor_exec(cursor, g->query, ts_tree_root_node(tree));
@@ -595,25 +714,33 @@ static void run_job(Job *j, Grammar *g, TSParser *parser, TSQueryCursor *cursor)
             add(j, src + a, b - a);
             add(j, "\n", 1);
         }
-        ts_tree_delete(tree);
     }
-    free(src);
+    // The grammar's own scanner has memory of its own.
+    ts_parser_delete(parser);
+    // What was found outlives the arena.
+    char *found = j->len ? malloc(j->len) : NULL;
+    if (found) memcpy(found, j->found, j->len); else j->len = 0;
+    j->found = found;
 }
 
 static void *worker(void *unused) {
     (void)unused;
-    TSParser *parser = ts_parser_new();
-    TSQueryCursor *cursor = ts_query_cursor_new();
     pthread_mutex_lock(&g_lock);
     for (;;) {
-        while (!g_todo.first) pthread_cond_wait(&g_some, &g_lock);
+        while (!g_todo.first) {
+            arena_clear(&t_arena, 0);
+            pthread_cond_wait(&g_some, &g_lock);
+        }
         Job *j = g_todo.first;
         g_todo.first = j->next;
         if (!g_todo.first) g_todo.last = NULL;
         // A copy: the table's slot is filled before a job can name it, and never changes after.
         Grammar g = g_table[j->grammar - 1];
         pthread_mutex_unlock(&g_lock);
-        run_job(j, &g, parser, cursor);
+        t_arena.on = true;
+        run_job(j, &g);
+        t_arena.on = false;
+        arena_clear(&t_arena, MOST_KEPT);
         pthread_mutex_lock(&g_lock);
         bool closed = false;
         for (uint32_t i = 0; i < g_closed_len; i++) closed |= g_closed[i] == j->owner;

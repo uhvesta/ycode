@@ -112,9 +112,12 @@ pub fn Held.captures(t: Held, from: u32, to: u32) -> Vec<Capture> needs { ts.Sys
 /// [[Crew.dismiss]].
 pub struct Crew { pub handle: u32, priv room: Vec<u8> }
 
-/// A declaration's name: the capture, its row and byte column, and its text.
-@derive(Eq, Show)
-pub struct Named { pub capture: u32, pub row: u64, pub col: u64, pub name: str }
+/// What one file declares. [[Crew.next]] reads it, until the crew's next answer is taken.
+pub struct Answer { pub id: u32, priv at: u64 = 0, priv end: u64 }
+
+/// A declaration's name: the capture, its row and byte column, and where [[Crew.name]] finds it.
+@derive(Copy, Eq, Show)
+pub struct Named { pub capture: u32, pub row: u64, pub col: u64, priv from: u64, priv to: u64 }
 
 pub fn Crew.new() -> Crew needs { ts.Sys } { Crew { handle: ts.Sys.crew(), room: Vec.filled<u8>(65536, 0) } }
 
@@ -131,7 +134,7 @@ pub fn Crew.ask(c: Crew, g: Grammar, id: u32, path: str) -> bool needs { ts.Sys 
 }
 
 /// Takes the next answer, if one has come.
-pub fn Crew.answer(mut c: Crew) -> Option<(u32, Vec<Named>)> needs { ts.Sys } {
+pub fn Crew.answer(mut c: Crew) -> Option<Answer> needs { ts.Sys } {
     let size = Vec.filled<u32>(2, 0)
     let got = ts.Sys.answer(c.handle, mut size, mut c.room)
     if got == 2 {
@@ -139,20 +142,23 @@ pub fn Crew.answer(mut c: Crew) -> Option<(u32, Vec<Named>)> needs { ts.Sys } {
         got = ts.Sys.answer(c.handle, mut size, mut c.room)
     }
     if got != 1 { return .None }
-    let out: Vec<Named> = []
-    let end = size[1].to_u64()
-    let bytes = c.room.view_of()
-    let at: u64 = 0
-    while at < end {
-        let n: [u64; 3] = [0, 0, 0]
-        for k in 0..3 {
-            while bytes[at] != ' ' { n[k] = n[k] * 10 + (bytes[at] - '0').to_u64(); at += 1 }
-            at += 1
-        }
-        let to = at
-        while bytes[to] != '\n' { to += 1 }
-        out.push(Named { capture: n[0].to_u32(), row: n[1], col: n[2], name: std.text.from_utf8_lossy(bytes[at..to]) })
-        at = to + 1
-    }
-    .Some((size[0], out))
+    .Some(Answer { id: size[0], end: size[1].to_u64() })
 }
+
+/// The next declaration of an answer.
+pub fn Crew.next(c: Crew, mut a: Answer) -> Option<Named> {
+    if a.at >= a.end { return .None }
+    let bytes = c.room.view_of()
+    let at = a.at
+    let n: [u64; 3] = [0, 0, 0]
+    for k in 0..3 {
+        while bytes[at] != ' ' { n[k] = n[k] * 10 + (bytes[at] - '0').to_u64(); at += 1 }
+        at += 1
+    }
+    let to = at
+    while bytes[to] != '\n' { to += 1 }
+    a.at = to + 1
+    .Some(Named { capture: n[0].to_u32(), row: n[1], col: n[2], from: at, to })
+}
+
+pub fn Crew.name(c: Crew, n: Named) -> [u8] { c.room.view_of()[n.from..n.to] }

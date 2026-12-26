@@ -37,8 +37,6 @@ pub struct Syntax {
     /// Where `queries/` and `grammars/` are.
     pub resources: str
     priv loaded: Vec<Loaded> = []
-    /// 1 for a type the project defines, 2 for a function.
-    priv known: Map<str, u8>
     pub problems: Vec<str> = []
     /// How long to hold up the caller for a language met for the first time. After that its text is
     /// plain until [[Syntax.arrived]].
@@ -61,17 +59,7 @@ pub struct Paint { pub from: u64, pub to: u64, pub old_to: u64, pub spans: Vec<V
 @derive(Eq, Show)
 pub struct Guess { pub head: u64, pub tail: u64, pub widths: Vec<u64> }
 
-pub fn Syntax.new(resources: str) -> Syntax { Syntax { resources: resources.clone(), known: Map.new() } }
-
-pub fn Syntax.learn(mut x: Syntax, symbols: Vec<Symbol>) {
-    for s in symbols {
-        match s.kind {
-            .Struct | .Class | .Enum | .Protocol | .Type => x.known.insert(s.name.clone(), 1)
-            .Function | .Method => x.known.insert(last_part(s.name), 2)
-            _ => ()
-        }
-    }
-}
+pub fn Syntax.new(resources: str) -> Syntax { Syntax { resources: resources.clone() } }
 
 priv fn library_suffix() -> str { if std.os.macos() { ".dylib" } else { ".so" } }
 
@@ -140,11 +128,11 @@ pub fn Syntax.late(x: Syntax) -> Option<str> needs { ts.Sys } {
 pub fn Syntax.is_late(x: Syntax) -> bool needs { ts.Sys } { x.held.any({ h => h.1.is_late() }) }
 
 /// Colours `lines` and finds their symbols.
-pub fn Syntax.read(mut x: Syntax, lang: Lang, lines: Vec<str>) -> (Vec<Vec<Span>>, Vec<Symbol>) needs { ts.Sys, std.sys.Fs } {
+pub fn Syntax.read(mut x: Syntax, lang: Lang, lines: Vec<str>, index: Index) -> (Vec<Vec<Span>>, Vec<Symbol>) needs { ts.Sys, std.sys.Fs } {
     let t = ts.Held.new()
-    let p = x.paint(lang, t, lines, 0)
+    let p = x.paint(lang, t, lines, 0, index)
     t.drop()
-    if !lang.under.is_empty() { x.lay_under(lang, lines, mut p.spans) }
+    if !lang.under.is_empty() { x.lay_under(lang, lines, mut p.spans, index) }
     (p.spans, p.symbols)
 }
 
@@ -154,26 +142,21 @@ pub fn Syntax.ask(mut x: Syntax, crew: ts.Crew, lang: Lang, id: u32, path: str) 
     if x.loaded[at].grammar is .Some(g) { crew.ask(g, id, path) } else { false }
 }
 
-/// What the crew found in a file of `lang`, as symbols.
-pub fn Syntax.symbols_from(mut x: Syntax, lang: Lang, found: Vec<ts.Named>) -> Vec<Symbol> needs { ts.Sys, std.sys.Fs } {
+/// Puts what the crew found in the file at `path`, which is of `lang`, into `into`.
+pub fn Syntax.sort_out(mut x: Syntax, lang: Lang, crew: ts.Crew, move found: ts.Answer, path: str, mut into: Batch) needs { ts.Sys, std.sys.Fs } {
     let at = x.need(lang, x.patience)
-    let out = Vec.with_capacity<Symbol>(found.len())
-    for f in found {
-        let .Some(kind) = x.loaded[at].meanings[f.capture.to_u64()].symbol else { continue }
-        let pos = Pos { line: f.row, col: f.col }
-        let last = out.len()
-        if last > 0 && out[last - 1].at == pos { out.truncate(last - 1) }
-        out.push(Symbol { name: f.name.clone(), kind, at: pos })
+    into.open(path)
+    while crew.next(mut found) is .Some(f) {
+        if x.loaded[at].meanings[f.capture.to_u64()].symbol is .Some(kind) { into.push(crew.name(f), kind, f.row, f.col) }
     }
-    out
 }
 
 /// Colours the rows of an open file that changed since the last call for it. `had` is how many
 /// rows it has colours for; with none, every row is done.
-pub fn Syntax.follow(mut x: Syntax, lang: Lang, path: str, lines: Vec<str>, had: u64) -> Paint needs { ts.Sys, std.sys.Fs } {
+pub fn Syntax.follow(mut x: Syntax, lang: Lang, path: str, lines: Vec<str>, had: u64, index: Index) -> Paint needs { ts.Sys, std.sys.Fs } {
     if !lang.under.is_empty() {
         // Two languages, and short files: done afresh.
-        let (spans, symbols) = x.read(lang, lines)
+        let (spans, symbols) = x.read(lang, lines, index)
         return Paint { from: 0, to: lines.len(), old_to: had, spans, symbols }
     }
     let at = x.held.find_index({ h => h.0 == path })
@@ -186,13 +169,13 @@ pub fn Syntax.follow(mut x: Syntax, lang: Lang, path: str, lines: Vec<str>, had:
             fresh
         }
     }
-    x.paint(lang, t, lines, had)
+    x.paint(lang, t, lines, had, index)
 }
 
 /// Colours what is between a template's `{{ }}` as the language it writes.
-priv fn Syntax.lay_under(mut x: Syntax, lang: Lang, lines: Vec<str>, mut spans: Vec<Vec<Span>>) needs { ts.Sys, std.sys.Fs } {
+priv fn Syntax.lay_under(mut x: Syntax, lang: Lang, lines: Vec<str>, mut spans: Vec<Vec<Span>>, index: Index) needs { ts.Sys, std.sys.Fs } {
     let t = ts.Held.new()
-    let p = x.paint(Lang { id: lang.under.clone(), grammar: lang.under.clone(), query: lang.under.clone(), under: "", ..lang.clone() }, t, without_marks(lines), 0)
+    let p = x.paint(Lang { id: lang.under.clone(), grammar: lang.under.clone(), query: lang.under.clone(), under: "", ..lang.clone() }, t, without_marks(lines), 0, index)
     t.drop()
     for i in 0..lines.len() {
         let over = Vec.filled<u8>(lines[i].len(), T_PLAIN)
@@ -249,7 +232,7 @@ pub fn Syntax.keep(mut x: Syntax, open: Vec<str>) needs { ts.Sys } {
     x.held.retain { h => open.contains(h.0) }
 }
 
-priv fn Syntax.paint(mut x: Syntax, lang: Lang, t: ts.Held, lines: Vec<str>, had: u64) -> Paint needs { ts.Sys, std.sys.Fs } {
+priv fn Syntax.paint(mut x: Syntax, lang: Lang, t: ts.Held, lines: Vec<str>, had: u64, index: Index) -> Paint needs { ts.Sys, std.sys.Fs } {
     let at = x.need(lang, x.patience)
     let text = std.text.Builder.new()
     let starts = Vec.with_capacity<u64>(lines.len())
@@ -293,9 +276,7 @@ priv fn Syntax.paint(mut x: Syntax, lang: Lang, t: ts.Held, lines: Vec<str>, had
         let b = lesser(c.end.to_u64(), bytes.len())
         let tok = m.tok
         if m.lookup > 0 {
-            let name = std.text.from_utf8_lossy(bytes[a..b])
-            let known = match x.known.get_view(name) { .Some(k) => k + 0, .None => 0 }
-            if known != m.lookup { tok = if m.lookup == 1 { T_TYPE_SYSTEM } else { T_FUNC_SYSTEM } }
+            if index.declares(bytes[a..b]) != m.lookup { tok = if m.lookup == 1 { T_TYPE_SYSTEM } else { T_FUNC_SYSTEM } }
         }
         // A long comment can start above these rows and end below them.
         // `fn Queue.push` declares all of `Queue.push`; its first word alone is captured.

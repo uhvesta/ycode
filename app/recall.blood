@@ -8,8 +8,9 @@ pub struct Recall {
     priv place: str = ""
     /// What the symbols depend on besides the files.
     priv key: str = ""
-    /// The last launch's lines that haven't been looked at, last first.
-    priv lines: Vec<str> = []
+    /// What the last launch left, and how far it has been looked at.
+    priv left: Vec<u8> = []
+    priv at: u64 = 0
     /// The files whose symbols are in the index, as they were when those were read.
     priv noted: Map<str, Stamp>
     /// Whether that differs from what is kept.
@@ -19,29 +20,61 @@ pub struct Recall {
 priv const KINDS: [Kind; 16] = [.Struct, .Class, .Enum, .Protocol, .Type, .Extension, .Function, .Method, .Property, .Case, .Constant, .Target, .Keyword, .Text, .Module, .File]
 
 /// A file and its symbols, a line each. Names never hold a line break.
-pub fn put_scan(mut out: std.bytes.Bytes, path: str, stamp: Stamp, symbols: [Indexed]) {
-    // The symbols come first, because the lines are read from the end.
-    for x in symbols { let s = x.symbol; out.push_bytes(std.bytes.of_str("${KINDS.find_index({ k => k == s.kind }) ?? 0} ${s.at.line} ${s.at.col} ${s.name}\n").view_of()) }
-    out.push_bytes(std.bytes.of_str("F ${stamp.mtime} ${stamp.size} $path\n").view_of())
+pub fn put_scan(mut out: std.bytes.Bytes, path: str, stamp: Stamp, index: Index, from: u64, to: u64) {
+    out.push_str("F ${if stamp.mtime < 0 { 0 } else { stamp.mtime }} ${stamp.size} ${to - from} $path\n")
+    for i in from..to {
+        let s = index.rows[i]
+        out.push_u64(KINDS.find_index({ k => k == s.kind }) ?? 0)
+        out.push_byte(' ')
+        out.push_u64(s.line.to_u64())
+        out.push_byte(' ')
+        out.push_u64(s.col.to_u64())
+        out.push_byte(' ')
+        out.push_bytes(index.names.at(s.name))
+        out.push_byte('\n')
+    }
 }
 
-/// Takes the last file off the end of `lines`.
-pub fn take_scan(mut lines: Vec<str>) -> Option<(Scan, Stamp)> {
-    let .Some(head) = lines.try_pop() else { return .None }
-    let part = head.splitn(" ", 4)
-    if part.len() < 4 || part[0] != "F" { lines.clear(); return .None }
-    let mtime: Option<i64> = try std.text.parse_i64(part[1])
-    let size: Option<u64> = try std.text.parse_u64(part[2])
-    let symbols: Vec<Symbol> = []
-    while !lines.is_empty() && !lines[lines.len() - 1].starts_with("F ") {
-        let .Some(line) = lines.try_pop() else { break }
-        let p = line.splitn(" ", 4)
-        if p.len() < 4 { continue }
-        let kind = (try std.text.parse_u64(p[0])).ok() ?? 0
-        symbols.push(Symbol { name: p[3].clone(), kind: KINDS[kind % 16], at: Pos { line: (try std.text.parse_u64(p[1])).ok() ?? 0, col: (try std.text.parse_u64(p[2])).ok() ?? 0 } })
+/// The number at `at`, which moves past the space or line break after it.
+priv fn number(text: [u8], mut at: u64) -> u64 {
+    let n: u64 = 0
+    while at < text.len() && text[at] >= '0' && text[at] <= '9' { n = n * 10 + (text[at] - '0').to_u64(); at += 1 }
+    at = lesser(at + 1, text.len())
+    n
+}
+
+/// Where the line that holds `at` ends.
+priv fn line_end(text: [u8], at: u64) -> u64 {
+    let to = at
+    while to < text.len() && text[to] != '\n' { to += 1 }
+    to
+}
+
+/// Reads which file comes at `at`, how it was, and how many symbols follow for [[take_rows]].
+pub fn take_file(text: [u8], mut at: u64) -> Option<(str, Stamp, u64)> {
+    if at + 2 > text.len() || text[at] != 'F' { return .None }
+    at += 2
+    let mtime = number(text, mut at)
+    let size = number(text, mut at)
+    let count = number(text, mut at)
+    let end = line_end(text, at)
+    if end == text.len() { return .None }
+    let path = std.text.from_utf8_lossy(text[at..end])
+    at = end + 1
+    .Some((path, Stamp { mtime: mtime.to_i64(), size }, count))
+}
+
+/// Reads `count` symbols, into `into` or past them.
+pub fn take_rows(text: [u8], mut at: u64, count: u64, wanted: bool, mut into: Batch) {
+    for _ in 0..count {
+        let kind = number(text, mut at)
+        let line = number(text, mut at)
+        let col = number(text, mut at)
+        let end = line_end(text, at)
+        if end == text.len() { at = end; return }
+        if wanted { into.push(text[at..end], KINDS[kind % 16], line, col) }
+        at = end + 1
     }
-    symbols.reverse()
-    .Some((Scan { path: part[3].clone(), symbols }, Stamp { mtime: mtime ?? 0, size: size ?? 0 }))
 }
 
 priv fn stamp_of(path: str) -> Option<Stamp> needs { std.sys.Fs } {
@@ -54,7 +87,7 @@ pub fn Driver.recall_symbols(mut d: Driver) needs { std.sys.Fs, std.sys.Env } {
     let set = std.sys.Env.var("XDG_CACHE_HOME") ?? ""
     let cache = if set.starts_with("/") { set } else { "${std.sys.Env.var("HOME") ?? ""}/.cache" }
     let made = std.bytes.Bytes.new()
-    made.push_bytes(std.bytes.of_str("1 ${(try std.sys.Fs.read_text("${d.syntax.resources}/languages.json")).ok() ?? ""}").view_of())
+    made.push_bytes(std.bytes.of_str("2 ${(try std.sys.Fs.read_text("${d.syntax.resources}/languages.json")).ok() ?? ""}").view_of())
     for l in d.store.state.langs {
         made.push_bytes(std.bytes.of_str((try std.sys.Fs.read_text("${d.syntax.resources}/queries/${l.query}.scm")).ok() ?? "").view_of())
         if stamp_of("${d.syntax.resources}/grammars/${l.grammar}${library_suffix()}") is .Some(s) { made.push_bytes(std.bytes.of_str("${s.mtime} ${s.size}\n").view_of()) }
@@ -63,26 +96,31 @@ pub fn Driver.recall_symbols(mut d: Driver) needs { std.sys.Fs, std.sys.Env } {
     d.recall.place = "$cache/ycode/symbols/${std.hash.xxh64(std.bytes.of_str(d.store.state.root).view_of(), 0)}"
     let .Ok(packed) = try std.sys.Fs.read(d.recall.place) else { return }
     let .Ok(plain) = try std.compress.zstd.decompress(packed.view_of(), 256_000_000) else { return }
-    let lines = std.text.from_utf8_lossy(plain.view_of()).split("\n")
     // It ends with its key, so one that was cut short isn't used.
-    if lines.len() < 2 || lines.try_pop() != .Some("") || lines.try_pop() != .Some("K ${d.recall.key} ${d.store.state.root}") { return }
-    d.recall.lines = lines
+    let end = "K ${d.recall.key} ${d.store.state.root}\n"
+    if !std.bytes.ends_with(plain.view_of(), end) { return }
+    plain.truncate(plain.len() - end.len())
+    d.recall.left = plain
 }
+
+pub fn Recall.has_left(r: Recall) -> bool { r.at < r.left.len() }
 
 /// Goes through what the last launch left, and takes in the files that are still the same.
 pub fn Driver.remind(mut d: Driver, until: u64) needs { std.sys.Fs, std.sys.Clock } {
-    if d.recall.lines.is_empty() { return }
-    let files: Vec<Scan> = []
+    if !d.recall.has_left() { return }
+    let files = Batch {}
     let left: Map<str, u8> = Map.new()
     for p in d.unread { left.insert(p.clone(), 1) }
     while std.sys.Clock.now() < until {
-        let .Some((scan, stamp)) = take_scan(mut d.recall.lines) else { break }
-        if !left.contains(scan.path) || stamp_of(scan.path) != .Some(stamp) { d.recall.stale = true; continue }
-        let _ = left.remove(scan.path)
-        d.syntax.learn(scan.symbols)
-        d.recall.noted.insert(scan.path.clone(), stamp)
-        files.push(move scan)
+        let .Some((path, stamp, count)) = take_file(d.recall.left.view_of(), mut d.recall.at) else { d.recall.at = d.recall.left.len(); break }
+        let same = left.contains(path) && stamp_of(path) == .Some(stamp)
+        if same { files.open(path) }
+        take_rows(d.recall.left.view_of(), mut d.recall.at, count, same, mut files)
+        if !same { d.recall.stale = true; continue }
+        let _ = left.remove(path)
+        d.recall.noted.insert(move path, stamp)
     }
+    if !d.recall.has_left() { d.recall.left = []; d.recall.at = 0 }
     d.unread.retain { p => left.contains(p) }
     if !files.is_empty() { d.store.send(.Scanned { files: move files, fresh: true }) }
 }
@@ -99,18 +137,17 @@ pub fn Driver.remember_symbols(mut d: Driver) needs { std.sys.Fs, std.sys.Env } 
     if d.recall.place.is_empty() || !d.unread.is_empty() || !d.reread.is_empty() || d.asked.len() > 0 { return }
     if d.recall.stale {
         let out = std.bytes.Bytes.new()
-        // A file's symbols stand together in the index.
         let index = d.store.state.index
         let i: u64 = 0
-        while i < index.len() {
+        while i < index.rows.len() {
             let from = i
-            while i < index.len() && index[i].path == index[from].path { i += 1 }
-            let path = index[from].path.clone()
+            while i < index.rows.len() && index.rows[i].file == index.rows[from].file { i += 1 }
+            let path = index.path(index.rows[from])
             let stamp: Option<Stamp> = d.recall.noted.remove(path)
-            if stamp is .Some(s) { put_scan(mut out, path, s, index[from..i]) }
+            if stamp is .Some(s) { put_scan(mut out, path, s, index, from, i) }
         }
         // The rest have none.
-        for path in d.recall.noted.keys_view() { put_scan(mut out, path, d.recall.noted.get(path) ?? Stamp { mtime: 0, size: 0 }, []) }
+        for path in d.recall.noted.keys_view() { put_scan(mut out, path, d.recall.noted.get(path) ?? Stamp { mtime: 0, size: 0 }, index, 0, 0) }
         out.push_bytes(std.bytes.of_str("K ${d.recall.key} ${d.store.state.root}\n").view_of())
         make_folders(folder_of(d.recall.place))
         let _ = try std.sys.Fs.write_atomic(d.recall.place, std.compress.zstd.compress(out.view_of()).view_of())

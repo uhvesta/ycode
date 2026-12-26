@@ -212,8 +212,8 @@ priv fn search_results(s: State, c: Chrome, mut v: ui.View<Action>) {
 /// The Test navigator: functions whose names start with `test`, in any case.
 priv fn test_list(s: State, c: Chrome, mut v: ui.View<Action>) {
     let tests: Vec<u64> = []
-    for i in 0..s.index.len() {
-        if is_test(s.index[i].symbol) { tests.push(i) }
+    for i in 0..s.index.rows.len() {
+        if is_test(s.index, s.index.rows[i]) { tests.push(i) }
     }
     if tests.is_empty() { empty(s, c, "No Tests", mut v); return }
     v.col("tests", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: 6.0 } }) { mut v =>
@@ -222,11 +222,11 @@ priv fn test_list(s: State, c: Chrome, mut v: ui.View<Action>) {
             y += ROW
             if !s.lists(y - ROW, ROW) { continue }
             v.row_ix(i, ui.Box { w: .Fill, h: fixed(ROW) }) { mut v =>
-                badge(mut v, 26.0, 5.0, 14.0, s.index[i].symbol.kind)
-                write(mut v, 47.0, 0.0, NAVIGATOR - 60.0, ROW, s.index[i].symbol.name, c.text, ink(12.5, 0))
+                badge(mut v, 26.0, 5.0, 14.0, s.index.rows[i].kind)
+                write(mut v, 47.0, 0.0, NAVIGATOR - 60.0, ROW, s.index.name(s.index.rows[i]), c.text, ink(12.5, 0))
                 v.spacer("pad", fixed(1.0), .Fill)
             }
-            v.on_click(.OpenAt { path: s.index[i].path.clone(), at: s.index[i].symbol.at })
+            v.on_click(.OpenAt { path: s.index.path(s.index.rows[i]), at: s.index.rows[i].at() })
         }
     }
     v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.ScrollList(dy)), _ => .Pass } }

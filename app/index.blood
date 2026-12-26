@@ -1,0 +1,200 @@
+/// The symbols of a project's files. A big project has hundreds of thousands, so each takes sixteen
+/// bytes, and a name or a path is kept once however many symbols it has.
+namespace ycode
+
+/// Different pieces of text, one after another in one buffer. Each goes by the number of the one
+/// it came as, and equal text has the same number.
+pub struct Names {
+    priv text: std.bytes.Bytes
+    /// Where each ends.
+    priv ends: Vec<u32> = []
+    /// The numbers plus one, by hash; 0 is an empty place. As long as a power of two.
+    priv table: Vec<u32> = []
+}
+
+pub fn Names.new() -> Names { Names { text: std.bytes.Bytes.new() } }
+
+pub fn Names.len(n: Names) -> u64 { n.ends.len() }
+
+pub fn Names.at(n: Names, id: u32) -> [u8] {
+    let i = id.to_u64()
+    let from: u64 = if i == 0 { 0 } else { n.ends[i - 1].to_u64() }
+    n.text.view_of()[from..n.ends[i].to_u64()]
+}
+
+pub fn Names.str_at(n: Names, id: u32) -> str { std.text.from_utf8_lossy(n.at(id)) }
+
+/// The place in the table that has `name`, or the empty one where it would go.
+priv fn Names.place(n: Names, name: [u8]) -> u64 {
+    let mask = n.table.len() - 1
+    let i = std.hash.wyhash(name, 0) & mask
+    while n.table[i] != 0 && n.at(n.table[i] - 1) != name { i = (i + 1) & mask }
+    i
+}
+
+pub fn Names.find(n: Names, name: [u8]) -> Option<u32> {
+    if n.table.is_empty() { return .None }
+    let had = n.table[n.place(name)]
+    if had == 0 { .None } else { .Some(had - 1) }
+}
+
+/// The number of `name`, which is kept if it wasn't yet.
+pub fn Names.take(mut n: Names, name: [u8]) -> u32 {
+    // At most three quarters full.
+    if (n.ends.len() + 1) * 4 > n.table.len() * 3 {
+        n.table = Vec.filled<u32>(greater(64, n.table.len() * 2), 0)
+        for i in 0..n.ends.len() {
+            let to = n.place(n.at(i.to_u32()))
+            n.table[to] = i.to_u32() + 1
+        }
+    }
+    let i = n.place(name)
+    if n.table[i] != 0 { return n.table[i] - 1 }
+    n.text.push_bytes(name)
+    n.ends.push(n.text.len().to_u32())
+    n.table[i] = n.ends.len().to_u32()
+    n.table[i] - 1
+}
+
+/// What was found in some files, on its way to the index: every name one after another in one buffer.
+@derive(Eq, Show)
+pub struct Batch {
+    /// Each file, and how many of `rows` there are up to its last.
+    pub files: Vec<(str, u64)> = []
+    priv rows: Vec<Found> = []
+    priv text: Vec<u8> = []
+}
+
+/// `end` is where its name ends in the batch's text.
+@derive(Copy, Eq, Show)
+priv struct Found { end: u32, line: u32, col: u16, kind: Kind }
+
+/// What comes next is in the file at `path`.
+pub fn Batch.open(mut b: Batch, path: str) { b.files.push((path.clone(), b.rows.len())) }
+
+pub fn Batch.is_empty(b: Batch) -> bool { b.files.is_empty() }
+
+pub fn Batch.push(mut b: Batch, name: [u8], kind: Kind, line: u64, col: u64) {
+    let at = b.files.len() - 1
+    let first: u64 = if at == 0 { 0 } else { b.files[at - 1].1 }
+    let row = Found { end: 0, line: line.to_u32(), col: lesser(col, 65535).to_u16(), kind }
+    let last = b.rows.len()
+    // One declaration can match twice, as a function and as a method; the later one is finer.
+    if last > first && b.rows[last - 1].line == row.line && b.rows[last - 1].col == row.col {
+        b.rows.truncate(last - 1)
+        b.text.truncate(b.end().to_u64())
+    }
+    for c in name { b.text.push(c) }
+    row.end = b.text.len().to_u32()
+    b.rows.push(row)
+    b.files[at].1 = b.rows.len()
+}
+
+priv fn Batch.end(b: Batch) -> u32 { if b.rows.is_empty() { 0 } else { b.rows[b.rows.len() - 1].end } }
+
+/// A symbol of the project. Its name and its file are numbers in the index.
+@derive(Copy, Eq, Show)
+pub struct Listed { pub name: u32, pub file: u32, pub line: u32, pub col: u16, pub kind: Kind }
+
+pub struct Index {
+    pub names: Names
+    priv files: Names
+    /// A file's symbols stand together, in its order.
+    pub rows: Vec<Listed> = []
+    /// For each name: 1 if the project declares a type called that, 2 if a function.
+    priv known: Vec<u8> = []
+    /// For each name, its [[letters]].
+    priv has: Vec<u32> = []
+}
+
+pub fn Index.new() -> Index { Index { names: Names.new(), files: Names.new() } }
+
+pub fn Index.name(x: Index, s: Listed) -> str { x.names.str_at(s.name) }
+
+pub fn Index.path(x: Index, s: Listed) -> str { x.files.str_at(s.file) }
+
+pub fn Listed.at(s: Listed) -> Pos { Pos { line: s.line.to_u64(), col: s.col.to_u64() } }
+
+/// What the project declares under `name`: 1 for a type, 2 for a function, 0 for neither.
+pub fn Index.declares(x: Index, name: [u8]) -> u8 { match x.names.find(name) { .Some(i) => x.known[i.to_u64()], .None => 0 } }
+
+priv fn Index.learn(mut x: Index, name: u32, what: u8) {
+    while x.known.len() < x.names.len() {
+        x.has.push(letters(x.names.at(x.known.len().to_u32())))
+        x.known.push(0)
+    }
+    if what > 0 { x.known[name.to_u64()] = what }
+}
+
+/// Adds the symbols of files that have none in it.
+pub fn Index.take(mut x: Index, b: Batch) {
+    let i: u64 = 0
+    let from: u64 = 0
+    for f in b.files {
+        if i == f.1 { continue }
+        let file = x.files.take(f.0)
+        while i < f.1 {
+            let r = b.rows[i]
+            let text = b.text[from..r.end.to_u64()]
+            let name = x.names.take(text)
+            x.rows.push(Listed { name, file, line: r.line, col: r.col, kind: r.kind })
+            match r.kind {
+                .Struct | .Class | .Enum | .Protocol | .Type => x.learn(name, 1)
+                .Function | .Method => {
+                    // `Queue.push` is called as `push`.
+                    let last = after_dots(text)
+                    let id = if last == 0 { name } else { x.names.take(text[last..]) }
+                    x.learn(id, 2)
+                }
+                _ => x.learn(name, 0)
+            }
+            from = r.end.to_u64()
+            i += 1
+        }
+    }
+}
+
+/// Lets go of these files' symbols. Their names stay, for the next that has them.
+pub fn Index.drop_files(mut x: Index, b: Batch) {
+    let gone: Vec<u32> = []
+    for f in b.files { if x.files.find(f.0) is .Some(i) { gone.push(i) } }
+    if !gone.is_empty() { x.rows.retain { r => !gone.contains(r.file) } }
+}
+
+/// Which letters are in `text`, a bit for each whatever its case; the other characters share six.
+pub fn letters(text: [u8]) -> u32 {
+    let out: u32 = 0
+    for c in text {
+        let l = c | 32
+        out |= 1u32 << (if l >= 'a' && l <= 'z' { l - 'a' } else { 26 + c % 6 }).to_u32()
+    }
+    out
+}
+
+/// For each name, whether it has the letters of `low`, a query in lower case, in order.
+pub fn Index.fits(x: Index, low: str) -> Vec<bool> {
+    let out = Vec.filled<bool>(x.names.len(), false)
+    let want = letters(std.text.replace(low, " ", ""))
+    // Most fail on this, and their text isn't looked at.
+    for i in 0..x.has.len() { if x.has[i] & want == want { out[i] = in_order(low, x.names.at(i.to_u32())) } }
+    out
+}
+
+/// The names that are `word`, or end in it after a dot.
+pub fn Index.called(x: Index, word: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let whole: [u8] = word
+    let dotted = ".$word"
+    for i in 0..x.names.len() {
+        let name = x.names.at(i.to_u32())
+        if name == whole || std.bytes.ends_with(name, dotted) { out.push(i.to_u32()) }
+    }
+    out
+}
+
+/// Where the last part of a name like `Queue.push` or `Queue::push` starts.
+pub fn after_dots(name: [u8]) -> u64 {
+    let from: u64 = 0
+    for i in 0..name.len() { if name[i] == '.' || name[i] == ':' { from = i + 1 } }
+    from
+}

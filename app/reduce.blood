@@ -190,14 +190,8 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         .ScrollList(dy) => s.list_scroll = clamp_scroll(s.list_scroll + dy, s.list_height(), s.height - s.toolbar() - 70.0 - (if s.navigator == 3 { 58.0 } else { 0.0 }))
         .Indexing(left) => s.unread = left
         .Scanned { files, fresh } => {
-            if !fresh {
-                let paths: Vec<str> = []
-                for f in files { paths.push(f.path.clone()) }
-                s.index.retain { x => !paths.contains(x.path) }
-            }
-            for f in files {
-                for symbol in f.symbols { s.index.push(Indexed { symbol: symbol.clone(), path: f.path.clone() }) }
-            }
+            if !fresh { s.index.drop_files(files) }
+            s.index.take(files)
             if s.palette is .Some(p) && p.mode is .Files && !p.query.is_empty() { refill(mut s) }
         }
         .Diagnosed { path, list } => {
@@ -965,13 +959,16 @@ priv fn refill(mut s: State) {
                 if e.is_dir || query.is_empty() || !in_order(low, e.name) { continue }
                 rank(mut picks, query, Pick { title: e.name.clone(), detail: s.relative(e.path), kind: .File, matched: [], score: 6, does: .Open { path: e.path.clone(), at: .None } })
             }
-            for x in s.index {
-                if query.is_empty() { break }
-                // Most symbols fail here, before anything is built for them.
-                if !in_order(low, x.symbol.name) { continue }
-                if picks.len() >= 40 && best_score(query, x.symbol.name) <= picks[picks.len() - 1].score { continue }
-                let place = "${s.relative(x.path)}:${x.symbol.at.line + 1}"
-                rank(mut picks, query, Pick { title: x.symbol.name.clone(), detail: place, kind: x.symbol.kind, matched: [], score: 0, does: .Open { path: x.path.clone(), at: .Some(x.symbol.at) } })
+            if !query.is_empty() {
+                // A name is looked at once, however many symbols have it, and most fail here.
+                let names = s.index.names
+                let fits = s.index.fits(low)
+                for x in s.index.rows {
+                    if !fits[x.name.to_u64()] { continue }
+                    if picks.len() >= 40 && best_score(query, names.at(x.name)) <= picks[picks.len() - 1].score { continue }
+                    let path = s.index.path(x)
+                    rank(mut picks, query, Pick { title: s.index.name(x), detail: "${s.relative(path)}:${x.line + 1}", kind: x.kind, matched: [], score: 0, does: .Open { path, at: .Some(x.at()) } })
+                }
             }
         }
         .Symbols => if s.active < s.docs.len() {
