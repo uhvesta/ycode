@@ -10,6 +10,8 @@ pub struct Server {
     pub lang: str
     pub name: str
     priv child: std.sys.IoChild
+    /// The URI here of the other machine's `/`, for a server that runs there.
+    priv near: str
     priv inbox: std.bytes.Bytes
     priv next_id: u64 = 1
     priv waiting: Vec<(u64, Asked)> = []
@@ -147,11 +149,13 @@ pub fn take_message(mut inbox: std.bytes.Bytes) -> Option<str> {
     .Some(text)
 }
 
-/// Starts `lang`'s server in `root`, or explains why it can't.
-pub fn Server.start(lang: Lang, root: str) -> Server needs { std.sys.Process } fails { std.sys.IoError } {
-    let cmd = std.sys.Command { args: lang.lsp.slice(1, lang.lsp.len()), cwd: root.clone(), ..std.sys.command(lang.lsp[0]) }
+/// Starts `lang`'s server in `root`, or explains why it can't. `folder` holds the copies of other
+/// machines' files: for one of those the server runs there, and hears of files by their names there.
+pub fn Server.start(lang: Lang, root: str, folder: str) -> Server needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = command_at(folder, lang.lsp, root, How { login: true })
+    let near = match far_of(folder, root) { .Some((host, _)) => "${uri_of("$folder/$host")}/", .None => "" }
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true })?
-    let s = Server { lang: lang.id.clone(), name: lang.lsp[0].clone(), child, inbox: std.bytes.Bytes.new(), sent: Map.new() }
+    let s = Server { lang: lang.id.clone(), name: lang.lsp[0].clone(), child, inbox: std.bytes.Bytes.new(), sent: Map.new(), near }
     let uri = quote(uri_of(root))
     let caps = r#"{"textDocument":{"synchronization":{"didSave":true},"publishDiagnostics":{},"completion":{"completionItem":{"snippetSupport":false}},"definition":{},"references":{},"hover":{"contentFormat":["markdown","plaintext"]},"callHierarchy":{},"rename":{}},"workspace":{"workspaceEdit":{"documentChanges":true},"configuration":true,"workspaceFolders":true}}"#
     let params = "{\"processId\":null,\"rootUri\":$uri,\"workspaceFolders\":[{\"uri\":$uri,\"name\":\"project\"}],\"capabilities\":$caps}"
@@ -168,7 +172,8 @@ priv fn Server.ask(mut s: Server, move what: Asked) -> u64 {
 }
 
 /// Writes one message. A dead server is found by the next read, so a failed write is dropped.
-priv fn Server.write(mut s: Server, body: str) {
+priv fn Server.write(mut s: Server, text: str) {
+    let body = if s.near.is_empty() { text.clone() } else { std.text.replace(text, s.near, "file:///") }
     let _ = try s.child.write_all(std.bytes.of_str("Content-Length: ${body.len()}\r\n\r\n$body"))
 }
 
@@ -261,7 +266,7 @@ pub fn Server.poll(mut s: Server, mut heard: Vec<Heard>) -> bool {
         }
     }
     while take_message(mut s.inbox) is .Some(text) {
-        let v = (try std.json.Value.parse(text)).ok() ?? .Null
+        let v = (try std.json.Value.parse(if s.near.is_empty() { text } else { std.text.replace(text, "file:///", s.near) })).ok() ?? .Null
         let asked: Option<Asked> = .None
         if v.get_view("method") is .None {
             let id = field_u64(v, "id")

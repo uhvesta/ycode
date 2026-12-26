@@ -1,0 +1,381 @@
+/// Projects on other machines, over SSH. Files are kept twice: a helper process here holds a copy
+/// of the project under `~/.cache/ycode/far/HOST`, in step both ways, so that opening, searching
+/// and reading are as quick as for files that are here. Everything that runs, runs over there.
+/// The other machine needs only a shell, `tar` and `stat`.
+namespace ycode
+
+/// Files bigger than this stay where they are, and a project may have so many.
+priv const BIGGEST: u64 = 2_000_000
+priv const MOST_FILES: u64 = 50_000
+
+pub enum Lost { Because(str) }
+
+/// `HOST:PATH` or `ssh://HOST/PATH`, taken apart. `.None` for what names something here.
+pub fn far_place(text: str) -> Option<(str, str)> {
+    if text.starts_with("ssh://") {
+        let rest = text[6..].clone()
+        let at = (try rest.find("/")).ok() ?? rest.len()
+        return if is_host(rest[0..at]) { .Some((rest[0..at].clone(), if at + 1 >= rest.len() { "/" } else { rest[at..].clone() })) } else { .None }
+    }
+    let .Some(at) = (try text.find(":")).ok() else { return .None }
+    let path = text[at + 1..].clone()
+    // `file:12` is a line of a file.
+    if !is_host(text[0..at]) || path.is_empty() || (path.byte(0) >= '0' && path.byte(0) <= '9') { return .None }
+    .Some((text[0..at].clone(), path))
+}
+
+/// Whether `s` can be a host's name, and not an option of `ssh` or a way out of a folder.
+pub fn is_host(s: str) -> bool {
+    if s.is_empty() || s.byte(0) == '-' || s.byte(0) == '.' { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == '@') { return false }
+    }
+    true
+}
+
+/// The folder that copies of other machines' files are under, and one machine's.
+pub fn far_folder() -> str needs { std.sys.Env } {
+    let set = std.sys.Env.var("XDG_CACHE_HOME") ?? ""
+    "${if set.starts_with("/") { set } else { "${std.sys.Env.var("HOME") ?? ""}/.cache" }}/ycode/far"
+}
+
+pub fn far_base(host: str) -> str needs { std.sys.Env } { "${far_folder()}/$host" }
+
+/// The machine and the path there of a copy, if `path` is one.
+pub fn far_of(folder: str, path: str) -> Option<(str, str)> {
+    if !path.starts_with("$folder/") { return .None }
+    let rest = path[folder.len() + 1..].clone()
+    let .Some(at) = (try rest.find("/")).ok() else { return .None }
+    if !is_host(rest[0..at]) { return .None }
+    .Some((rest[0..at].clone(), rest[at..].clone()))
+}
+
+/// `ssh`'s arguments before the command. Connections to a machine share one, which stays a while,
+/// so what follows the first takes a round trip. `ask` lets it ask for a password.
+pub fn ssh_args(folder: str, host: str, ask: bool) -> Vec<str> {
+    // A socket's path can't be longer than about a hundred bytes, of which ssh needs some itself.
+    let name = "ycode-${std.hash.xxh64(std.bytes.of_str(host), 0)}"
+    let args = ["-o", "ControlMaster=auto", "-o", "ControlPath=${if folder.len() < 50 { "$folder/.$name" } else { "~/.ssh/$name" }}", "-o", "ControlPersist=600", "-o", "ServerAliveInterval=15", "-o", "ConnectTimeout=10"]
+    if !ask { args.push("-o"); args.push("BatchMode=yes") }
+    args.push("--")
+    args.push(host.clone())
+    args
+}
+
+/// A command as one word for a shell.
+pub fn words(args: Vec<str>) -> str {
+    let out = ""
+    for a in args { out = if out.is_empty() { shell_quoted(a) } else { "$out ${shell_quoted(a)}" } }
+    out
+}
+
+/// How to run something over there: in the user's login shell, which finds their programs, or a
+/// plain one, which says nothing of its own; so that it ends with the connection; and only once
+/// the saves on their way have arrived.
+pub struct How { pub login: bool = false, pub tty: bool = false, pub settled: bool = false }
+
+/// `args`, to run in `cwd`, a path here. In a copy's folder they run where it was copied from.
+pub fn command_at(folder: str, args: Vec<str>, cwd: str, how: How) -> std.sys.Command {
+    match far_of(folder, cwd) {
+        .None => std.sys.Command { args: args.slice(1, args.len()), cwd: cwd.clone(), ..std.sys.command(args[0]) }
+        .Some((host, path)) => far_script(folder, host, "cd ${shell_quoted(path)} && exec ${words(args)}", how)
+    }
+}
+
+pub fn far_script(folder: str, host: str, script: str, how: How) -> std.sys.Command {
+    let args: Vec<str> = if how.tty { ["-tt", "-o", "LogLevel=ERROR"] } else { [] }
+    for a in ssh_args(folder, host, false) { args.push(a.clone()) }
+    args.push(if how.login { "exec \"$$SHELL\" -lc ${shell_quoted(script)}" } else { "exec /bin/sh -c ${shell_quoted(script)}" })
+    if !how.settled { return std.sys.Command { args, ..std.sys.command("ssh") } }
+    let wait = "i=0; while [ $$i -lt 200 ] && [ -n \"$$(ls -A ${shell_quoted("$folder/.unsent/$host")} 2>/dev/null)\" ]; do sleep 0.05; i=$$((i+1)); done; exec ssh ${words(args)}"
+    std.sys.Command { args: ["-c", wait], ..std.sys.command("/bin/sh") }
+}
+
+/// Runs `script` over there in a plain shell, with `input`, and returns what it wrote.
+priv fn over(folder: str, host: str, script: str, input: [u8]) -> std.bytes.Bytes needs { std.sys.Process } fails { Lost } {
+    let args = ssh_args(folder, host, false)
+    args.push("exec /bin/sh -c ${shell_quoted(script)}")
+    let cmd = std.sys.Command { args, ..std.sys.command("ssh") }
+    let .Some(child) = (try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })).ok() else { fail Lost.Because("can't run ssh") }
+    let _ = try child.write_all(input)
+    child.close_stdin()
+    let out = std.bytes.Bytes.new()
+    loop { match try child.read_stdout_some(mut out) { .Ok(n) => if n == 0 { break }, .Err(_) => break } }
+    let said = std.bytes.Bytes.new()
+    loop { match try child.read_stderr_some(mut said) { .Ok(n) => if n == 0 { break }, .Err(_) => break } }
+    let exit: Option<std.sys.Exit> = try std.sys.IoChild.wait(move child)
+    if exit is .Some(e) && e == (.Code { code: 0 }) { return out }
+    let why = std.text.from_utf8_lossy(said.view_of()).trim().clone()
+    fail Lost.Because(if why.is_empty() { "$host: the connection was lost" } else { "$host: $why" })
+}
+
+// ---- Keeping in step
+
+/// A folder on another machine, and what is known of its files.
+pub struct Mirror {
+    pub host: str
+    pub root: str
+    priv folder: str
+    /// Each file's size and time over there when it was last copied.
+    priv known: Map<str, str>
+}
+
+priv const LIST: str = "pwd -P; date +%s; t=$$(git rev-parse --show-toplevel 2>/dev/null); echo \"$$t\"; if [ -n \"$$t\" ]; then git symbolic-ref -q HEAD || git rev-parse HEAD; else echo; fi
+if [ -n \"$$t\" ]; then git ls-files -z -co --exclude-standard; else find . \\( -name .git -o -name .hg -o -name node_modules -o -name target -o -name .venv -o -name __pycache__ -o -name .cache \\) -prune -o -type f -print0; fi |
+if stat -c %s . >/dev/null 2>&1; then xargs -0 stat -c '%s %Y %F:%n'; else xargs -0 stat -f '%z %m %HT:%N'; fi 2>/dev/null
+exit 0"
+
+priv fn Mirror.list_path(m: Mirror) -> str { "${m.folder}/.list-${m.host}-${std.hash.xxh64(std.bytes.of_str(m.root), 0)}" }
+priv fn Mirror.here(m: Mirror) -> str { "${m.folder}/${m.host}${m.root}" }
+
+/// Finds `path` on `host` and reads what is known of it from last time.
+pub fn Mirror.open(host: str, path: str) -> Mirror needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Lost } {
+    let folder = far_folder()
+    let whole = path.clone()
+    if !path.starts_with("/") {
+        let from_home = if path == "~" { "." } else if path.starts_with("~/") { path[2..].clone() } else { path.clone() }
+        whole = std.text.from_utf8_lossy(over(folder, host, "cd ${shell_quoted(if from_home.is_empty() { "." } else { from_home })} && pwd -P", [])?.view_of()).trim().clone()
+    }
+    if !whole.starts_with("/") || whole.contains("/../") || whole.contains("\n") { fail Lost.Because("$host: can't open $path") }
+    while whole.len() > 1 && whole.ends_with("/") { whole = whole[0..whole.len() - 1].clone() }
+    let m = Mirror { host: host.clone(), root: whole, folder, known: Map.new() }
+    for line in ((try std.sys.Fs.read_text(m.list_path())).ok() ?? "").split("\n") {
+        let parts = line.split("\t")
+        if parts.len() == 2 { m.known.insert(parts[1].clone(), parts[0].clone()) }
+    }
+    m
+}
+
+/// Whether a name from over there stays inside the folder it is for.
+priv fn is_inside(path: str) -> bool {
+    if path.is_empty() || path.starts_with("/") || path.contains("\n") || path.contains("\t") { return false }
+    for part in path.split("/") { if part == ".." || part == "." || part.is_empty() || part == ".git" { return false } }
+    true
+}
+
+/// Copies what changed over there, and says how many files that was.
+pub fn Mirror.sync(mut m: Mirror) -> u64 needs { std.sys.Fs, std.sys.Process } fails { Lost } {
+    m.send_rest()?
+    let head = "cd ${shell_quoted(m.root)} || exit 1\n"
+    let lines = std.text.from_utf8_lossy(over(m.folder, m.host, "$head$LIST", [])?.view_of()).split("\n")
+    if lines.len() < 4 { fail Lost.Because("${m.host}: can't list ${m.root}") }
+    let clock = (try std.text.parse_u64(lines[1])).ok() ?? 0
+    if lines[2].starts_with("/") {
+        // Enough of a repository for the editor to see where it starts and which branch it is on.
+        let git = "${m.folder}/${m.host}${lines[2]}/.git"
+        make_folders(git)
+        write_if_new("$git/HEAD", if lines[3].starts_with("refs/") { "ref: ${lines[3]}\n" } else { "${lines[3]}\n" })
+    } else { make_folders(m.here()) }
+    let there: Map<str, str> = Map.new()
+    let fetch: Vec<str> = []
+    let fresh: Map<str, u8> = Map.new()
+    for line in lines.slice(4, lines.len()) {
+        let .Some(a) = (try line.find(" ")).ok() else { continue }
+        let .Some(b) = (try line[a + 1..].find(" ")).ok() else { continue }
+        let .Some(c) = (try line.find(":")).ok() else { continue }
+        if !line[0..c].contains("egular") { continue }
+        let path = if line[c + 1..].starts_with("./") { line[c + 3..].clone() } else { line[c + 1..].clone() }
+        if !is_inside(path) || ((try std.text.parse_u64(line[0..a])).ok() ?? BIGGEST) >= BIGGEST { continue }
+        let stamp = line[0..a + 1 + b].clone()
+        if !(there.get_view(path) is .None) { continue }
+        there.insert(path.clone(), stamp.clone())
+        let same = match m.known.get_view(path) { .Some(k) => k == stamp, .None => false }
+        if !same { fetch.push(path.clone()) }
+        // One written this very second may be written again within it.
+        if ((try std.text.parse_u64(line[a + 1..a + 1 + b])).ok() ?? 0) + 2 > clock { fresh.insert(path.clone(), 1) }
+    }
+    if there.len() > MOST_FILES { fail Lost.Because("${m.host}:${m.root} has ${there.len()} files; open a folder inside it") }
+    let count: u64 = 0
+    for path in m.known.keys_view() {
+        if !(there.get_view(path) is .None) || m.is_unsent(path) { continue }
+        let _ = try std.sys.Fs.remove("${m.here()}/$path")
+        // A folder with nothing left in it goes too.
+        let dir = folder_of("${m.here()}/$path")
+        while dir.len() > m.here().len() && match (try std.sys.Fs.list(dir)).ok() { .Some(l) => l.is_empty(), .None => false } {
+            if (try std.sys.Fs.remove_tree(dir)) is .Err(_) { break }
+            dir = folder_of(dir)
+        }
+        count += 1
+    }
+    let known: Map<str, str> = Map.new()
+    for path in there.keys_view() {
+        let stamp = match there.get_view(path) { .Some(t) => t.to_owned(), .None => "" }
+        if match m.known.get_view(path) { .Some(k) => k == stamp, .None => false } { known.insert(path.clone(), stamp) }
+    }
+    let at: u64 = 0
+    while at < fetch.len() {
+        // Few enough names that they fit in a pipe while the files come back.
+        let names = std.bytes.Bytes.new()
+        let wanted: Map<str, i64> = Map.new()
+        while at < fetch.len() && names.len() < 40_000 {
+            names.push_str("./${fetch[at]}\n")
+            wanted.insert(fetch[at].clone(), local_time("${m.here()}/${fetch[at]}"))
+            at += 1
+        }
+        let files = untar(over(m.folder, m.host, "${head}tar -cf - -T - 2>/dev/null; exit 0", names.view_of())?)
+        for f in files {
+            let path = if f.name.starts_with("./") { f.name[2..].clone() } else { f.name.clone() }
+            let was: Option<i64> = match wanted.get_view(path) { .Some(t) => .Some(t.to_owned()), .None => .None }
+            let .Some(time) = was else { continue }
+            let to = "${m.here()}/$path"
+            // Saved here in the meantime: that is on its way there, and newer.
+            if m.is_unsent(path) || local_time(to) != time { continue }
+            make_folders(folder_of(to))
+            let old: Option<Vec<u8>> = try std.sys.Fs.read(to)
+            let same = match old { .Some(o) => o.view_of() == f.body.view_of(), .None => false }
+            if !same {
+                if (try std.sys.Fs.write_atomic(to, f.body.view_of())) is .Err(e) { fail Lost.Because("can't write $to: ${e.kind}") }
+                count += 1
+            }
+            if fresh.get_view(path) is .None && there.get_view(path) is .Some(stamp) { known.insert(path.clone(), stamp.to_owned()) }
+        }
+    }
+    m.known = known
+    if count > 0 || !fetch.is_empty() {
+        let text = std.bytes.Bytes.new()
+        for path in m.known.keys_view() { if m.known.get_view(path) is .Some(stamp) { text.push_str("$stamp\t$path\n") } }
+        let _ = try std.sys.Fs.write_atomic(m.list_path(), text.view_of())
+    }
+    count
+}
+
+priv fn local_time(path: str) -> i64 needs { std.sys.Fs } { match (try std.sys.Fs.stat(path)).ok() { .Some(st) => st.modified.ns, .None => 0 } }
+
+priv fn write_if_new(path: str, text: str) needs { std.sys.Fs } { if ((try std.sys.Fs.read_text(path)).ok() ?? "") != text { let _ = try std.sys.Fs.write_atomic(path, std.bytes.of_str(text)) } }
+
+/// Makes `path` and every folder above it, for this user alone.
+pub fn make_folders(path: str) needs { std.sys.Fs } {
+    if path.len() < 2 || ((try std.sys.Fs.exists(path)).ok() ?? false) { return }
+    make_folders(folder_of(path))
+    let _ = try std.sys.Fs.create_dir_mode(path, 0o700)
+}
+
+pub struct Packed { pub name: str, pub body: std.bytes.Bytes }
+
+/// The plain files in a tar archive, with either way of writing long names.
+pub fn untar(all: std.bytes.Bytes) -> Vec<Packed> {
+    let out: Vec<Packed> = []
+    let b = all.view_of()
+    let at: u64 = 0
+    let long = ""
+    while at + 512 <= b.len() && b[at] != 0 {
+        let h = b[at..at + 512]
+        let size: u64 = 0
+        for d in h[124..136] { if d >= '0' && d <= '7' { size = size * 8 + (d - '0').to_u64() } }
+        let from = at + 512
+        if size > b.len() || from + size > b.len() { break }
+        let body = b[from..from + size]
+        let kind = h[156]
+        if kind == 'L' { long = until_zero(body) } else if kind == 'x' {
+            // Records of the form `LENGTH path=NAME\n`.
+            for line in std.text.from_utf8_lossy(body).split("\n") { if (try line.find(" path=")).ok() is .Some(i) && i < 8 { long = line[i + 6..].clone() } }
+        } else {
+            let prefix = if h[257] == 'u' && h[262] == 0 { until_zero(h[345..500]) } else { "" }
+            let name = if !long.is_empty() { long.clone() } else if prefix.is_empty() { until_zero(h[0..100]) } else { "$prefix/${until_zero(h[0..100])}" }
+            long = ""
+            if kind == '0' || kind == 0 {
+                let copy = std.bytes.Bytes.new()
+                copy.push_bytes(body)
+                out.push(Packed { name, body: copy })
+            }
+        }
+        at = from + (size + 511) / 512 * 512
+    }
+    out
+}
+
+priv fn until_zero(b: [u8]) -> str {
+    let n: u64 = 0
+    while n < b.len() && b[n] != 0 { n += 1 }
+    std.text.from_utf8_lossy(b[0..n])
+}
+
+// ---- Saves on their way
+
+priv fn unsent_mark(folder: str, host: str, path: str) -> str { "$folder/.unsent/$host/${std.hash.xxh64(std.bytes.of_str(path), 0)}" }
+
+priv fn Mirror.is_unsent(m: Mirror, path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.exists(unsent_mark(m.folder, m.host, "${m.root}/$path"))).ok() ?? false }
+
+/// Notes that the copy at `path` is newer than its original, until [[send_copy]] has sent it.
+pub fn mark_unsent(folder: str, path: str, now: u64) needs { std.sys.Fs } {
+    let .Some((host, there)) = far_of(folder, path) else { return }
+    make_folders("$folder/.unsent/$host")
+    let _ = try std.sys.Fs.write_atomic(unsent_mark(folder, host, there), std.bytes.of_str("$now\n$there"))
+}
+
+/// Sends the copy at `path` to where it came from.
+pub fn send_copy(folder: str, path: str) needs { std.sys.Fs, std.sys.Process } fails { Lost } {
+    let .Some((host, there)) = far_of(folder, path) else { return }
+    let mark = unsent_mark(folder, host, there)
+    let before = (try std.sys.Fs.read_text(mark)).ok() ?? ""
+    let .Some(body) = (try std.sys.Fs.read(path)).ok() else { fail Lost.Because("can't read $path") }
+    // It arrives whole before it replaces anything, and the file keeps its owner and its mode.
+    let script = "f=${shell_quoted(there)}; t=\"$$f.ycode~\"; mkdir -p \"$${f%/*}/\" && cat > \"$$t\" && [ \"$$(wc -c < \"$$t\")\" -eq ${body.len()} ] && cat \"$$t\" > \"$$f\" && rm -f \"$$t\""
+    let _ = over(folder, host, script, body.view_of())?
+    // Saved again since: that save's own sending is to come.
+    if ((try std.sys.Fs.read_text(mark)).ok() ?? "") == before { let _ = try std.sys.Fs.remove(mark) }
+}
+
+/// Sends what an earlier loss of the connection left behind.
+priv fn Mirror.send_rest(m: Mirror) needs { std.sys.Fs, std.sys.Process } fails { Lost } {
+    let .Some(list) = (try std.sys.Fs.list("${m.folder}/.unsent/${m.host}")).ok() else { return }
+    for e in list {
+        let text = (try std.sys.Fs.read_text("${m.folder}/.unsent/${m.host}/${e.name}")).ok() ?? ""
+        let .Some(at) = (try text.find("\n")).ok() else { continue }
+        send_copy(m.folder, "${m.folder}/${m.host}${text[at + 1..]}")?
+    }
+}
+
+/// Fetches one file from outside a project, and returns where its copy is.
+pub fn fetch_copy(host: str, there: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Lost } {
+    if !is_host(host) || !there.starts_with("/") || "$there/".contains("/../") { fail Lost.Because("can't fetch $there") }
+    let folder = far_folder()
+    let to = "$folder/$host$there"
+    if (try std.sys.Fs.exists(unsent_mark(folder, host, there))).ok() ?? false { return to }
+    let body = over(folder, host, "[ -f ${shell_quoted(there)} ] && [ \"$$(wc -c < ${shell_quoted(there)})\" -lt 20000000 ] && cat ${shell_quoted(there)}", [])?
+    make_folders(folder_of(to))
+    if (try std.sys.Fs.write_atomic(to, body.view_of())) is .Err(e) { fail Lost.Because("can't write $to: ${e.kind}") }
+    to
+}
+
+/// Makes the shared connection, asking for a password on this terminal if there must be one.
+pub fn connect(host: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Lost } {
+    let folder = far_folder()
+    make_folders(folder)
+    let args = ssh_args(folder, host, true)
+    args.push("exit 0")
+    let cmd = std.sys.Command { args, ..std.sys.command("ssh") }
+    let .Some(child) = (try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Null, stderr: .Inherit, own_group: false, reset_sigpipe: true })).ok() else { fail Lost.Because("can't run ssh") }
+    let exit: Option<std.sys.Exit> = try std.sys.IoChild.wait(move child)
+    if !(exit is .Some(e) && e == (.Code { code: 0 })) { fail Lost.Because("can't connect to $host") }
+}
+
+/// The helper: `follow HOST ROOT PID`, `send PATH` and `fetch HOST PATH`, run as `ycode far …`.
+pub fn far_command(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    match try far_run(args) { .Ok(_) => 0, .Err(Lost.Because(why)) => { std.sys.Stdio.eprintln(why); 1 } }
+}
+
+priv fn far_run(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Lost } {
+    if args.len() == 2 && args[0] == "send" { return send_copy(far_folder(), args[1])? }
+    if args.len() == 3 && args[0] == "fetch" { std.sys.Stdio.eprintln(fetch_copy(args[1], args[2])?); return }
+    if args.len() != 4 { fail Lost.Because("ycode far is for the editor's own use") }
+    let m = Mirror.open(args[1], args[2])?
+    let lost = false
+    let editor = (try std.text.parse_u64(args[3])).ok() ?? 0
+    loop {
+        let began = std.sys.Clock.now()
+        match try m.sync() {
+            .Ok(_) => { if lost { std.sys.Stdio.eprintln("${m.host}: connected again") }; lost = false }
+            .Err(Lost.Because(why)) => { if !lost { std.sys.Stdio.eprintln("$why. Saves are kept, and sent when it is back.") }; lost = true }
+        }
+        // Looking takes about a fiftieth of the time.
+        let rest = greater((std.sys.Clock.now() - began) * 50, 3_000_000_000)
+        let until = std.sys.Clock.now() + (if rest > 60_000_000_000 { 60_000_000_000 } else { rest })
+        while std.sys.Clock.now() < until {
+            // The editor has gone.
+            if (try std.sys.Process.kill(editor, 0)) is .Err(_) { return }
+            std.sys.Clock.sleep(std.time.millis(1000))
+        }
+    }
+}

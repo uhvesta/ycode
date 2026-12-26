@@ -26,7 +26,7 @@ priv const PAD: f32 = 6.0
 
 /// What a program asked its editor to open, with [[ASK_OPEN]].
 @derive(Eq, Show)
-pub struct Wish { pub path: str, pub line: u64, pub col: u64 }
+pub struct Wish { pub path: str, pub line: u64, pub col: u64, pub folder: bool = false }
 
 /// The number of the control sequence by which `ycode FILE`, run in one of our terminals, asks for
 /// the file: `ESC ] 7717 ; BASE64 BEL`, holding the path, the line and the column, a line each.
@@ -54,7 +54,7 @@ pub fn wishes_in(text: [u8], mut rest: std.bytes.Bytes) -> Vec<Wish> {
         let parts = std.text.from_utf8_lossy(raw.view_of()).split("\n")
         if !parts[0].starts_with("/") { continue }
         let number: fn(Vec<str>, u64) -> u64 = { parts, i => if i < parts.len() { (try std.text.parse_u64(parts[i])).ok() ?? 0 } else { 0 } }
-        out.push(Wish { path: parts[0].clone(), line: number(parts, 1), col: number(parts, 2) })
+        out.push(Wish { path: parts[0].clone(), line: number(parts, 1), col: number(parts, 2), folder: parts.len() > 3 && parts[3] == "folder" })
     }
     out
 }
@@ -372,7 +372,7 @@ priv fn term_label(s: State, i: u64) -> str {
     let t = s.terms[i].title.clone()
     // Many shells call themselves `user@host: /a/long/path`, of which the end says most.
     if (try t.rfind("/")).ok() is .Some(at) && at + 1 < t.len() && !t[at..].contains(" ") { t = t[at + 1..].clone() }
-    let name = if !t.is_empty() { t } else if !s.terms[i].cwd.is_empty() { base_name(s.terms[i].cwd) } else { s.terms[i].name.clone() }
+    let name = if !t.is_empty() { t } else if !s.terms[i].host.is_empty() { return s.terms[i].host.clone() } else if !s.terms[i].cwd.is_empty() { base_name(s.terms[i].cwd) } else { s.terms[i].name.clone() }
     if s.terms[i].host.is_empty() || name.contains(s.terms[i].host) { name } else { "${s.terms[i].host}: $name" }
 }
 

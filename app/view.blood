@@ -55,7 +55,8 @@ priv fn toolbar(s: State, c: Chrome, mut v: ui.View<Action>) {
     v.row("toolbar", ui.Box { w: .Fill, h: fixed(TOOLBAR), align: .Center, style: bg, pad: ui.Insets { left, right: 10.0 } }) { mut v =>
         let x = left + (if s.show_navigator { 0.0 } else { 70.0 + own })
         write(mut v, x, 9.0, 180.0, 18.0, s.project, c.text, ink(13.0, 2))
-        if !s.branch.is_empty() { write(mut v, x, 26.0, 180.0, 15.0, fit(mut v, s.branch, 155.0, ink(11.0, 0)), c.dim, ink(11.0, 0)) }
+        let where_ = if s.far_host.is_empty() { s.branch.clone() } else if s.branch.is_empty() { "on ${s.far_host}" } else { "${s.branch} on ${s.far_host}" }
+        if !where_.is_empty() { write(mut v, x, 26.0, 180.0, 15.0, fit(mut v, where_, 155.0, ink(11.0, 0)), c.dim, ink(11.0, 0)) }
         let sx = x + 170.0
         let sw: f32 = 200.0
         let ax = sx + sw + 10.0

@@ -534,3 +534,28 @@ test "a terminal takes the keys, moves beside the code and gives them back" {
     st.send(.TermOver("demo-1"))
     assert st.state.terms.is_empty()
 }
+
+test "a line and column come off a path, and nothing else does" {
+    assert spot_of("a/b.go:12:4") == (Spot { path: "a/b.go", line: 12, col: 4 })
+    assert spot_of("a/b.go:12") == (Spot { path: "a/b.go", line: 12, col: 0 })
+    assert spot_of("a:b.go") == (Spot { path: "a:b.go", line: 0, col: 0 })
+    assert spot_of("b.go:") == (Spot { path: "b.go:", line: 0, col: 0 })
+}
+
+test "a place on another machine, and what only looks like one" {
+    assert far_place("box:src/app") == .Some(("box", "src/app"))
+    assert far_place("ssh://me@box/srv/app") == .Some(("me@box", "/srv/app"))
+    assert far_place("main.go:12") is .None
+    assert far_place("-oProxyCommand=x:/tmp") is .None
+    assert far_place("src/main.go") is .None
+}
+
+test "a copy's files know where they came from" {
+    assert far_of("/c/far", "/c/far/box/srv/a.go") == .Some(("box", "/srv/a.go"))
+    assert far_of("/c/far", "/c/far") is .None
+    assert far_of("/c/far", "/c/farther/box/a") is .None
+    let here = command_at("/c/far", ["git", "status"], "/home/me", How {})
+    assert here.program == "git" && here.cwd == "/home/me"
+    let there = command_at("/c/far", ["git", "show", "it's"], "/c/far/box/srv", How {})
+    assert there.program == "ssh"
+}

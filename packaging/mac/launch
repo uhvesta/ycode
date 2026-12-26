@@ -1,8 +1,8 @@
 #!/bin/sh
 # What macOS starts, and what Homebrew links as `ycode`. The editor itself is ycode-bin.
 #
-#   ycode [PROJECT]     opens a project
-#   ycode --choose      asks for a folder first
+#   ycode [FILE | PROJECT | HOST:FOLDER]...   opens it; see ycode --help
+#   ycode --choose                            asks for a folder first
 set -u
 
 self=$0
@@ -15,15 +15,17 @@ export YCODE_RESOURCES="$contents/Resources"
 export YCODE_LAUNCHER="$contents/MacOS/ycode"
 last="$HOME/.config/ycode/last-project"
 
-# From a terminal, the app starts apart from it, so closing the terminal doesn't close it.
-if [ -t 0 ] && [ "$#" -le 1 ]; then
-  case ${1:-.} in
-    -*) ;;
-    *)
-      folder=$(cd "${1:-.}" 2>/dev/null && pwd) || { echo "ycode: no folder at $1" >&2; exit 1; }
-      exec open -n -a "$(dirname "$contents")" --args "$folder"
-      ;;
-  esac
+# macOS starts the app in `/` with nothing to open, and ycode starts its windows with --foreground.
+# Anything else is a command: it asks an open window, or has macOS start another one.
+window=
+case ${1:-} in
+  --foreground) window=1; shift ;;
+  --choose) window=1 ;;
+  '') if [ "$PWD" = / ]; then window=1; fi ;;
+esac
+if [ -z "$window" ]; then
+  export YCODE_APP="$(dirname "$contents")"
+  exec "$contents/MacOS/ycode-bin" "$@"
 fi
 
 # macOS gives an app a bare PATH; language servers and build tools are on the shell's.
@@ -40,7 +42,7 @@ if [ "${1:-}" = --choose ] || { [ "$#" -eq 0 ] && [ ! -d "$folder" ]; }; then
   set --
 fi
 if [ "$#" -eq 0 ]; then set -- "$folder"; fi
-if [ "$#" -eq 1 ] && [ -d "$1" ]; then
+if [ -d "$1" ]; then
   mkdir -p "$(dirname "$last")" && (cd "$1" && pwd) > "$last"
 fi
-exec "$contents/MacOS/ycode-bin" "$@"
+exec "$contents/MacOS/ycode-bin" --foreground "$@"

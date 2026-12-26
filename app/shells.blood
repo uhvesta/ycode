@@ -37,12 +37,19 @@ priv fn Driver.watch_session(mut d: Driver, a: hold.About, front: bool) {
     d.store.send(.TermOpened { name: a.name.clone(), side: a.note == BESIDE, host: host_of(a), title: a.title.clone(), cwd: a.cwd.clone(), front })
 }
 
-/// Opens a new terminal, on another machine if `host` names one.
+/// Asks for a terminal here, even in a project that is on another machine.
+pub const HERE: str = "-"
+
+/// Opens a new terminal where the project is, or on `host`.
 pub fn Driver.new_term(mut d: Driver, side: bool, host: str) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Process } {
-    let a = hold.About { name: hold.free_name(session_stem(d.store.state.project)), cwd: d.store.state.root.clone(), group: d.store.state.root.clone(), note: if side { BESIDE } else { "" }, env: [hold.Setting { key: "YCODE_TERM", value: "1" }] }
-    if !host.is_empty() {
-        a.args = remote_shell(host, a.name)
-        a.env.push(hold.Setting { key: "YCODE_HOST", value: host.clone() })
+    let own = d.store.state.far_host.clone()
+    let at = if host == HERE { "" } else if host.is_empty() { own } else { host.clone() }
+    let cwd = if own.is_empty() { d.store.state.root.clone() } else { std.sys.Env.var("HOME") ?? "/" }
+    let a = hold.About { name: hold.free_name(session_stem(d.store.state.project)), cwd, group: d.store.state.root.clone(), note: if side { BESIDE } else { "" }, env: [hold.Setting { key: "YCODE_TERM", value: "1" }] }
+    if !at.is_empty() {
+        make_folders(d.far)
+        a.args = remote_shell(d.far, at, a.name, if at == own { d.store.state.far_root.clone() } else { "" })
+        a.env.push(hold.Setting { key: "YCODE_HOST", value: at })
     }
     d.start_session(a)
 }
@@ -149,12 +156,16 @@ pub fn Driver.end_term(mut d: Driver, name: str) needs { std.sys.Env, std.sys.Un
 }
 pub fn Driver.place_term(mut d: Driver, name: str, side: bool) needs { std.sys.Net } { if d.wire(name) is .Some(i) { d.wires[i].client.note(if side { BESIDE } else { "" }) } }
 
-/// The command that opens a shell on `host`: in a `hold` session there if it has `hold`, so that
-/// it outlives the connection too. It puts a small `ycode` command there, for that shell only.
-pub fn remote_shell(host: str, name: str) -> Vec<str> {
-    let far = "d=$${XDG_CACHE_HOME:-$$HOME/.cache}/ycode/bin; mkdir -p \"$$d\" && printf %s ${std.enc.base64_str(std.bytes.of_str(REMOTE_YCODE), .Standard)} | base64 -d > \"$$d/ycode\" && chmod 755 \"$$d/ycode\"; export PATH=\"$$PATH:$$d\" YCODE_TERM=1; if command -v hold >/dev/null 2>&1; then exec hold open $name; else exec \"$${SHELL:-/bin/sh}\" -l; fi"
+/// The command that opens a shell on `host`, in `folder` if there is one: in a `hold` session
+/// there if it has `hold`, so that it outlives the connection too. It puts a small `ycode` command
+/// there, for that shell only.
+pub fn remote_shell(copies: str, host: str, name: str, folder: str) -> Vec<str> {
+    let far = "d=$${XDG_CACHE_HOME:-$$HOME/.cache}/ycode/bin; mkdir -p \"$$d\" && printf %s ${std.enc.base64_str(std.bytes.of_str(REMOTE_YCODE), .Standard)} | base64 -d > \"$$d/ycode\" && chmod 755 \"$$d/ycode\"; export PATH=\"$$PATH:$$d\" YCODE_TERM=1; ${if folder.is_empty() { "" } else { "cd ${shell_quoted(folder)}; " }}if command -v hold >/dev/null 2>&1; then exec hold open $name; else exec \"$${SHELL:-/bin/sh}\" -l; fi"
     // SSH hands this to the user's shell there, which need not be a POSIX one.
-    ["ssh", "-t", "-o", "ServerAliveInterval=15", "--", host.clone(), "exec /bin/sh -c ${shell_quoted(far)}"]
+    let args: Vec<str> = ["ssh", "-t"]
+    for a in ssh_args(copies, host, true) { args.push(a.clone()) }
+    args.push("exec /bin/sh -c ${shell_quoted(far)}")
+    args
 }
 
 pub fn shell_quoted(s: str) -> str { "'${std.text.replace(s, "'", "'\\''")}'" }
@@ -162,7 +173,7 @@ pub fn shell_quoted(s: str) -> str { "'${std.text.replace(s, "'", "'\\''")}'" }
 /// `ycode` on a machine reached over SSH: asks the editor that shows this terminal for a file.
 priv const REMOTE_YCODE: str = "#!/bin/sh
 # Opens files in the ycode window that this terminal is in.
-[ $$# -gt 0 ] || { echo 'usage: ycode FILE[:LINE[:COLUMN]]...' >&2; exit 2; }
+[ $$# -gt 0 ] || { echo 'usage: ycode FILE[:LINE[:COLUMN]] | FOLDER' >&2; exit 2; }
 for f in \"$$@\"; do
   line= col=
   if [ ! -e \"$$f\" ]; then
@@ -171,7 +182,9 @@ for f in \"$$@\"; do
         case $$b in *:*[0-9]) if [ ! -e \"$$b\" ]; then col=$$t; line=$${b##*:}; f=$${b%:*}; else line=$$t; f=$$b; fi ;; *) line=$$t; f=$$b ;; esac ;;
     esac
   fi
-  case $$f in /*) ;; *) f=$$PWD/$$f ;; esac
-  printf '\\033]7717;%s\\007' \"$$(printf '%s\\n%s\\n%s' \"$$f\" \"$$line\" \"$$col\" | base64 | tr -d '\\n')\" > /dev/tty
+  what=file
+  if [ -d \"$$f\" ]; then f=$$(cd \"$$f\" && pwd); what=folder; fi
+  case $$f in /*) ;; *) f=$$(cd \"$$(dirname \"$$f\")\" && pwd)/$$(basename \"$$f\") ;; esac
+  printf '\\033]7717;%s\\007' \"$$(printf '%s\\n%s\\n%s\\n%s' \"$$f\" \"$$line\" \"$$col\" $$what | base64 | tr -d '\\n')\" > /dev/tty
 done
 "

@@ -75,11 +75,9 @@ pub fn parse_status(top: str, text: str) -> (str, Vec<FileChange>) {
 }
 
 /// A file's text in the last commit, or "" if it isn't there.
-pub fn read_base(root: str, path: str) -> str needs { std.sys.Process } {
+pub fn read_base(folder: str, root: str, path: str) -> str needs { std.sys.Process } {
     if !path.starts_with("$root/") { return "" }
-    let cmd = std.sys.command("git")
-    cmd.args = ["show", "HEAD:./${path[root.len() + 1..]}"]
-    cmd.cwd = root.clone()
+    let cmd = command_at(folder, ["git", "show", "HEAD:./${path[root.len() + 1..]}"], root, How {})
     cmd.timeout_ns = 3_000_000_000
     let .Some(got) = (try std.sys.Process.run_status(cmd)).ok() else { return "" }
     if got.status == (.Code { code: 0 }) { got.stdout } else { "" }
@@ -132,10 +130,12 @@ pub fn bars_of(base: Vec<str>, now: Vec<str>) -> Vec<Bar> {
 
 priv fn bar(line: u64, removed: u64, added: u64) -> Bar { Bar { line, count: added, kind: if added == 0 { .Removed } else if removed == 0 { .Added } else { .Edited } } }
 
-/// Finds `resources/`: `$YCODE_RESOURCES`, then beside the working directory, then the install.
-pub fn find_resources() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+/// Finds `resources/`: `$YCODE_RESOURCES`, then the install, then the working directory.
+pub fn find_resources() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let home = std.sys.Env.var("HOME") ?? ""
-    for dir in [std.sys.Env.var("YCODE_RESOURCES") ?? "", "resources", "$home/.local/share/ycode/resources"] {
+    // Beside the program too: in a checkout it is in `build/`, and installed in `bin/`.
+    let by = folder_of((try std.sys.Process.self_path()).ok() ?? "/")
+    for dir in [std.sys.Env.var("YCODE_RESOURCES") ?? "", "$by/../resources", "$by/../share/ycode/resources", "$home/.local/share/ycode/resources", "resources"] {
         if dir.is_empty() { continue }
         if (try std.sys.Fs.exists("$dir/languages.json")).ok() ?? false { return .Some(dir.clone()) }
     }

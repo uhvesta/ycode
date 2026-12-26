@@ -35,7 +35,7 @@ cd app && blood build -o ../build/ycode && cd ..
 ./build/ycode path/to/project
 ```
 
-Run it from this folder, or set `YCODE_RESOURCES` to `resources/`.
+It finds `resources/` beside `build/`; elsewhere, set `YCODE_RESOURCES`.
 
 **Linux.** The `ui` 0.0.23 package holds inline assembly that `blood build` tells clang to refuse. Until
 the next release, point `BLOOD_CC` at a wrapper that drops that flag:
@@ -47,6 +47,41 @@ exec clang-19 "${args[@]}"
 ```
 
 It has only been built and run on Linux. macOS should work and is untested.
+
+## From a shell
+
+```bash
+ycode src/main.go:12:4
+```
+
+A file goes to the window that has its project open, or starts one. A folder is a project. `--wait`
+returns when the file's tab closes, so `EDITOR="ycode --wait"` works for commit messages.
+
+## Terminals
+
+⌃` opens one at the bottom, ⌥⌃` beside the code, and ⇧⌘T another. They keep running when the window
+closes and come back with it. If they are killed or the machine restarts, their text, folder and
+command are read back from disk and the shell starts again. Each is a separate process of about
+1.3 MB: see [`hold/`](hold/README.md), which works without the editor too.
+
+## On another machine
+
+![Debugging on another machine](docs/remote.png)
+
+```bash
+ycode box:src/loom
+```
+
+`box` is any name `ssh` takes. The window is drawn here, and git, builds, language servers, debuggers
+and terminals run there. That machine needs only a shell, `tar` and `base64`, plus the project's own
+tools. The files are copied to `~/.cache/ycode/far` and followed both ways:
+
+- What changes there shows here within about 3 seconds, and what you save is there after one round trip.
+- A save made while the connection is down is kept, and sent when it is back.
+- A file ignored by git, over 2 MB, or a link isn't copied.
+
+In a terminal on that machine, inside the editor, `ycode FILE:LINE` opens the file in your window. If it
+has `hold` too, its terminals outlive the connection; without it, a dropped connection ends them.
 
 ## Shortcuts
 
@@ -110,8 +145,6 @@ A snapshot runs steps, then writes one frame with no window:
 
 ## Not there yet
 
-- No debugger: breakpoints are markers you can list and jump to, and nothing stops at them.
 - No line wrapping or input-method composition.
-- Source control lists changed files and marks changed lines; it can't show a diff or commit.
-- Files are re-parsed whole on each edit.
+- No debugger for TypeScript, Java or Bazel, and tests can't be debugged.
 - On Linux the minimise button is grey, because the window library can't minimise.

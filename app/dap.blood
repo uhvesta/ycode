@@ -69,6 +69,9 @@ pub struct Debugger {
     priv next: u64 = 1
     priv waiting: Vec<(u64, Wanted)> = []
     priv launch: str
+    /// Where the other machine's `/` is here, for an adapter that runs there.
+    priv near: str
+    priv folder: str
     /// Whether it takes breakpoints yet, and whether it ever answered.
     priv ready: bool = false
     pub answered: bool = false
@@ -85,13 +88,23 @@ pub struct Debugger {
 }
 
 /// Starts the first of `adapters` that is installed.
-pub fn Debugger.start(how: Debugging, launch: str, root: str) -> Option<Debugger> needs { std.sys.Process, std.sys.Net } {
-    for args in how.adapters {
+pub fn Debugger.start(how: Debugging, launch: str, root: str, folder: str) -> Option<Debugger> needs { std.sys.Process, std.sys.Net } {
+    let adapters = how.adapters.clone()
+    let near = ""
+    let far = far_of(folder, root)
+    if far is .Some((host, _)) {
+        // Only over there is it known which of them are installed.
+        near = "$folder/$host"
+        let pick = ""
+        for args in how.adapters { if !args.is_empty() { pick = "${pick}if command -v ${shell_quoted(args[0])} >/dev/null; then exec ${words(args)}; fi; " } }
+        adapters = [["/bin/sh", "-c", "${pick}exit 127"]]
+    }
+    for args in adapters {
         if args.is_empty() { continue }
-        let cmd = std.sys.Command { args: args.slice(1, args.len()), cwd: root.clone(), ..std.sys.command(args[0]) }
+        let cmd = command_at(folder, args, root, How { login: true })
         match try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }) {
             .Ok(child) => {
-                let d = Debugger { name: std.text.join(args, " "), child, listens: how.listens.clone(), said: std.bytes.Bytes.new(), inbox: std.bytes.Bytes.new(), launch: launch.clone() }
+                let d = Debugger { near, name: if near.is_empty() { std.text.join(args, " ") } else { how.adapters[0][0].clone() }, child, listens: how.listens.clone(), said: std.bytes.Bytes.new(), inbox: std.bytes.Bytes.new(), launch: launch.clone(), folder: folder.clone() }
                 if d.listens.is_empty() { d.greet() }
                 return .Some(d)
             }
@@ -110,7 +123,8 @@ priv fn Debugger.ask(mut d: Debugger, move what: Wanted, command: str, args: str
     let id = d.next
     d.next += 1
     d.waiting.push((id, what))
-    let body = "{\"seq\":$id,\"type\":\"request\",\"command\":\"$command\",\"arguments\":$args}"
+    let body = if d.near.is_empty() { args.clone() } else { std.text.replace(args, "${d.near}/", "/") }
+    body = "{\"seq\":$id,\"type\":\"request\",\"command\":\"$command\",\"arguments\":$body}"
     let text = "Content-Length: ${body.len()}\r\n\r\n$body"
     match d.sock {
         .Some(fd) => { let _ = try std.sys.Net.send(fd, std.bytes.of_str(text)) }
@@ -173,8 +187,14 @@ priv fn Debugger.read(mut d: Debugger) -> bool needs { std.sys.Net } {
     }
 }
 
+priv fn Debugger.carry(d: Debugger, what: str, host: str, door: str, port: u64) -> std.sys.Command {
+    let args: Vec<str> = ["-O", what.clone(), "-L", "$door:127.0.0.1:$port"]
+    for a in ssh_args(d.folder, host, false) { args.push(a.clone()) }
+    std.sys.Command { args, timeout_ns: 5_000_000_000, ..std.sys.command("ssh") }
+}
+
 /// Connects to the address that the adapter printed, once it has.
-priv fn Debugger.call_back(mut d: Debugger) needs { std.sys.Net } {
+priv fn Debugger.call_back(mut d: Debugger) needs { std.sys.Fs, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Process } {
     let text = std.text.from_utf8_lossy(d.said.view_of())
     let .Some(from) = (try text.find(d.listens)).ok() else { return }
     let rest = text[from + d.listens.len()..].clone()
@@ -183,6 +203,21 @@ priv fn Debugger.call_back(mut d: Debugger) needs { std.sys.Net } {
     let .Some(colon) = (try place.rfind(":")).ok() else { return }
     let port = (try std.text.parse_u64(place[colon + 1..])).ok() ?? 0
     d.listens = ""
+    if far_of(d.folder, "${d.near}/") is .Some((host, _)) {
+        // It listens on its own machine only, so the shared connection carries it here: to a socket
+        // that only this user can open, as whoever reaches a debugger can run anything.
+        let door = "${if d.folder.len() < 50 { d.folder.clone() } else { "${std.sys.Env.var("HOME") ?? ""}/.ssh" }}/.ycode-${std.sys.Process.pid()}-$port"
+        let _ = try std.sys.Process.run_status(d.carry("forward", host, door, port))
+        let got = (try std.sys.Unix.connect(door)).ok()
+        let _ = try std.sys.Process.run_status(d.carry("cancel", host, door, port))
+        let _ = try std.sys.Fs.remove(door)
+        if move got is .Some(fd) {
+            let old = std.mem.replace(mut d.sock, .Some(move fd))
+            if move old is .Some(x) { std.sys.Net.close_quiet(move x) }
+            d.greet()
+        }
+        return
+    }
     let where_ = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([127, 0, 0, 1]), port.to_u16())
     if move (try std.sys.Net.connect(where_, .Some(std.os.Timespec { sec: 2, nsec: 0 }))).ok() is .Some(fd) {
         let old = std.mem.replace(mut d.sock, .Some(move fd))
@@ -192,12 +227,13 @@ priv fn Debugger.call_back(mut d: Debugger) needs { std.sys.Net } {
 }
 
 /// Takes in what the adapter has said. `stops` are the breakpoints to begin with.
-pub fn Debugger.hear(mut d: Debugger, stops: Vec<(str, Vec<u64>)>, mut told: Vec<Told>) needs { std.sys.Net } {
+pub fn Debugger.hear(mut d: Debugger, stops: Vec<(str, Vec<u64>)>, mut told: Vec<Told>) needs { std.sys.Fs, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Process } {
     let alive = d.read()
     if !d.listens.is_empty() { d.call_back() }
     while take_message(mut d.inbox) is .Some(text) {
         if d.over { break }
-        let v = (try std.json.Value.parse(text)).ok() ?? .Null
+        let own = if d.near.is_empty() { text } else { std.text.replace(std.text.replace(text, "\"path\":\"/", "\"path\":\"${d.near}/"), "\"path\": \"/", "\"path\":\"${d.near}/") }
+        let v = (try std.json.Value.parse(own)).ok() ?? .Null
         let kind = field_str(v, "type")
         let none: std.json.Value = .Null
         let body = match v.get_view("body") { .Some(b) => b.to_owned(), .None => none }
@@ -221,7 +257,7 @@ pub fn Debugger.hear(mut d: Debugger, stops: Vec<(str, Vec<u64>)>, mut told: Vec
     }
 }
 
-priv fn Debugger.event(mut d: Debugger, name: str, body: std.json.Value, stops: Vec<(str, Vec<u64>)>, mut told: Vec<Told>) needs { std.sys.Net } {
+priv fn Debugger.event(mut d: Debugger, name: str, body: std.json.Value, stops: Vec<(str, Vec<u64>)>, mut told: Vec<Told>) needs { std.sys.Net, std.sys.Process } {
     if name == "initialized" {
         d.ready = true
         d.stop_at(stops)
@@ -252,7 +288,7 @@ priv fn Debugger.event(mut d: Debugger, name: str, body: std.json.Value, stops: 
     }
 }
 
-priv fn Debugger.answer(mut d: Debugger, what: Wanted, ok: bool, v: std.json.Value, body: std.json.Value, mut told: Vec<Told>) needs { std.sys.Net } {
+priv fn Debugger.answer(mut d: Debugger, what: Wanted, ok: bool, v: std.json.Value, body: std.json.Value, mut told: Vec<Told>) needs { std.sys.Net, std.sys.Process } {
     if what is .Launch && !ok {
         d.over = true
         let why = field_str(v, "message")
