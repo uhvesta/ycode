@@ -114,6 +114,11 @@ jobs:
           sleep 12
           screencapture -x pictures/window.png || true
           pgrep -fl ycode-bin
+          # What it takes, and what it takes at rest: the CPU time should stay the same.
+          pid=$(pgrep -x ycode-bin | head -1)
+          footprint "$pid" | head -40 || true
+          ps -o rss=,time= -p "$pid"; sleep 10; ps -o rss=,time= -p "$pid"
+          bin=$(ps -o comm= -p "$pid"); "$bin" --bench app/view.blood "$PWD" || true
           if ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -i ycode; then exit 1; fi
       - uses: actions/upload-artifact@v4
         if: always()
