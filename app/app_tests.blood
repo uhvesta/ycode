@@ -822,3 +822,17 @@ test "packing is kept to where it pays" {
     p.took(false, 4_000_000, 4_000_000, 400_000_000)
     assert p.packs(1_000_000)
 }
+
+test "what comes packed is unpacked, whichever way" {
+    let text = std.text.from_utf8_lossy(bytes_of("./a.go 12 ").view_of()).repeat(400)
+    for way in 0..3 {
+        let got = std.bytes.Bytes.new()
+        got.push_bytes(if way == 0 { bytes_of(text).view_of() } else if way == 1 { std.compress.gzip.compress(bytes_of(text).view_of()).view_of() } else { std.compress.zstd.compress(bytes_of(text).view_of()).view_of() })
+        let plain: Option<std.bytes.Bytes> = try unpacked(move got)
+        assert plain is .Some(p) && std.text.from_utf8_lossy(p.view_of()) == text
+    }
+    let cut = std.bytes.Bytes.new()
+    let whole = std.compress.zstd.compress(bytes_of(text).view_of())
+    cut.push_bytes(whole.view_of()[0..whole.len() - 3])
+    assert (try unpacked(move cut)) is .Err(_)
+}

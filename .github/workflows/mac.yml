@@ -38,7 +38,7 @@ jobs:
       - run: |
           sudo install -d -o "$USER" "$(dirname "$MACOS_SDK")"
           sudo apt-get update -q
-          sudo apt-get install -yq --no-install-recommends clang-19 lld-19 llvm-19 libarchive-tools zip
+          sudo apt-get install -yq --no-install-recommends clang-19 lld-19 llvm-19 libarchive-tools zip libgcc-13-dev-arm64-cross
           mkdir -p "$HOME/.local/bin"
           ln -s /usr/bin/ld64.lld-19 "$HOME/.local/bin/ld64.lld"
           file=apple-codesign-0.29.0-x86_64-unknown-linux-musl
@@ -65,6 +65,8 @@ jobs:
       - run: blood pkg fetch
       - run: blood check
       - run: blood test app/
+      - run: scripts/there.sh
+      - run: resources/there/linux-x64 hello
       - run: scripts/package-mac.sh "${{ steps.version.outputs.version }}"
       - uses: actions/upload-artifact@v4
         with:
@@ -99,6 +101,11 @@ jobs:
           codesign --verify --deep --strict /Applications/ycode.app
           cd /
           hold list
+          there=/Applications/ycode.app/Contents/Resources/there/macos-arm64
+          "$there" pack < "$there" | "$there" unpack | cmp - "$there"
+          t=$(mktemp -d); mkdir "$t/watched"
+          "$there" watch "$t/watched" > "$t/said" & sleep 3; touch "$t/watched/a"; sleep 3
+          kill $!; grep '!' "$t/said"
           ycode --snapshot "$GITHUB_WORKSPACE/pictures/frame.png" --do "open:src/cache.rs" "$GITHUB_WORKSPACE/samples/ember" </dev/null
           ycode --snapshot "$GITHUB_WORKSPACE/pictures/helm.png" --do "open:templates/deployment.yaml" "$GITHUB_WORKSPACE/samples/beacon" </dev/null
       - name: Open the app

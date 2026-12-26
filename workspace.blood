@@ -1,5 +1,5 @@
 Workspace {
-    members: ["treesitter", "app", "embed", "hold"]
+    members: ["treesitter", "app", "embed", "hold", "there"]
     toolchain: "0.0.23"
     // `ui.terminal` can also show a terminal over a WebSocket, which nothing here asks it to.
     grants: [
@@ -7,5 +7,7 @@ Workspace {
         Grant { via: ["ui.terminal", "http", "schedule"], caps: [.Clock] }
         Grant { via: ["ui.terminal", "http", "tls"], caps: [.Fs] }
         Grant { via: ["ui.terminal", "http", "tls.io"], caps: [.Fs, .Net] }
+        // Watching a folder walks it, and reads its .gitignore.
+        Grant { via: ["watch", "walk"], caps: [.Env, .Fs], allow_ffi: true }
     ]
 }

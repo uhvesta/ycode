@@ -37,6 +37,7 @@ You need Blood 0.0.23, a C compiler, `curl` and, for Blood's own grammar, `npx`.
 
 ```bash
 scripts/grammars.sh
+scripts/there.sh   # only for projects on other machines
 ```
 
 ```bash
@@ -81,12 +82,13 @@ ycode box:src/loom
 
 `box` is any name `ssh` takes. The window is drawn here, and git, builds, language servers, debuggers
 and terminals run there. That machine needs only a shell, `tar` and `base64`, plus the project's own
-tools. The files are copied to `~/.cache/ycode/far` and followed both ways:
+tools. A helper of under 1 MB goes to `~/.cache/ycode/bin` there, for Linux on x64 and arm64 and Macs with
+Apple silicon; elsewhere, or if it can't run, gzip packs and ycode looks for changes now and then. The files are copied to `~/.cache/ycode/far` and followed both ways:
 
-- What changes there shows here within about 3 seconds, and what you save is there after one round trip.
-- More than 16 KB at once is packed with gzip, where that is quicker: on a 2 MB/s line, 672 Python files (13 MB)
-  arrive in 2.2 s instead of 6.5 s. If the line is so quick that packing would hold it up, files go as they are.
-- When nothing has changed there, a look at it brings back one word, not the whole list.
+- What changes there shows here at once: 0.56 s on a 2 MB/s line with 80 ms there and back. And what you save is there after one round trip.
+- More than 16 KB at once is packed with zstd, where that is quicker: on a 2 MB/s line, 672 Python files (13 MB)
+  arrive in 2.2 s instead of 6.5 s, connecting included. If the line is so quick that packing would hold it up, files go as they are.
+- The helper says when something changes; a look when nothing has brings back one word, not the whole list.
 - Files travel on an SSH connection of their own, so that they don't hold up typing: on that line a key took
   81 ms during a copy, against 1.05 s on a shared one. A machine that asks for a password has just the one.
 - A save made while the connection is down is kept, and sent when it is back.

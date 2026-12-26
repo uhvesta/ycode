@@ -1,0 +1,83 @@
+/// The helper on another machine: `there pack` and `there unpack` are zstd between a pipe and a
+/// pipe, and `there watch DIR` says when something under a folder changes.
+namespace there
+
+/// How long nothing is said before a word that this still runs, which also finds out whether
+/// anyone still listens.
+priv const BEAT: u64 = 15_000
+
+pub fn main() -> u8 {
+    provide { std.os.Libc, std.sys.Host } {
+        let args = std.os.args()
+        let what = args.get_cloned(0) ?? ""
+        let done: Option<()> = if what == "pack" { try pack() } else if what == "unpack" { try unpack() } else if what == "watch" && args.len() == 2 { try follow(args[1]) } else if what == "hello" { try hello() } else { std.sys.Stdio.eprintln("ycode uses this to work on projects here."); return 2 }
+        if done is .Some(_) { 0 } else { 1 }
+    }
+}
+
+pub enum Failed { Broken }
+
+/// Shows that this program runs here, down to the instructions that packing uses.
+priv fn hello() needs { std.sys.Stdio } fails { std.sys.IoError, Failed } {
+    let text: Vec<u8> = []
+    for i in 0..40_000 { text.push((i * i / 7 % 90 + 32).to_u8()) }
+    let back: Option<Vec<u8>> = try std.compress.zstd.decompress(std.compress.zstd.compress(text.view_of()).view_of(), 100_000)
+    if !(back is .Some(b) && b.view_of() == text.view_of()) { fail Failed.Broken }
+    std.sys.Stdio.write_out(std.bytes.of_str("there"))?
+}
+
+/// Passes standard input through `step`, a piece at a time.
+priv fn pack() needs { std.sys.Stdio } fails { std.sys.IoError, Failed } {
+    // 2 MB back, so that one file helps with the next.
+    let e = std.compress.zstd.Encoder.with_options(std.compress.zstd.EncodeOptions { window_log: 21 })
+    let got = std.bytes.Bytes.new()
+    let out: Vec<u8> = []
+    loop {
+        got.clear()
+        let n = std.sys.Stdio.read_in(mut got)?
+        out.clear()
+        if n == 0 { break }
+        e.push(got.view_of(), mut out)
+        if !out.is_empty() { std.sys.Stdio.write_out(out.view_of())? }
+    }
+    if (try e.finish_reuse(mut out)) is .Err(_) { fail Failed.Broken }
+    std.sys.Stdio.write_out(out.view_of())?
+}
+
+priv fn unpack() needs { std.sys.Stdio } fails { std.sys.IoError, Failed } {
+    let d = std.compress.zstd.Decoder.new()
+    let got = std.bytes.Bytes.new()
+    let out: Vec<u8> = []
+    loop {
+        got.clear()
+        let n = std.sys.Stdio.read_in(mut got)?
+        out.clear()
+        if n == 0 { break }
+        if (try d.push(got.view_of(), mut out)) is .Err(_) { fail Failed.Broken }
+        if !out.is_empty() { std.sys.Stdio.write_out(out.view_of())? }
+    }
+    // One that was cut short says so.
+    if (try d.finish_reuse(mut out)) is .Err(_) { fail Failed.Broken }
+    std.sys.Stdio.write_out(out.view_of())?
+}
+
+/// Writes `!` for changes and `.` now and then. It ends when nobody reads that any more.
+priv fn follow(root: str) needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, Failed } {
+    let cfg = watch.Config.new()
+    cfg.gitignore = true
+    cfg.ignore = [".git", ".hg", "node_modules", "target", ".venv", "__pycache__", ".cache"]
+    cfg.coalesce_ms = 60
+    let w = watch.Watch.open(move cfg)?
+    if w.attach(root) is .None { w.close(); fail Failed.Broken }
+    let events: Vec<watch.Event> = []
+    let missed: Vec<watch.Overflow> = []
+    let said = try std.sys.Stdio.write_out_no_sigpipe(std.bytes.of_str("."))
+    while said is .Ok(_) {
+        events.clear()
+        missed.clear()
+        if (try w.next_batch(mut events, BEAT)) is .Err(_) { break }
+        let _ = w.take_overflow(mut missed)
+        said = try std.sys.Stdio.write_out_no_sigpipe(std.bytes.of_str(if events.is_empty() && missed.is_empty() { "." } else { "!" }))
+    }
+    w.close()
+}

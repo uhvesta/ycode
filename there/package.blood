@@ -1,0 +1,11 @@
+/// What ycode puts on another machine to work on a project there. It has no window and no settings.
+Package {
+    name: "there"
+    version: "0.1.0"
+    entry: "there.main"
+    // For `std.os.Libc`, which watching files on a Mac needs: there is no C here.
+    ffi: Ffi { symbols: [] }
+    deps: [
+        Dep { name: "watch", source: .Blood, caps: [.Clock, .Env, .Fs], allow_ffi: true }
+    ]
+}

@@ -4,6 +4,7 @@
 *.so
 *.dylib
 /resources/grammars/
+/resources/there/
 /embed/rust/target/
 /embed/rust/Cargo.lock
 /dist/
