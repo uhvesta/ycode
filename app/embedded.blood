@@ -151,6 +151,7 @@ pub fn Embedded.tick(move e: Embedded) -> (Embedded, bool) needs { ui.WindowHost
     let now = std.sys.Clock.now()
     d.watch(now)
     d.settle(now)
+    d.work(now + 4_000_000)
     let _ = d.listen()
     d.settle(now)
     for p in std.mem.replace(mut d.saved, []) { events.push("{\"event\":\"saved\",\"path\":${quote(p)}}") }

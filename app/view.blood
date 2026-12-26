@@ -31,7 +31,7 @@ priv fn activity_text(s: State) -> (str, ui.Color, str) {
     let c = Chrome.of(s.colors().dark)
     let when = if s.activity_at.is_empty() { "" } else { "Today at ${s.activity_at}" }
     match s.activity {
-        .Idle => ("Ready", c.dim, when), .Indexing => ("Indexing…", c.accent, ""), .Building => ("Building…", c.accent, ""), .Running => ("Running ${s.project}", c.accent, "")
+        .Idle => if s.unread > 0 { ("Indexing ${s.unread} Files…", c.accent, "") } else { ("Ready", c.dim, when) }, .Indexing => ("Indexing…", c.accent, ""), .Building => ("Building…", c.accent, ""), .Running => ("Running ${s.project}", c.accent, "")
         .Testing => ("Testing…", c.accent, ""), .Succeeded => ("Succeeded", c.ok, when), .Failed => ("Failed", c.error, when), .Stopped => ("Stopped", c.dim, "")
     }
 }

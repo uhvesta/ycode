@@ -222,6 +222,10 @@ pub struct State {
     /// A monospace character's width, as a share of the font size.
     pub advance: f32 = 0.6
     pub tree_scroll: f32 = 0.0
+    /// How far the other navigators' lists are scrolled.
+    pub list_scroll: f32 = 0.0
+    /// Files still to be read for their symbols.
+    pub unread: u64 = 0
     pub console_scroll: f32 = 0.0
     pub dragging: bool = false
     /// Room at the top left for the window buttons macOS draws over the toolbar.
@@ -253,6 +257,7 @@ pub enum Action {
     /// Points scrolled sideways.
     ScrollAcross(f32)
     ScrollTree(f32)
+    ScrollList(f32)
     ScrollConsole(f32)
     SelectTab(u64)
     CloseTab(u64)
@@ -266,7 +271,10 @@ pub enum Action {
     Loaded { path: str, text: str }
     Saved { path: str, rev: u64 }
     Highlighted { path: str, rev: u64, paint: Paint }
-    Scanned(Vec<Scan>)
+    /// Symbols of files; `fresh` ones were never listed before.
+    Scanned { files: Vec<Scan>, fresh: bool }
+    /// How many files still wait to be read for their symbols.
+    Indexing(u64)
     Diagnosed { path: str, list: Vec<Diagnostic> }
     Completed { path: str, at: ycode.Pos, items: Vec<Item> }
     Defined { path: str, at: ycode.Pos }
@@ -446,4 +454,36 @@ pub fn State.visible_entries(s: State) -> Vec<u64> {
 /// What a click with these keys held does.
 pub fn click_of(mods: ui.Mods) -> Click {
     if mods.ctrl && mods.shift { .Add } else if mods.opt { .Help } else if mods.cmd { .Jump } else if mods.shift { .Extend } else { .Plain }
+}
+
+/// The height of a navigator's list, for all but the project tree.
+pub fn State.list_height(s: State) -> f32 {
+    let rows: f32 = 12.0
+    if s.navigator == 1 { return rows + s.changes.len().to_f32() * 36.0 }
+    if s.navigator == 3 {
+        let path = ""
+        for h in s.hits { if h.path != path { path = h.path.clone(); rows += 24.0 } }
+        return rows + s.hits.len().to_f32() * 20.0
+    }
+    if s.navigator == 4 {
+        for list in s.diagnostics.values_view() { rows += 24.0 + list.len().to_f32() * 36.0 }
+        return rows
+    }
+    if s.navigator == 5 {
+        for x in s.index { if is_test(x.symbol) { rows += 24.0 } }
+        return rows
+    }
+    if s.navigator == 8 { return rows + s.reports.len().to_f32() * 36.0 }
+    0.0
+}
+
+/// Whether a row of a navigator's list, `y` points down and `h` tall, is in sight.
+pub fn State.lists(s: State, y: f32, h: f32) -> bool { y + h > s.list_scroll + 0.5 && y < s.list_scroll + s.height }
+
+/// A function whose name starts with `test`, in any case.
+pub fn is_test(s: Symbol) -> bool {
+    if !(s.kind is .Function | .Method) || s.name.len() < 4 { return false }
+    let want = "test"
+    for i in 0..4 { if (s.name.byte(i) | 32) != want.byte(i) { return false } }
+    true
 }

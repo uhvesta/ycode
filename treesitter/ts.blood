@@ -9,6 +9,10 @@ extern service Sys {
     fn hold() -> u32 = "yc_ts_hold";
     fn drop(text: u32) = "yc_ts_drop";
     fn update(h: u32, text: u32, src: [u8], mut out: [u32]) -> u32 = "yc_ts_update";
+    fn crew() -> u32 = "yc_ts_crew";
+    fn dismiss(owner: u32) = "yc_ts_dismiss";
+    fn ask(owner: u32, h: u32, id: u32, path: std.ffi.CStr) -> u32 = "yc_ts_ask";
+    fn answer(owner: u32, mut size: [u32], mut out: [u8]) -> u32 = "yc_ts_answer";
     fn captures(text: u32, from: u32, to: u32, mut out: [u32]) -> u64 = "yc_ts_captures";
 }
 
@@ -80,4 +84,53 @@ pub fn Held.captures(t: Held, from: u32, to: u32) -> Vec<Capture> needs { ts.Sys
     let caps = Vec.with_capacity<Capture>(n)
     for i in 0..n { caps.push(Capture { start: out[i * 3], end: out[i * 3 + 1], name: out[i * 3 + 2] }) }
     caps
+}
+
+/// Threads that read files and find their symbols: the captures named `decl.*`. Give it back with
+/// [[Crew.dismiss]].
+pub struct Crew { pub handle: u32, priv room: Vec<u8> }
+
+/// A declaration's name: the capture, its row and byte column, and its text.
+@derive(Eq, Show)
+pub struct Named { pub capture: u32, pub row: u64, pub col: u64, pub name: str }
+
+pub fn Crew.new() -> Crew needs { ts.Sys } { Crew { handle: ts.Sys.crew(), room: Vec.filled<u8>(65536, 0) } }
+
+pub fn Crew.dismiss(c: Crew) needs { ts.Sys } { ts.Sys.dismiss(c.handle) }
+
+/// Asks for the symbols of the file at `path`; the answer carries `id`.
+pub fn Crew.ask(c: Crew, g: Grammar, id: u32, path: str) -> bool needs { ts.Sys } {
+    provide { std.mem.Arena } {
+        match try std.ffi.CStr.from_str(path) {
+            .Ok(p) => ts.Sys.ask(c.handle, g.handle, id, p) == 1
+            .Err(_) => false
+        }
+    }
+}
+
+/// Takes the next answer, if one has come.
+pub fn Crew.answer(mut c: Crew) -> Option<(u32, Vec<Named>)> needs { ts.Sys } {
+    let size = Vec.filled<u32>(2, 0)
+    let got = ts.Sys.answer(c.handle, mut size, mut c.room)
+    if got == 2 {
+        c.room = Vec.filled<u8>(size[1].to_u64(), 0)
+        got = ts.Sys.answer(c.handle, mut size, mut c.room)
+    }
+    if got != 1 { return .None }
+    let out: Vec<Named> = []
+    let end = size[1].to_u64()
+    let bytes = c.room.view_of()
+    let at: u64 = 0
+    while at < end {
+        let n: [u64; 3] = [0, 0, 0]
+        for k in 0..3 {
+            while bytes[at] != ' ' { n[k] = n[k] * 10 + (bytes[at] - '0').to_u64(); at += 1 }
+            at += 1
+        }
+        let to = at
+        while bytes[to] != '\n' { to += 1 }
+        out.push(Named { capture: n[0].to_u32(), row: n[1], col: n[2], name: std.text.from_utf8_lossy(bytes[at..to]) })
+        at = to + 1
+    }
+    .Some((size[0], out))
 }

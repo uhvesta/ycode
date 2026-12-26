@@ -96,6 +96,26 @@ pub fn Syntax.read(mut x: Syntax, lang: Lang, lines: Vec<str>) -> (Vec<Vec<Span>
     (p.spans, p.symbols)
 }
 
+/// Asks the crew for a file's symbols. False if its language has none.
+pub fn Syntax.ask(mut x: Syntax, crew: ts.Crew, lang: Lang, id: u32, path: str) -> bool needs { ts.Sys, std.sys.Fs } {
+    let at = x.need(lang)
+    if x.loaded[at].grammar is .Some(g) { crew.ask(g, id, path) } else { false }
+}
+
+/// What the crew found in a file of `lang`, as symbols.
+pub fn Syntax.symbols_from(mut x: Syntax, lang: Lang, found: Vec<ts.Named>) -> Vec<Symbol> needs { ts.Sys, std.sys.Fs } {
+    let at = x.need(lang)
+    let out = Vec.with_capacity<Symbol>(found.len())
+    for f in found {
+        let .Some(kind) = x.loaded[at].meanings[f.capture.to_u64()].symbol else { continue }
+        let pos = Pos { line: f.row, col: f.col }
+        let last = out.len()
+        if last > 0 && out[last - 1].at == pos { out.truncate(last - 1) }
+        out.push(Symbol { name: f.name.clone(), kind, at: pos })
+    }
+    out
+}
+
 /// Colours the rows of an open file that changed since the last call for it. `had` is how many
 /// rows it has colours for; with none, every row is done.
 pub fn Syntax.follow(mut x: Syntax, lang: Lang, path: str, lines: Vec<str>, had: u64) -> Paint needs { ts.Sys, std.sys.Fs } {

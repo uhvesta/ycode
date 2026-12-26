@@ -44,25 +44,34 @@ pub fn read_branch(root: str) -> str needs { std.sys.Fs } {
     ""
 }
 
-/// What `git status` lists under `root`, or nothing outside a repository.
-pub fn read_changes(root: str) -> Vec<FileChange> needs { std.sys.Process } {
-    let cmd = std.sys.command("git")
-    cmd.args = ["-c", "core.quotepath=off", "status", "--porcelain", "--no-renames", "-uall", "."]
-    cmd.cwd = root.clone()
-    cmd.timeout_ns = 3_000_000_000
-    let top = std.sys.command("git")
-    top.args = ["rev-parse", "--show-toplevel"]
-    top.cwd = root.clone()
-    let out: Vec<FileChange> = []
-    let .Some(base) = (try std.sys.Process.run_status(top)).ok() else { return out }
-    let .Some(got) = (try std.sys.Process.run_status(cmd)).ok() else { return out }
-    if !(got.status == .Code { code: 0 }) { return out }
-    for line in got.stdout.split("\n") {
-        if line.len() < 4 { continue }
-        let marks = line[0..2].trim()
-        out.push(FileChange { path: "${base.stdout.trim()}/${line[3..]}", status: marks[0..1].clone() })
+/// The folder at or above `root` that holds `.git`, or "" outside a repository.
+pub fn repository_of(root: str) -> str needs { std.sys.Fs } {
+    let dir = root.clone()
+    while !dir.is_empty() && dir != "/" {
+        if (try std.sys.Fs.stat("$dir/.git")).ok() is .Some(_) { return dir }
+        dir = (std.path.parent_view_in(.Posix, dir) ?? "").to_owned()
     }
-    out
+    ""
+}
+
+/// What [[parse_status]] reads.
+pub const STATUS_ARGS: [str; 8] = ["-c", "core.quotepath=off", "status", "--porcelain=v2", "--branch", "--no-renames", "-uall", "."]
+
+/// The commit checked out and the files that differ from it. `top` is the repository's folder.
+pub fn parse_status(top: str, text: str) -> (str, Vec<FileChange>) {
+    let head = ""
+    let out: Vec<FileChange> = []
+    for line in text.split("\n") {
+        if line.starts_with("# branch.oid ") { head = line[13..].clone(); continue }
+        // The path follows a fixed number of fields: `1 .M N... 100644 100644 100644 hash hash path`.
+        let skip: u64 = if line.starts_with("1 ") { 8 } else if line.starts_with("u ") { 10 } else if line.starts_with("? ") { 1 } else { continue }
+        let at: u64 = 0
+        for _ in 0..skip { at = match (try line.find_from(" ", at)).ok() { .Some(i) => i + 1, .None => line.len() } }
+        if at >= line.len() { continue }
+        let status = if skip == 1 { "?" } else if line.byte(2) != '.' { line[2..3].clone() } else { line[3..4].clone() }
+        out.push(FileChange { path: "$top/${line[at..]}", status })
+    }
+    (head, out)
 }
 
 /// A file's text in the last commit, or "" if it isn't there.
@@ -171,22 +180,28 @@ pub fn clock_text() -> str needs { std.sys.Clock } {
     }
 }
 
-/// Lines of the project that contain `needle`, up to 500.
-pub fn search_files(entries: Vec<Entry>, needle: str) -> Vec<Hit> needs { std.sys.Fs } {
-    let out: Vec<Hit> = []
-    if needle.len() < 2 { return out }
-    let exact = std.text.ascii_lower_str(needle) != needle
-    for e in entries {
-        if e.is_dir { continue }
-        let bytes = (try std.sys.Fs.read_text(e.path)).ok() ?? ""
-        if bytes.len() > 1_000_000 || bytes.contains("\0") { continue }
-        let hay = if exact { bytes.clone() } else { std.text.ascii_lower_str(bytes) }
-        if !hay.contains(needle) { continue }
-        let b = Buffer.from_text(bytes)
-        for p in b.find_all(needle) {
-            out.push(Hit { path: e.path.clone(), line: p.line, text: b.lines[p.line].clone(), from: p.col, to: p.col + needle.len() })
-            if out.len() >= 500 { return out }
-        }
+/// A project search under way, a file at a time.
+pub struct Hunt { needle: str, exact: bool, next: u64 = 0, hits: Vec<Hit> = [], told: u64 = 0 }
+
+pub const MOST_HITS: u64 = 500
+
+/// Capitals in the needle make the search mind case.
+pub fn Hunt.new(needle: str) -> Hunt { Hunt { needle: needle.clone(), exact: std.text.ascii_lower_str(needle) != needle } }
+
+/// Searches the next file. False once there are no more, or enough was found.
+pub fn Hunt.step(mut h: Hunt, entries: Vec<Entry>) -> bool needs { std.sys.Fs } {
+    while h.next < entries.len() && entries[h.next].is_dir { h.next += 1 }
+    if h.next >= entries.len() || h.hits.len() >= MOST_HITS || h.needle.len() < 2 { return false }
+    let path = entries[h.next].path.clone()
+    h.next += 1
+    let text = (try std.sys.Fs.read_text(path)).ok() ?? ""
+    if text.len() > 1_000_000 || text.contains("\0") { return true }
+    let found = if h.exact { text.contains(h.needle) } else { std.text.ascii_lower_str(text).contains(h.needle) }
+    if !found { return true }
+    let b = Buffer.from_text(text)
+    for p in b.find_all(h.needle) {
+        h.hits.push(Hit { path: path.clone(), line: p.line, text: b.lines[p.line].clone(), from: p.col, to: p.col + h.needle.len() })
+        if h.hits.len() >= MOST_HITS { break }
     }
-    out
+    true
 }

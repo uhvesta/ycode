@@ -26,6 +26,27 @@ priv fn Timing.line(t: Timing) -> str {
 
 pub fn bench(mut d: Driver, o: Options, began: u64) -> u8 needs { ui.WindowHost, ts.Sys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
     say_out("ready to open a window     ${tenths(std.sys.Clock.now() - began)} ms, ${d.store.state.entries.len()} files and folders")
+    let from = std.sys.Clock.now()
+    let longest: u64 = 0
+    while d.has_work() {
+        let turn = std.sys.Clock.now()
+        d.work(turn + 12_000_000)
+        longest = greater(longest, std.sys.Clock.now() - turn)
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+    say_out("read every file's symbols  ${tenths(std.sys.Clock.now() - from)} ms in the background, ${d.store.state.index.len()} symbols, longest turn ${tenths(longest)} ms")
+    for needle in ["zqxjkv", "return"] {
+        let from = std.sys.Clock.now()
+        let first: u64 = 0
+        d.store.send(.Command(.FindInProject))
+        d.perform(.Search(needle.clone()))
+        while d.has_work() {
+            d.work(std.sys.Clock.now() + 12_000_000)
+            if first == 0 && !d.store.state.hits.is_empty() { first = std.sys.Clock.now() - from }
+        }
+        say_out("search for ${pad(needle, 16, false)}${tenths(std.sys.Clock.now() - from)} ms, first result after ${tenths(first)} ms, ${d.store.state.hits.len()} results")
+    }
+    d.store.send(.Command(.Navigator(0)))
     let sh = ui.Window.open(o.width, o.height, "ycode", .Dark, .Headless {})
     if !sh.is_open() { return 2 }
     d.store.state.advance = code_font(mut sh).1

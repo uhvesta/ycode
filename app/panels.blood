@@ -116,9 +116,13 @@ priv fn issue_list(s: State, c: Chrome, mut v: ui.View<Action>) {
     v.col("issues", ui.Box { w: .Fill, h: .Fill, style: clip, pad: ui.Insets { top: 6.0 } }) { mut v =>
         let paths = s.diagnostics.keys_view()
         let lists = s.diagnostics.values_view()
+        let y: f32 = 0.0
         for f in 0..paths.len() {
-            file_header(s, c, paths[f], lists[f].len(), mut v, f)
+            if s.lists(y, ROW) { file_header(s, c, paths[f], lists[f].len(), mut v, f) }
+            y += ROW
             for i in 0..lists[f].len() {
+                y += 36.0
+                if !s.lists(y - 36.0, 36.0) { continue }
                 let d = lists[f][i].clone()
                 v.row_at("issue", f * 10000 + i, ui.Box { w: .Fill, h: fixed(36.0) }) { mut v =>
                     let error = d.severity is .Error
@@ -150,6 +154,7 @@ priv fn issue_list(s: State, c: Chrome, mut v: ui.View<Action>) {
             }
         }
     }
+    v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.ScrollList(dy)), _ => .Pass } }
 }
 
 priv fn search_results(s: State, c: Chrome, mut v: ui.View<Action>) {
@@ -163,12 +168,16 @@ priv fn search_results(s: State, c: Chrome, mut v: ui.View<Action>) {
     v.col("hits", ui.Box { w: .Fill, h: .Fill, style: clip }) { mut v =>
         let files: u64 = 0
         let i: u64 = 0
+        let y: f32 = 0.0
         while i < s.hits.len() {
             let path = s.hits[i].path.clone()
             let n = i
             while n < s.hits.len() && s.hits[n].path == path { n += 1 }
-            file_header(s, c, path, n - i, mut v, files)
+            if s.lists(y, ROW) { file_header(s, c, path, n - i, mut v, files) }
+            y += ROW
             for k in i..n {
+                y += 20.0
+                if !s.lists(y - 20.0, 20.0) { continue }
                 v.row_at("hit", k, ui.Box { w: .Fill, h: fixed(20.0) }) { mut v =>
                     // Shows the match with a little of what is before it.
                     let hit = s.hits[k].text.clone()
@@ -197,17 +206,21 @@ priv fn search_results(s: State, c: Chrome, mut v: ui.View<Action>) {
             v.row("none", ui.Box { w: .Fill, h: fixed(30.0) }) { mut v => write_center(mut v, 0.0, 8.0, NAVIGATOR, 20.0, "No Results for “${s.search}”", c.faint, 12.0, 0) }
         }
     }
+    v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.ScrollList(dy)), _ => .Pass } }
 }
 
 /// The Test navigator: functions whose names start with `test`, in any case.
 priv fn test_list(s: State, c: Chrome, mut v: ui.View<Action>) {
     let tests: Vec<u64> = []
     for i in 0..s.index.len() {
-        if s.index[i].symbol.kind is .Function | .Method && std.text.lower(s.index[i].symbol.name).starts_with("test") { tests.push(i) }
+        if is_test(s.index[i].symbol) { tests.push(i) }
     }
     if tests.is_empty() { empty(s, c, "No Tests", mut v); return }
     v.col("tests", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: 6.0 } }) { mut v =>
+        let y: f32 = 0.0
         for i in tests {
+            y += ROW
+            if !s.lists(y - ROW, ROW) { continue }
             v.row_ix(i, ui.Box { w: .Fill, h: fixed(ROW) }) { mut v =>
                 badge(mut v, 26.0, 5.0, 14.0, s.index[i].symbol.kind)
                 write(mut v, 47.0, 0.0, NAVIGATOR - 60.0, ROW, s.index[i].symbol.name, c.text, ink(12.5, 0))
@@ -216,12 +229,14 @@ priv fn test_list(s: State, c: Chrome, mut v: ui.View<Action>) {
             v.on_click(.OpenAt { path: s.index[i].path.clone(), at: s.index[i].symbol.at })
         }
     }
+    v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.ScrollList(dy)), _ => .Pass } }
 }
 
 priv fn change_list(s: State, c: Chrome, mut v: ui.View<Action>) {
     if s.changes.is_empty() { empty(s, c, if s.branch.is_empty() { "No Repository" } else { "No Changes" }, mut v); return }
     v.col("changes", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }), pad: ui.Insets { top: 6.0 } }) { mut v =>
         for i in 0..s.changes.len() {
+            if !s.lists(i.to_f32() * 36.0, 36.0) { continue }
             let path = s.changes[i].path.clone()
             v.row_ix(i, ui.Box { w: .Fill, h: fixed(36.0) }) { mut v =>
                 let status = s.changes[i].status.clone()
@@ -235,6 +250,7 @@ priv fn change_list(s: State, c: Chrome, mut v: ui.View<Action>) {
             if s.changes[i].status != "D" { v.on_click(.OpenAt { path, at: Pos {} }) }
         }
     }
+    v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.ScrollList(dy)), _ => .Pass } }
 }
 
 /// The open files' bookmarks, or their breakpoints.
@@ -279,6 +295,7 @@ priv fn report_list(s: State, c: Chrome, mut v: ui.View<Action>) {
     if s.reports.is_empty() { empty(s, c, "No Reports", mut v); return }
     v.col("reports", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }), pad: ui.Insets { top: 6.0 } }) { mut v =>
         for i in 0..s.reports.len() {
+            if !s.lists(i.to_f32() * 36.0, 36.0) { continue }
             v.row_ix(i, ui.Box { w: .Fill, h: fixed(36.0) }) { mut v =>
                 let ok = s.reports[i].ok
                 fill(mut v, 15.0, 11.0, 13.0, 13.0, if ok { c.ok } else { c.error }, 6.5)
@@ -291,6 +308,7 @@ priv fn report_list(s: State, c: Chrome, mut v: ui.View<Action>) {
             v.on_click(.ShowReport(i))
         }
     }
+    v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.ScrollList(dy)), _ => .Pass } }
 }
 
 /// What Build, Run or Test starts for the open file's language.

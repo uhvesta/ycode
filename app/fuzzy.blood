@@ -44,3 +44,26 @@ pub fn fuzzy(query: str, text: str) -> Option<Match> {
     }
     .Some(Match { score: score - text.len().to_i64(), at })
 }
+
+/// Whether the letters of `low`, a query in lower case, appear in `text` in order.
+pub fn in_order(low: str, text: str) -> bool {
+    let k: u64 = 0
+    let n = low.len()
+    while k < n && low.byte(k) == ' ' { k += 1 }
+    if k == n { return true }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b >= 'A' && b <= 'Z' { b += 32 }
+        if b != low.byte(k) { continue }
+        k += 1
+        while k < n && low.byte(k) == ' ' { k += 1 }
+        if k == n { return true }
+    }
+    false
+}
+
+/// No match of `query` in `text` scores more than this.
+pub fn best_score(query: str, text: str) -> i64 {
+    let most: i64 = greater(160, query.len() * 10).to_i64()
+    most - text.len().to_i64()
+}

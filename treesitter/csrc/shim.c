@@ -1,19 +1,22 @@
 // The one piece of C in ycode: loads tree-sitter grammars from shared libraries and runs a
 // highlight query over a buffer. Everything above this file is Blood.
 #include <dlfcn.h>
+#include <pthread.h>
 #include <regex.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <tree_sitter/api.h>
+#include <unistd.h>
 
 typedef struct {
     const TSLanguage *lang;
     TSParser *parser;
     TSQuery *query;
-    regex_t *regex;      // one slot per query string, compiled on first use
-    uint8_t *regex_set;  // 0 = not tried, 1 = compiled, 2 = invalid
+    regex_t *regex;      // one slot per query string, compiled if a #match? names it
+    uint8_t *regex_set;  // 1 = compiled
 } Grammar;
 
 #define MAX_GRAMMARS 128
@@ -55,6 +58,18 @@ int64_t yc_ts_set_query(uint32_t h, const uint8_t *src, size_t len) {
     g->regex = calloc(n ? n : 1, sizeof(regex_t));
     g->regex_set = calloc(n ? n : 1, 1);
     if (!g->regex || !g->regex_set) return 0;
+    // Compiled here, so that the workers only read them.
+    for (uint32_t p = 0; p < ts_query_pattern_count(q); p++) {
+        uint32_t steps = 0;
+        const TSQueryPredicateStep *s = ts_query_predicates_for_pattern(q, p, &steps);
+        for (uint32_t i = 0; i + 2 < steps; i++) {
+            if (s[i].type != TSQueryPredicateStepTypeString || s[i + 2].type != TSQueryPredicateStepTypeString) continue;
+            uint32_t len = 0, id = s[i + 2].value_id;
+            const char *op = ts_query_string_value_for_id(q, s[i].value_id, &len);
+            if ((strcmp(op, "match?") != 0 && strcmp(op, "not-match?") != 0) || g->regex_set[id]) continue;
+            g->regex_set[id] = regcomp(&g->regex[id], ts_query_string_value_for_id(q, id, &len), REG_EXTENDED | REG_NOSUB) == 0;
+        }
+    }
     return -1;
 }
 
@@ -86,12 +101,7 @@ static bool node_text(const TSQueryMatch *m, uint32_t cap_id, const uint8_t *src
 }
 
 static bool match_regex(Grammar *g, uint32_t str_id, const uint8_t *t, uint32_t n) {
-    if (g->regex_set[str_id] == 0) {
-        uint32_t len = 0;
-        const char *pat = ts_query_string_value_for_id(g->query, str_id, &len);
-        g->regex_set[str_id] = regcomp(&g->regex[str_id], pat, REG_EXTENDED | REG_NOSUB) == 0 ? 1 : 2;
-    }
-    if (g->regex_set[str_id] != 1) return false;
+    if (!g->regex_set[str_id]) return false;
     char buf[256];
     if (n >= sizeof(buf)) return false;
     memcpy(buf, t, n);
@@ -276,4 +286,190 @@ size_t yc_ts_captures(uint32_t text, uint32_t from, uint32_t to, uint32_t *out, 
     }
     ts_query_cursor_delete(c);
     return n;
+}
+
+// ---- Reading a project's symbols, on threads of their own
+
+// One file to read. The same struct comes back with what was found.
+typedef struct Job {
+    struct Job *next;
+    uint32_t owner, id, grammar;
+    char *path;
+    char *found;  // a line for each symbol: capture, row, byte column and name
+    size_t len, cap;
+} Job;
+
+typedef struct { Job *first, *last; } Queue;
+
+static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_some = PTHREAD_COND_INITIALIZER;
+static Queue g_todo, g_done;
+static uint32_t g_workers = 0, g_owners = 0;
+// Owners that closed: what a worker still finds for one is thrown away. Guarded by g_lock.
+static uint32_t *g_closed = NULL, g_closed_len = 0;
+
+static void put(Queue *q, Job *j) {
+    j->next = NULL;
+    if (q->last) q->last->next = j; else q->first = j;
+    q->last = j;
+}
+
+static void job_free(Job *j) { free(j->path); free(j->found); free(j); }
+
+static void remove_owner(Queue *q, uint32_t owner) {
+    Job *j = q->first;
+    q->first = q->last = NULL;
+    while (j) {
+        Job *next = j->next;
+        if (j->owner == owner) job_free(j); else put(q, j);
+        j = next;
+    }
+}
+
+static void add(Job *j, const void *p, size_t n) {
+    if (j->len + n > j->cap) {
+        size_t cap = (j->len + n) * 2;
+        char *more = realloc(j->found, cap);
+        if (!more) return;
+        j->found = more;
+        j->cap = cap;
+    }
+    memcpy(j->found + j->len, p, n);
+    j->len += n;
+}
+
+// Generated files are often bigger than this, and rarely what anyone looks for.
+#define MOST_BYTES 1000000
+
+static uint8_t *read_file(const char *path, size_t *len) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    uint8_t *b = NULL;
+    if (fseek(f, 0, SEEK_END) == 0) {
+        long n = ftell(f);
+        rewind(f);
+        if (n > 0 && n <= MOST_BYTES && (b = malloc((size_t)n))) *len = fread(b, 1, (size_t)n, f);
+    }
+    fclose(f);
+    return b;
+}
+
+static void run_job(Job *j, Grammar *g, TSParser *parser, TSQueryCursor *cursor) {
+    size_t len = 0;
+    uint8_t *src = read_file(j->path, &len);
+    if (!src) return;
+    TSTree *tree = ts_parser_set_language(parser, g->lang) ? ts_parser_parse_string(parser, NULL, (const char *)src, (uint32_t)len) : NULL;
+    if (tree) {
+        ts_query_cursor_exec(cursor, g->query, ts_tree_root_node(tree));
+        TSQueryMatch m;
+        uint32_t ci = 0;
+        while (ts_query_cursor_next_capture(cursor, &m, &ci)) {
+            uint32_t n = 0;
+            const char *name = ts_query_capture_name_for_id(g->query, m.captures[ci].index, &n);
+            if (strncmp(name, "decl.", 5) != 0 || !predicates_hold(g, &m, src)) continue;
+            TSNode node = m.captures[ci].node;
+            TSPoint at = ts_node_start_point(node);
+            uint32_t a = ts_node_start_byte(node), b = ts_node_end_byte(node);
+            if (memchr(src + a, '\n', b - a)) continue;
+            char head[48];
+            int k = snprintf(head, sizeof(head), "%u %u %u ", m.captures[ci].index, at.row, at.column);
+            add(j, head, (size_t)k);
+            add(j, src + a, b - a);
+            add(j, "\n", 1);
+        }
+        ts_tree_delete(tree);
+    }
+    free(src);
+}
+
+static void *worker(void *unused) {
+    (void)unused;
+    TSParser *parser = ts_parser_new();
+    TSQueryCursor *cursor = ts_query_cursor_new();
+    pthread_mutex_lock(&g_lock);
+    for (;;) {
+        while (!g_todo.first) pthread_cond_wait(&g_some, &g_lock);
+        Job *j = g_todo.first;
+        g_todo.first = j->next;
+        if (!g_todo.first) g_todo.last = NULL;
+        // A copy: the table's slot is filled before a job can name it, and never changes after.
+        Grammar g = g_table[j->grammar - 1];
+        pthread_mutex_unlock(&g_lock);
+        run_job(j, &g, parser, cursor);
+        pthread_mutex_lock(&g_lock);
+        bool closed = false;
+        for (uint32_t i = 0; i < g_closed_len; i++) closed |= g_closed[i] == j->owner;
+        if (closed) job_free(j); else put(&g_done, j);
+    }
+    return NULL;
+}
+
+// An editor's own share of the workers. The threads start with the first.
+uint32_t yc_ts_crew(void) {
+    pthread_mutex_lock(&g_lock);
+    if (g_workers == 0) {
+        long cores = sysconf(_SC_NPROCESSORS_ONLN);
+        // One core stays free for the window.
+        uint32_t want = cores <= 2 ? 1 : cores > 8 ? 7 : (uint32_t)cores - 1;
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        pthread_attr_setstacksize(&attr, 4u << 20);
+        for (uint32_t i = 0; i < want; i++) {
+            pthread_t t;
+            if (pthread_create(&t, &attr, worker, NULL) == 0) g_workers++;
+        }
+        pthread_attr_destroy(&attr);
+    }
+    uint32_t owner = g_workers ? ++g_owners : 0;
+    pthread_mutex_unlock(&g_lock);
+    return owner;
+}
+
+void yc_ts_dismiss(uint32_t owner) {
+    pthread_mutex_lock(&g_lock);
+    remove_owner(&g_todo, owner);
+    remove_owner(&g_done, owner);
+    uint32_t *more = realloc(g_closed, (g_closed_len + 1) * sizeof(uint32_t));
+    if (more) { g_closed = more; g_closed[g_closed_len++] = owner; }
+    pthread_mutex_unlock(&g_lock);
+}
+
+// Asks for the symbols of the file at `path`. Returns 1, or 0 when it can't be done.
+uint32_t yc_ts_ask(uint32_t owner, uint32_t h, uint32_t id, const char *path) {
+    Grammar *g = grammar_at(h);
+    if (!g || !g->query || owner == 0) return 0;
+    Job *j = calloc(1, sizeof(Job));
+    if (!j) return 0;
+    *j = (Job){.owner = owner, .id = id, .grammar = h, .path = strdup(path)};
+    if (!j->path) { free(j); return 0; }
+    pthread_mutex_lock(&g_lock);
+    put(&g_todo, j);
+    pthread_cond_signal(&g_some);
+    pthread_mutex_unlock(&g_lock);
+    return 1;
+}
+
+// Takes one answer: its size goes to size[1] and its id to size[0]. Returns 0 when none waits,
+// 2 when it doesn't fit in `out` and stays, and 1 when it was copied.
+uint32_t yc_ts_answer(uint32_t owner, uint32_t *size, size_t size_len, uint8_t *out, size_t cap) {
+    if (size_len < 2) return 0;
+    pthread_mutex_lock(&g_lock);
+    Job *before = NULL, *j = g_done.first;
+    while (j && j->owner != owner) { before = j; j = j->next; }
+    uint32_t got = 0;
+    if (j) {
+        size[0] = j->id;
+        size[1] = (uint32_t)j->len;
+        got = 2;
+        if (j->len <= cap) {
+            if (j->len) memcpy(out, j->found, j->len);
+            if (before) before->next = j->next; else g_done.first = j->next;
+            if (g_done.last == j) g_done.last = before;
+            job_free(j);
+            got = 1;
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+    return got;
 }

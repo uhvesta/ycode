@@ -259,6 +259,23 @@ test "help loses its Markdown marks" {
     assert plain("a](b") == "a](b"
 }
 
+test "git status is read with its commit" {
+    let (head, list) = parse_status("/r", "# branch.oid abc\n# branch.head main\n1 .M N... 100644 100644 100644 h1 h2 a b.go\n1 A. N... 000000 100644 100644 h1 h2 new.go\nu UU N... 1 2 3 4 h1 h2 h3 both.go\n? notes.txt\n")
+    assert head == "abc"
+    assert list == [
+        FileChange { path: "/r/a b.go", status: "M" }, FileChange { path: "/r/new.go", status: "A" },
+        FileChange { path: "/r/both.go", status: "U" }, FileChange { path: "/r/notes.txt", status: "?" },
+    ]
+}
+
+test "Open Quickly's quick checks agree with the matcher" {
+    for (q, t) in [("qu", "Queue"), ("q u", "Queue"), ("jr", "JobRunner"), ("zz", "Queue"), ("runner", "JobRunner"), ("", "x"), ("ab", "ba")] {
+        let m = fuzzy(q, t)
+        assert in_order(std.text.ascii_lower_str(q), t) == (m is .Some(_))
+        if m is .Some(got) { assert got.score <= best_score(q, t) }
+    }
+}
+
 test "colours after random edits match colours from scratch" {
     let wrong = provide { ts.Sys, std.sys.Host } { edit_at_random() }
     assert wrong == ""

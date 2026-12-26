@@ -67,12 +67,18 @@ pub fn reduce(mut s: State, move action: Action, mut fx: tca.Effect<Action, Requ
         .Highlighted { path, rev, paint } => {
             if s.find_doc(path) is .Some(i) && s.docs[i].buffer.rev == rev { paint.lay(mut s.docs[i].spans, mut s.docs[i].symbols) }
         }
-        .Scanned(files) => {
+        .ScrollList(dy) => s.list_scroll = clamp_scroll(s.list_scroll + dy, s.list_height(), s.height - s.toolbar() - 70.0 - (if s.navigator == 3 { 58.0 } else { 0.0 }))
+        .Indexing(left) => s.unread = left
+        .Scanned { files, fresh } => {
+            if !fresh {
+                let paths: Vec<str> = []
+                for f in files { paths.push(f.path.clone()) }
+                s.index.retain { x => !paths.contains(x.path) }
+            }
             for f in files {
-                s.index.retain { x => x.path != f.path }
                 for symbol in f.symbols { s.index.push(Indexed { symbol: symbol.clone(), path: f.path.clone() }) }
             }
-            if s.activity is .Indexing { s.activity = .Idle }
+            if s.palette is .Some(p) && p.mode is .Files && !p.query.is_empty() { refill(mut s) }
         }
         .Diagnosed { path, list } => {
             if list.is_empty() { let _ = s.diagnostics.remove(path) } else { s.diagnostics.insert(path.clone(), move list) }
@@ -89,6 +95,7 @@ pub fn reduce(mut s: State, move action: Action, mut fx: tca.Effect<Action, Requ
             s.hits = move hits
             s.show_navigator = true
             s.navigator = 3
+            s.list_scroll = 0.0
         }
         .Edited { path, edits } => if s.find_doc(path) is .Some(i) {
             let shown = s.active
@@ -552,12 +559,16 @@ priv fn refill(mut s: State) {
                     picks.push(Pick { title: d.name.clone(), detail: s.relative(d.path), kind: .File, matched: [], score: 0, does: .Open { path: d.path.clone(), at: .None } })
                 }
             }
+            let low = std.text.ascii_lower_str(query)
             for e in s.entries {
-                if e.is_dir || query.is_empty() { continue }
+                if e.is_dir || query.is_empty() || !in_order(low, e.name) { continue }
                 rank(mut picks, query, Pick { title: e.name.clone(), detail: s.relative(e.path), kind: .File, matched: [], score: 6, does: .Open { path: e.path.clone(), at: .None } })
             }
             for x in s.index {
                 if query.is_empty() { break }
+                // Most symbols fail here, before anything is built for them.
+                if !in_order(low, x.symbol.name) { continue }
+                if picks.len() >= 40 && best_score(query, x.symbol.name) <= picks[picks.len() - 1].score { continue }
                 let place = "${s.relative(x.path)}:${x.symbol.at.line + 1}"
                 rank(mut picks, query, Pick { title: x.symbol.name.clone(), detail: place, kind: x.symbol.kind, matched: [], score: 0, does: .Open { path: x.path.clone(), at: .Some(x.symbol.at) } })
             }
@@ -896,6 +907,7 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
             if s.show_navigator && s.navigator == i { s.show_navigator = false } else {
                 s.show_navigator = true
                 s.navigator = i
+                s.list_scroll = 0.0
             }
             if i == 3 { s.focus = .Search }
         }
