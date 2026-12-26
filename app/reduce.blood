@@ -207,7 +207,10 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         }
         .Completed { path, at, items } => completed(mut s, path, at, move items)
         .Defined(hits) => {
-            if hits.is_empty() {
+            if defines_itself(s, hits) {
+                // Already there, so what's left to see is who uses it.
+                command(mut s, .References, mut fx)
+            } else if hits.is_empty() {
                 s.notice = "Symbol Not Found"
                 fx.debounce("notice", NOTICE, .NoticeOver)
             } else if hits.len() == 1 {
@@ -353,6 +356,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             s.docs[i].scroll = scroll
             s.active = shown
         }
+        .Owned(own) => s.own = move own
         .Tree(list) => {
             let open: Vec<str> = []
             for e in s.entries { if e.open { open.push(e.path.clone()) } }
@@ -693,15 +697,32 @@ priv fn land(mut s: State, p: Pos) {
     if y < s.docs[i].scroll || y + s.line_height() > s.docs[i].scroll + h { scroll_by(mut s, y - (h - s.line_height()) * 0.5 - s.docs[i].scroll) }
 }
 
-/// What ⌘-click offers for the word at the caret.
+/// Whether a jump to the definition of the name at the caret would go nowhere.
+priv fn defines_itself(s: State, hits: Vec<Hit>) -> bool {
+    let .Some(d) = s.doc() else { return false }
+    if hits.is_empty() { return d.declares() is .Some(_) }
+    if hits.len() > 1 || hits[0].path != d.path || hits[0].line != d.buffer.cursor.line { return false }
+    d.declares() is .Some(_) || d.buffer.word_at(Pos { line: hits[0].line, col: hits[0].from }) == d.buffer.word_at(d.buffer.cursor)
+}
+
+/// What ⌘-click offers for the word at the caret. Where the name is declared there is no definition
+/// to go to, so its uses come first; and only a function has callers.
 priv fn code_menu(mut s: State) {
     let i = s.active
     if s.docs[i].buffer.word().is_empty() { return }
     let rows: Vec<MenuRow> = []
-    let offers: Vec<(str, Cmd)> = [
-        ("Jump to Definition", .Definition), ("Peek Definition", .PeekDefinition), ("Show Callers…", .CallHierarchy), ("Show Quick Help", .QuickHelp),
-        ("Find References", .References), ("Rename…", .Rename), ("Fold", .Fold),
-    ]
+    let offers: Vec<(str, Cmd)> = []
+    let here = s.docs[i].declares()
+    if here is .Some(_) { offers.push(("Find References", .References)) } else {
+        offers.push(("Jump to Definition", .Definition))
+        offers.push(("Peek Definition", .PeekDefinition))
+    }
+    let called = if here is .Some(kind) { kind is .Function | .Method } else { s.docs[i].calls_word() }
+    if called { offers.push(("Show Callers…", .CallHierarchy)) }
+    offers.push(("Show Quick Help", .QuickHelp))
+    if here is .None { offers.push(("Find References", .References)) }
+    offers.push(("Rename…", .Rename))
+    offers.push(("Fold", .Fold))
     for (title, cmd) in offers { rows.push(MenuRow { title: title.clone(), detail: label_for(s.keymap, cmd), does: .Run(cmd) }) }
     s.menu = .Some(CodeMenu { at: s.docs[i].buffer.cursor, rows })
 }
@@ -1030,10 +1051,10 @@ priv fn refill(mut s: State) {
         }
         .Scheme => {
             // What the toolbar's scheme can do for the open file's language.
-            if s.lang() is .Some(l) {
-                for (title, line, cmd) in [("Build", l.build.clone(), Cmd.Build), ("Run", l.run.clone(), Cmd.Run), ("Test", l.check.clone(), Cmd.Test)] {
-                    if !line.is_empty() { rank(mut picks, query, Pick { title: title.clone(), detail: line.clone(), kind: .Target, matched: [], score: 0, does: .Do(cmd) }) }
-                }
+            let l = tools(s)
+            for (title, cmd) in [("Build", Cmd.Build), ("Run", Cmd.Run), ("Test", Cmd.Test)] {
+                let line = s.line_for(cmd, l)
+                if !line.is_empty() { rank(mut picks, query, Pick { title: title.clone(), detail: line, kind: .Target, matched: [], score: 0, does: .Do(cmd) }) }
             }
         }
         .Themes => {
@@ -1206,9 +1227,10 @@ priv fn start(mut s: State, activity: Activity, line: str, mut fx: tca.Effect<Ac
 }
 
 /// Runs the project: under a debugger if there are breakpoints for it to stop at.
-priv fn run_or_debug(mut s: State, l: u64, mut fx: tca.Effect<Action, Request>) {
-    let line = s.langs[l].run.clone()
+priv fn run_or_debug(mut s: State, lang: Option<u64>, mut fx: tca.Effect<Action, Request>) {
+    let line = s.line_for(.Run, lang)
     let stops = !s.stops().is_empty()
+    let .Some(l) = lang else { start(mut s, .Running, line, mut fx); return }
     if !stops || s.langs[l].debug is .None {
         start(mut s, .Running, line, mut fx)
         if stops { s.console.push("No debugger is set up for ${s.langs[l].name}, so this won't stop at breakpoints.") }
@@ -1279,6 +1301,8 @@ priv fn tools(s: State) -> Option<u64> {
 priv fn save(mut s: State, mut fx: tca.Effect<Action, Request>) {
     if s.active >= s.docs.len() { return }
     let b = s.docs[s.active].buffer.text()
+    // The build that this save may be for goes by the new commands.
+    if s.docs[s.active].path == "${s.root}/$OWN_FILE" { s.own = (try parse_own(b)).ok() ?? s.own.clone() }
     let rev = s.docs[s.active].buffer.rev
     fx.run(.Save { path: s.docs[s.active].path.clone(), text: b, rev })
 }
@@ -1605,9 +1629,10 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
             s.focus = .Filter
         }
         .Build | .Run | .Test => {
-            let .Some(l) = tools(s) else { return }
+            let l = tools(s)
             if has_doc && s.docs[s.active].buffer.is_dirty() { save(mut s, mut fx) }
-            if cmd is .Build { start(mut s, .Building, s.langs[l].build.clone(), mut fx) } else if cmd is .Run { run_or_debug(mut s, l, mut fx) } else { start(mut s, .Testing, s.langs[l].check.clone(), mut fx) }
+            let line = s.line_for(cmd, l)
+            if cmd is .Run { run_or_debug(mut s, l, mut fx) } else { start(mut s, if cmd is .Build { .Building } else { .Testing }, line, mut fx) }
         }
         .Stop => if s.activity is .Building | .Running | .Testing {
             s.activity = .Stopped

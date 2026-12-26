@@ -159,6 +159,7 @@ pub fn prepare(o: Options) -> Driver needs { ts.Sys, std.sys.Fs, std.sys.Env, st
     // Reversed, because the next file comes off the end.
     for e in d.store.state.entries { if !e.is_dir && lang_for(d.store.state.langs, e.path) is .Some(_) { d.unread.push(e.path.clone()) } }
     d.unread.reverse()
+    d.read_own()
     d.status()
     d
 }
@@ -174,6 +175,8 @@ pub struct Driver {
     priv bases: Map<str, Vec<str>>
     /// The open files as they were on disk at the last look, and when that was.
     priv stamps: Map<str, Stamp>
+    /// The file of the project's own commands, as it was when last read.
+    priv owned: Option<Stamp> = .None
     /// The project's folders, and when each last got or lost a file.
     priv folders: Vec<(str, i64)> = []
     /// The revision of each open file that its language server knows.
@@ -644,7 +647,11 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
         .Peek { path, at } => if d.server_at(path, at) is .Some(p) { d.servers[p.0].peek(path, at.line, p.1) } else if d.by_name(path, at) is .Some(to) { d.show_peek(to.0, to.1) }
         .CallRoot { path, at } => if d.server_at(path, at) is .Some(p) { d.servers[p.0].call_root(path, at, p.1) } else { d.no_calls("no language server is running for this file") }
         .Calls { id, path, item, incoming } => if d.server_of(path) is .Some(i) { d.servers[i].calls(id, item, incoming) }
-        .Refer { path, at, name } => if d.server_at(path, at) is .Some(p) { d.servers[p.0].refer(name, path, at.line, p.1) }
+        .Refer { path, at, name } => if d.server_at(path, at) is .Some(p) { d.servers[p.0].refer(name, path, at.line, p.1) } else {
+            // Without a server, the places that have the name as text.
+            d.store.send(.Referred { name: name.clone(), hits: [] })
+            d.hunt = .Some(Hunt.new(name))
+        }
         .Rename { path, at, to } => if d.server_at(path, at) is .Some(p) { d.servers[p.0].rename(path, at.line, p.1, to) }
         .Compare(path) => d.compare(path)
         .NoticeOver => d.store.send(.NoticeOver)
@@ -714,6 +721,20 @@ priv fn Driver.compare(mut d: Driver, path: str) needs { std.sys.Process } {
     d.store.send(.Compared { path: path.clone(), rev, bars })
 }
 
+/// Takes the project's own commands from its file, if that changed.
+priv fn Driver.read_own(mut d: Driver) needs { std.sys.Fs } {
+    let path = "${d.store.state.root}/$OWN_FILE"
+    let stamp = stamp_of(path)
+    if stamp == d.owned { return }
+    d.owned = stamp
+    let text = if stamp is .Some(_) { (try std.sys.Fs.read_text(path)).ok() ?? "{}" } else { "{}" }
+    match try parse_own(text) {
+        .Ok(own) => if own != d.store.state.own { d.store.send(.Owned(own)) }
+        // The commands it had stay.
+        .Err(e) => d.store.send(.Printed("$OWN_FILE: $e"))
+    }
+}
+
 /// Notices what other programs wrote: open files once a second, and the project's tree every
 /// few. A big project's tree is read less often, so looking takes about a fiftieth of the time.
 pub fn Driver.watch(mut d: Driver, now: u64) needs { std.sys.Fs, std.sys.Clock } {
@@ -730,6 +751,7 @@ pub fn Driver.watch(mut d: Driver, now: u64) needs { std.sys.Fs, std.sys.Clock }
         // Our own save changes the stamp too.
         if Buffer.from_text(text).lines != d.store.state.docs[i].buffer.lines { d.reread.push(path.clone()); d.store.send(.DiskChanged { path, text }) }
     }
+    d.read_own()
     if now < d.walked { return }
     if same_folders(d.store.state.root, d.store.state.entries, mut d.folders) {
         d.walked = now + greater(std.sys.Clock.now().saturating_sub(now) * 50, 3_000_000_000)
@@ -900,16 +922,16 @@ priv fn Driver.hear_debugger(mut d: Driver) -> bool needs { std.sys.Env, std.sys
 }
 
 /// A driver without its reducer: data that a host's handle can hold between calls.
-pub struct ParkedDriver { store: tca.Parked<State, Request>, syntax: Syntax, servers: Vec<Server>, absent: Vec<str>, bases: Map<str, Vec<str>>, stamps: Map<str, Stamp>, folders: Vec<(str, i64)>, synced: Map<str, u64>, looked: u64, walked: u64, running: Vec<std.sys.IoChild>, partial: std.bytes.Bytes, debuggers: Vec<Debugger>, plan: Option<Plan>, clip: Option<str>, want_paste: bool, saved: Vec<str>, asks: Vec<str>, unread: Vec<str>, reread: Vec<str>, recolour: bool, hunt: Option<Hunt>, top: str, head: str, git: Vec<std.sys.IoChild>, git_out: std.bytes.Bytes, git_again: bool, jobs: Vec<Job>, tint: Option<u64>, crew: ts.Crew, asked: Map<u64, (str, bool)>, next_ask: u64, wires: Vec<Wire>, launcher: Vec<str>, far: str, sends: Vec<str>, helpers: Vec<std.sys.IoChild>, helper_said: std.bytes.Bytes, recall: Recall, gathered: u64 }
+pub struct ParkedDriver { store: tca.Parked<State, Request>, syntax: Syntax, servers: Vec<Server>, absent: Vec<str>, bases: Map<str, Vec<str>>, stamps: Map<str, Stamp>, owned: Option<Stamp>, folders: Vec<(str, i64)>, synced: Map<str, u64>, looked: u64, walked: u64, running: Vec<std.sys.IoChild>, partial: std.bytes.Bytes, debuggers: Vec<Debugger>, plan: Option<Plan>, clip: Option<str>, want_paste: bool, saved: Vec<str>, asks: Vec<str>, unread: Vec<str>, reread: Vec<str>, recolour: bool, hunt: Option<Hunt>, top: str, head: str, git: Vec<std.sys.IoChild>, git_out: std.bytes.Bytes, git_again: bool, jobs: Vec<Job>, tint: Option<u64>, crew: ts.Crew, asked: Map<u64, (str, bool)>, next_ask: u64, wires: Vec<Wire>, launcher: Vec<str>, far: str, sends: Vec<str>, helpers: Vec<std.sys.IoChild>, helper_said: std.bytes.Bytes, recall: Recall, gathered: u64 }
 
 pub fn Driver.park(move d: Driver) -> ParkedDriver {
-    let Driver { store, syntax, servers, absent, bases, stamps, folders, synced, looked, walked, running, partial, debuggers, plan, clip, want_paste, saved, asks, unread, reread, recolour, hunt, top, head, git, git_out, git_again, jobs, tint, crew, asked, next_ask, wires, launcher, far, sends, helpers, helper_said, recall, gathered } = move d
-    ParkedDriver { store: store.park(), syntax, servers, absent, bases, stamps, folders, synced, looked, walked, running, partial, debuggers, plan, clip, want_paste, saved, asks, unread, reread, recolour, hunt, top, head, git, git_out, git_again, jobs, tint, crew, asked, next_ask, wires, launcher, far, sends, helpers, helper_said, recall, gathered }
+    let Driver { store, syntax, servers, absent, bases, stamps, owned, folders, synced, looked, walked, running, partial, debuggers, plan, clip, want_paste, saved, asks, unread, reread, recolour, hunt, top, head, git, git_out, git_again, jobs, tint, crew, asked, next_ask, wires, launcher, far, sends, helpers, helper_said, recall, gathered } = move d
+    ParkedDriver { store: store.park(), syntax, servers, absent, bases, stamps, owned, folders, synced, looked, walked, running, partial, debuggers, plan, clip, want_paste, saved, asks, unread, reread, recolour, hunt, top, head, git, git_out, git_again, jobs, tint, crew, asked, next_ask, wires, launcher, far, sends, helpers, helper_said, recall, gathered }
 }
 
 pub fn ParkedDriver.wake(move p: ParkedDriver) -> Driver {
-    let ParkedDriver { store, syntax, servers, absent, bases, stamps, folders, synced, looked, walked, running, partial, debuggers, plan, clip, want_paste, saved, asks, unread, reread, recolour, hunt, top, head, git, git_out, git_again, jobs, tint, crew, asked, next_ask, wires, launcher, far, sends, helpers, helper_said, recall, gathered } = move p
-    Driver { store: store.wake(reduce), syntax, servers, absent, bases, stamps, folders, synced, looked, walked, running, partial, debuggers, plan, clip, want_paste, saved, asks, unread, reread, recolour, hunt, top, head, git, git_out, git_again, jobs, tint, crew, asked, next_ask, wires, launcher, far, sends, helpers, helper_said, recall, gathered }
+    let ParkedDriver { store, syntax, servers, absent, bases, stamps, owned, folders, synced, looked, walked, running, partial, debuggers, plan, clip, want_paste, saved, asks, unread, reread, recolour, hunt, top, head, git, git_out, git_again, jobs, tint, crew, asked, next_ask, wires, launcher, far, sends, helpers, helper_said, recall, gathered } = move p
+    Driver { store: store.wake(reduce), syntax, servers, absent, bases, stamps, owned, folders, synced, looked, walked, running, partial, debuggers, plan, clip, want_paste, saved, asks, unread, reread, recolour, hunt, top, head, git, git_out, git_again, jobs, tint, crew, asked, next_ask, wires, launcher, far, sends, helpers, helper_said, recall, gathered }
 }
 
 /// Takes what was copied since the last call.

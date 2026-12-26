@@ -117,11 +117,13 @@ Xcode's, all in `resources/keymap.json`. On Linux, Control stands for ⌘.
 | ⇧⌘O, ⌘T | Open Quickly: files and symbols |
 | ⇧⌘A | Quick Actions: every command by name |
 | ⌘B, ⌘R, ⌘U, ⌘. | Build, run, test, stop |
+| ⌃\` or ⌘\`, ⌥⌘\` | Terminals below the code, or beside it |
+| ⌘⇧T, ⌥⇧⌘M, ⌥⇧⌘T | New terminal, move it below or beside, open one over SSH or resume one |
 | ⌘1 to ⌘9 | Navigators: project, source control, bookmarks, find, issues, tests, debug, breakpoints, reports |
 | ⌘0, ⌥⌘0, ⇧⌘Y | Show or hide the navigator, inspector, debug area |
 | ⌘F, ⌘G, ⇧⌘F | Find in the file, next match, find in the project |
 | ⌘L, ⌃⌘J, ⌃⌘←, ⌃⌘→ | Go to line, definition, back, forward |
-| ⌘-click, ⌃⌘-click | A menu for a name (definition, callers, references…), or straight to its definition |
+| ⌘-click, ⌃⌘-click | A menu for a name (definition, callers, references…), or straight to its definition; where it is declared, its uses |
 | Resting on a name | Its declaration, its documentation and where it is defined |
 | ⌃⇧⌘J, ⌃6 | Peek at a definition in place, jump to a symbol in the file |
 | ⌃⇧⌘H, ⌃⇧⌘G | Who calls this and what it calls, as a list or a graph |
@@ -141,6 +143,13 @@ Nothing about a language is in the code.
 - **Languages:** `resources/languages.json` names each one's extensions, grammar, query, server, and
   build, run and test commands. A new language is an entry there, a grammar library in
   `resources/grammars/` and a query in `resources/queries/`.
+- **Build, run and test:** an `ycode.json` at the top of a project replaces the language's commands. Each is
+  a shell command, and one that is left out stays as it was. With breakpoints set, ⌘R still starts the
+  language's debugger.
+
+  ```json
+  {"build": "just build", "run": "cargo run --release", "test": "cargo nextest run"}
+  ```
 - **Themes:** put any `.xccolortheme` in `~/.config/ycode/themes`. On macOS the ones in Xcode's own
   folder are found too.
 - **Keys:** `~/.config/ycode/keymap.json` adds to or replaces the bindings.

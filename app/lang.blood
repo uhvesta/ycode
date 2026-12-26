@@ -83,6 +83,19 @@ priv fn within_at(v: std.json.Value) -> Option<Within> {
     .Some(Within { file: text_at(w, "file", ""), folder: text_at(w, "folder", ""), extensions: texts_at(w, "extensions") })
 }
 
+/// What a project builds, runs and tests with, in place of its language's own commands. An empty
+/// one leaves the language's.
+@derive(Eq, Show)
+pub struct Own { pub build: str = "", pub run: str = "", pub check: str = "" }
+
+/// The file at a project's top that says so.
+pub const OWN_FILE: str = "ycode.json"
+
+pub fn parse_own(text: str) -> Own fails { std.json.Bad } {
+    let v = std.json.Value.parse(text)?
+    Own { build: text_at(v, "build", ""), run: text_at(v, "run", ""), check: text_at(v, "test", "") }
+}
+
 /// Reads the table, skipping entries without an `id`.
 pub fn parse_languages(text: str) -> Vec<Lang> fails { std.json.Bad } {
     let root = std.json.Value.parse(text)?

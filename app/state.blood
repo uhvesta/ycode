@@ -47,6 +47,40 @@ pub struct Doc {
     pub conflict: bool = false
 }
 
+/// What Build, Run or Test starts for a language: the project's own command if it names one.
+pub fn State.line_for(s: State, cmd: Cmd, lang: Option<u64>) -> str {
+    let own = if cmd is .Build { s.own.build.clone() } else if cmd is .Run { s.own.run.clone() } else { s.own.check.clone() }
+    if !own.is_empty() { return own }
+    let .Some(l) = lang else { return "" }
+    if cmd is .Build { s.langs[l].build.clone() } else if cmd is .Run { s.langs[l].run.clone() } else { s.langs[l].check.clone() }
+}
+
+/// What the name at the caret is, if this is where it is declared.
+pub fn Doc.declares(d: Doc) -> Option<Kind> {
+    let (from, to) = d.buffer.word_at(d.buffer.cursor)
+    if from == to { return .None }
+    // `Doc.lines` declares its last part; the rest names something declared elsewhere.
+    for x in d.symbols { if x.at.line == from.line && x.kind != .Extension && from.col >= x.at.col && to.col == x.at.col + x.name.len() { return .Some(x.kind) } }
+    // The queries leave variables out.
+    let before = d.buffer.lines[from.line][0..from.col].trim()
+    if before.ends_with(" mut") { before = before[0..before.len() - 4].trim() }
+    for word in ["let", "var", "val"] { if before == word || before.ends_with(" $word") || before.ends_with("($word") { return .Some(.Constant) } }
+    // In C the word after `const` is a type.
+    let after = d.buffer.lines[from.line][to.col..d.buffer.lines[from.line].len()].trim()
+    if (before == "const" || before.ends_with(" const")) && (after.starts_with("=") || after.starts_with(":")) { .Some(.Constant) } else { .None }
+}
+
+/// Whether the word at the caret looks like a function: by its colour, or by what follows it.
+pub fn Doc.calls_word(d: Doc) -> bool {
+    let (from, to) = d.buffer.word_at(d.buffer.cursor)
+    let line = d.buffer.lines[from.line]
+    let after = line[to.col..line.len()]
+    if after.starts_with("(") || after.starts_with("::<") { return true }
+    if from.line >= d.spans.len() { return false }
+    for x in d.spans[from.line] { if x.start.to_u64() <= from.col && x.end.to_u64() >= to.col { return x.tok == T_FUNC || x.tok == T_FUNC_SYSTEM } }
+    false
+}
+
 /// The fold that hides `line`, outermost first.
 pub fn Doc.hidden_by(d: Doc, line: u64) -> Option<(u64, u64)> {
     for f in d.folds { if line > f.0 && line <= f.1 { return .Some(f) } }
@@ -207,6 +241,8 @@ pub struct State {
     pub changes: Vec<FileChange> = []
     /// Newest first.
     pub reports: Vec<Report> = []
+    /// The project's own commands.
+    pub own: Own = Own {}
     /// The command running now, or the last to run.
     pub command: str = ""
     pub show_navigator: bool = true
@@ -402,6 +438,7 @@ pub enum Action {
     Debugging
     Paused { reason: str, thread: u64 }
     Resumed
+    Owned(Own)
     Threads(Vec<(u64, str)>)
     /// The stack, and the frame to show first.
     Frames { list: Vec<StackFrame>, show: u64 }

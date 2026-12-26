@@ -1,0 +1,29 @@
+--- a/grammar.js
++++ b/grammar.js
+@@ -94,7 +94,6 @@
+     [$.closure_type_parameter, $.tuple_type],
+     [$.primary, $.construct_expr],
+     [$.primary, $.call_block_expr],
+-    [$.path],
+     [$._postfix, $.call_block_expr],
+     [$._view_atom_type, $.view_type, $._binder, $._ident],
+     [$._postfix, $.construct_expr],
+@@ -218,7 +217,7 @@
+ 
+     _closure_from_clause: $ => seq('from', $.brace_list),
+     needs_clause: $ => seq('needs', $.brace_list),
+-    fails_clause: $ => choice(seq('fails', $.brace_list), seq('fails', $.path)),
++    fails_clause: $ => choice(seq('fails', $.brace_list), seq('fails', alias($._dotted_path, $.path))),
+     where_clause: $ => prec.right(seq('where', repeat1(seq($.type_parameter, optional(','))))),
+     requires_clause: $ => prec.right(PREC.CLAUSE, seq('requires', $._expr)),
+     ensures_clause: $ => prec.right(PREC.CLAUSE, seq('ensures', $._expr)),
+@@ -841,7 +840,8 @@
+       $.dollar_hole,
+     ),
+ 
+-    path: $ => seq($.path_segment, repeat(seq(alias($._member_dot, '.'), $.path_segment))),
++    path: $ => $.path_segment,
++    _dotted_path: $ => prec.right(seq($.path_segment, repeat(seq(alias($._member_dot, '.'), $.path_segment)))),
+ 
+     path_segment: $ => field('name', choice($._name, alias($.scalar_type, $.identifier))),
+ 

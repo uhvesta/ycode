@@ -736,6 +736,46 @@ test "a jump selects the name, and several definitions are offered" {
     assert !st.state.notice.is_empty()
 }
 
+test "a project's own commands go before its language's" {
+    let st = opened("{}")
+    st.send(.Owned((try parse_own("{\"build\": \"just build\", \"test\": \"just test\"}")).ok() ?? Own {}))
+    assert st.state.line_for(.Build, .None) == "just build" && st.state.line_for(.Run, .None).is_empty()
+    st.send(.Command(.Build))
+    assert st.state.activity is .Building && st.state.command == "just build"
+    st.send(.Command(.Test))
+    assert st.state.activity is .Testing && st.state.command == "just test"
+    // The file itself counts from the moment it is saved.
+    st.state.docs[0].path = "${st.state.root}/$OWN_FILE"
+    st.state.docs[0].buffer = Buffer.from_text("{\"build\": \"make it\"}")
+    st.send(.Command(.Save))
+    st.send(.Command(.Build))
+    assert st.state.command == "make it"
+}
+
+test "a name's own declaration offers its uses, not a jump to itself" {
+    let st = opened("enum Run {\n    Ready,\n}\nfn go() {\n    let x = Run.Ready\n    go()\n}")
+    st.state.docs[0].symbols = [Symbol { name: "Run", kind: .Enum, at: Pos { line: 0, col: 5 } }, Symbol { name: "Ready", kind: .Case, at: Pos { line: 1, col: 4 } }, Symbol { name: "go", kind: .Function, at: Pos { line: 3, col: 3 } }]
+    let cases: Vec<(u64, u64, str)> = [
+        (1, 6, "Find References|Show Quick Help|Rename…|Fold"),
+        (3, 4, "Find References|Show Callers…|Show Quick Help|Rename…|Fold"),
+        (4, 8, "Find References|Show Quick Help|Rename…|Fold"),
+        (4, 18, "Jump to Definition|Peek Definition|Show Quick Help|Find References|Rename…|Fold"),
+        (5, 5, "Jump to Definition|Peek Definition|Show Callers…|Show Quick Help|Find References|Rename…|Fold"),
+    ]
+    for (line, col, want) in cases {
+        st.state.docs[0].buffer.place(Pos { line, col }, false)
+        code_menu(mut st.state)
+        let titles = ""
+        if st.state.menu is .Some(m) { for row in m.rows { titles = if titles.is_empty() { row.title.clone() } else { "$titles|${row.title}" } } }
+        assert titles == want
+    }
+    // A jump that would stay put isn't one, and one that leads elsewhere is.
+    st.state.docs[0].buffer.place(Pos { line: 1, col: 6 }, false)
+    let here = Hit { path: "/demo/a.txt", line: 1, text: "    Ready,", from: 4, to: 9 }
+    assert defines_itself(st.state, [here.clone()]) && defines_itself(st.state, [])
+    assert !defines_itself(st.state, [Hit { line: 4, from: 16, ..here.clone() }])
+}
+
 test "a tab that was only looked at gives way to the next file" {
     let st = opened("one")
     st.send(.Loaded { path: "/demo/b.txt", text: "two" })

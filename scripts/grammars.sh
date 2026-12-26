@@ -91,6 +91,8 @@ helm() {
 }
 helm & pids+=($!)
 
+# As released, every `a.b` is read twice, as a path and as a member, and what was read twice can't be
+# used again after an edit. The patch reads it as a member only.
 blood() {
   local base=https://raw.githubusercontent.com/anomalyco/blood/2129643d2b608ccdee1292a4b51793262dc6b9d4/editors/tree-sitter
   local dir=$work/blood
@@ -99,6 +101,7 @@ blood() {
   fetch "$base/src/scanner.c" "$dir/src/scanner.c" ae50c9e04f2b242f8e51e84c4a003c520b2a2bb9ff4fcb2e7985e4c2c0c3001f
   fetch "$base/tree-sitter.json" "$dir/tree-sitter.json" 5b0a26d9658d6caae8764d983de1e23ee4a436672822b48b82a472a742af643b
   curl -sSfL -o "$out/licenses/blood" https://raw.githubusercontent.com/anomalyco/blood/2129643d2b608ccdee1292a4b51793262dc6b9d4/LICENSE
+  patch -s "$dir/grammar.js" scripts/blood-paths.patch
   (cd "$dir" && npx --yes tree-sitter-cli@0.25.10 generate)
   build "$dir" blood
 }

@@ -433,8 +433,8 @@ priv fn report_list(s: State, c: Chrome, mut v: ui.View<Action>) {
 
 /// What Build, Run or Test starts for the open file's language.
 priv fn command_of(s: State, which: u64) -> str {
-    let .Some(l) = s.lang() else { return "None" }
-    let line = if which == 0 { l.build.clone() } else if which == 1 { l.run.clone() } else { l.check.clone() }
+    let lang: Option<u64> = if s.doc() is .Some(d) { d.lang } else { .None }
+    let line = s.line_for(if which == 0 { .Build } else if which == 1 { .Run } else { .Test }, lang)
     if line.is_empty() { "None" } else { line }
 }
 

@@ -109,7 +109,7 @@ priv fn toolbar(s: State, c: Chrome, mut v: ui.View<Action>) {
             let nw = v.measure_text(name, f)
             write(mut v, 30.0, 0.0, 90.0, 28.0, name, c.text, f)
             write(mut v, 36.0 + nw, 0.0, 10.0, 28.0, "›", c.dim, ink(13.0, 0))
-            let tool = match s.lang() { .Some(l) => if l.build.is_empty() { l.name.clone() } else { l.build.split(" ")[0].clone() }, .None => "No Scheme" }
+            let tool = if !s.own.build.is_empty() { s.own.build.split(" ")[0].clone() } else { match s.lang() { .Some(l) => if l.build.is_empty() { l.name.clone() } else { l.build.split(" ")[0].clone() }, .None => "No Scheme" } }
             let shown = fit(mut v, tool, sw - nw - 58.0, ink(12.0, 0))
             write(mut v, 48.0 + nw, 0.0, sw - nw - 50.0, 28.0, shown, c.text, ink(12.0, 0))
             v.spacer("pad", fixed(1.0), .Fill)
