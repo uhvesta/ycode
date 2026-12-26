@@ -13,6 +13,8 @@ go to definition, and themes are Xcode's own `.xccolortheme` files.
 | ![Java](docs/java.png) Java, Solarized Light | ![TypeScript](docs/typescript.png) TypeScript, Find, Midnight |
 | ![Bazel](docs/bazel.png) Bazel, Open Quickly, Tokyo Night | ![Starlark](docs/starlark.png) Starlark, Nord |
 
+![Project search](docs/search.png)
+
 Every image is a frame the app drew itself, with `--snapshot`.
 
 ## Build and run
