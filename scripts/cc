@@ -3,12 +3,14 @@
 #
 # The ui 0.0.23 package holds inline assembly, which Blood has clang refuse; that flag is dropped.
 # Code for a Mac is built against the SDK in $MACOS_SDK, which scripts/mac-sdk.sh fetches.
-args=()
+args=() mac= link=1
 for a in "$@"; do
   case $a in
     -fno-gnu-inline-asm) ;;
-    --target=*-apple-macos*) args+=("$a" -isysroot "${MACOS_SDK:?set MACOS_SDK to build for a Mac}") ;;
+    --target=*-apple-macos*) mac=1; args+=("$a" -isysroot "${MACOS_SDK:?set MACOS_SDK to build for a Mac}") ;;
+    -c | -E | -S | -M | -MM | -fsyntax-only | --version) link=; args+=("$a") ;;
     *) args+=("$a") ;;
   esac
 done
+if [ "$mac$link" = 11 ]; then args+=(-fuse-ld=lld); fi
 exec "${CLANG:-clang-19}" "${args[@]}"

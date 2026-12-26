@@ -26,6 +26,7 @@ cask "ycode" do
 
   app "ycode.app"
   binary "#{appdir}/ycode.app/Contents/MacOS/ycode"
+  binary "#{appdir}/ycode.app/Contents/Resources/bin/hold"
 
   # The app is signed ad hoc, not with a developer ID, so macOS would refuse to open it from a
   # download until the quarantine mark comes off.
@@ -38,6 +39,8 @@ cask "ycode" do
   caveats <<~EOS
     Open a project with:
       ycode path/to/project
+    Terminals that outlive their window:
+      hold help
     Language servers aren't included. ycode uses the ones on your PATH, such as gopls,
     rust-analyzer, pyright-langserver, typescript-language-server, jdtls and sourcekit-lsp.
   EOS

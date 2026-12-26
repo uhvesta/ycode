@@ -1,0 +1,8 @@
+#!/bin/sh
+# What Homebrew links as `hold`: terminal sessions, from the same program as the editor.
+self=$0
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case $link in /*) self=$link ;; *) self=$(dirname "$self")/$link ;; esac
+done
+exec "$(cd "$(dirname "$self")/../.." && pwd)/MacOS/ycode-bin" hold "$@"

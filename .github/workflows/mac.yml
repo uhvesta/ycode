@@ -96,6 +96,7 @@ jobs:
           brew install --cask ycode/try/ycode
           codesign --verify --deep --strict /Applications/ycode.app
           cd /
+          hold list
           ycode --snapshot "$GITHUB_WORKSPACE/pictures/frame.png" --do "open:src/cache.rs" "$GITHUB_WORKSPACE/samples/ember" </dev/null
           ycode --snapshot "$GITHUB_WORKSPACE/pictures/helm.png" --do "open:templates/deployment.yaml" "$GITHUB_WORKSPACE/samples/beacon" </dev/null
       - name: Open the app
@@ -128,7 +129,12 @@ jobs:
           VERSION: ${{ needs.app.outputs.version }}
         run: |
           (cd release && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
-          gh release create "v$VERSION" release/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "ycode $VERSION" --generate-notes
+          # A release made on GitHub's page brought the tag, and is there already.
+          if gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "v$VERSION" release/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "v$VERSION" release/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "ycode $VERSION" --generate-notes
+          fi
   tap:
     needs: [app, publish]
     runs-on: ubuntu-24.04

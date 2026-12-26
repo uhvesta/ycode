@@ -32,7 +32,7 @@ build() { # SOURCE_DIR NAME
   if [ -f "$1/src/scanner.c" ]; then files+=("$1/src/scanner.c"); fi
   "$cc" -O1 -w -shared -fPIC -I"$1/src" -o "$out/$2.$suffix" "${files[@]}"
   if [ -n "${MACOS_SDK:-}" ] && [ "$suffix" != dylib ]; then
-    scripts/cc --target=arm64-apple-macosx15.0 -fuse-ld=lld -O1 -w -shared -fPIC -I"$1/src" -o "$out/$2.dylib" "${files[@]}"
+    scripts/cc --target=arm64-apple-macosx15.0 -O1 -w -shared -fPIC -I"$1/src" -o "$out/$2.dylib" "${files[@]}"
   fi
   echo "built $2"
 }

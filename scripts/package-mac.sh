@@ -33,6 +33,8 @@ cp packaging/mac/launch "$app/Contents/MacOS/ycode"
 chmod 755 "$app/Contents/MacOS/ycode"
 cp -R resources/. packaging/mac/icon.icns "$app/Contents/Resources/"
 rm -f "$app"/Contents/Resources/grammars/*.so
+install -d "$app/Contents/Resources/bin"
+install -m 755 packaging/mac/hold "$app/Contents/Resources/bin/hold"
 cp treesitter/vendor/tree-sitter/LICENSE "$app/Contents/Resources/grammars/licenses/tree-sitter"
 
 # The oldest macOS that the compiler built for.
