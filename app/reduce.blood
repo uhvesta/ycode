@@ -7,7 +7,7 @@ priv const SYNC_AFTER: u64 = 150_000_000
 
 pub fn reduce(mut s: State, move action: Action, mut fx: tca.Effect<Action, Request>) {
     match move action {
-        .Command(cmd) => command(mut s, cmd, mut fx)
+        .Command(cmd) => if !(s.in_review() && s.focus is .Editor && s.palette is .None && review_command(mut s, cmd, mut fx)) { command(mut s, cmd, mut fx) }
         .Text(text) => typed(mut s, text, mut fx)
         .Resize { w, h, scale } => {
             s.scale = scale
@@ -16,11 +16,18 @@ pub fn reduce(mut s: State, move action: Action, mut fx: tca.Effect<Action, Requ
         }
         .Editor { press, x, y } => pointer(mut s, press, x, y, mut fx)
         .Scroll(dy) => {
+            if s.in_review() { scroll_review(mut s, dy); return }
             scroll_by(mut s, dy)
             s.completion = .None
             s.help = .None
         }
-        .ScrollAcross(dx) => if s.active < s.docs.len() {
+        .ScrollAcross(dx) => if s.in_review() {
+            let cell = s.cell()
+            change(mut s.review) { mut r =>
+                let to = r.across.to_f32() + dx / cell
+                r.across = if to < 0.0 { 0 } else { lesser((to + 0.5).to_u64(), 400) }
+            }
+        } else if s.active < s.docs.len() {
             let i = s.active
             let widest: u64 = 0
             for l in s.docs[i].buffer.lines { widest = greater(widest, l.len()) }
@@ -56,6 +63,42 @@ pub fn reduce(mut s: State, move action: Action, mut fx: tca.Effect<Action, Requ
         }
         .PickScheme => summon(mut s, .Scheme)
         .FocusOn(f) => s.focus = f
+        .ReviewPress { x, y, clicks } => press_review(mut s, x, y, clicks, mut fx)
+        .ReviewFile(f) => show_file(mut s, f)
+        .Viewed(f) => mark_viewed(mut s, f)
+        .ReviewSplit(on) => {
+            rework(mut s) { mut r => r.split = on; r.settle_side() }
+            show_selected(mut s)
+        }
+        .Comment(keep) => finish_draft(mut s, keep)
+        .DropComment(i) => rework(mut s) { mut r => let _ = r.notes.try_remove(i) }
+        .StageFile(path) => if s.left_out.contains(path) { s.left_out.retain { p => p != path } } else { s.left_out.push(move path) }
+        .Patch { name, text } => {
+            let files = parse_diff(text)
+            if files.is_empty() { s.console.push("$name holds no patch"); s.show_debug = true } else { take_review(mut s, .Patch(name), move files, mut fx) }
+        }
+        .ReviewOf(source) => {
+            let split = match s.review { .Some(r) => r.split, .None => false }
+            s.review = .Some(Review { source: source.clone(), split })
+            s.reviewing = true
+            s.focus = .Editor
+            fx.run_as("review", .Review(move source))
+        }
+        .Commit => commit(mut s, mut fx)
+        .Reviewed { source, files } => {
+            // One that was closed while git worked stays closed.
+            if s.review is .Some(r) && r.source == source { take_review(mut s, move source, move files, mut fx) }
+        }
+        .DiffColoured { file, spans } => change(mut s.review) { mut r =>
+            if file < r.files.len() && r.files[file].rows.len() == spans.len() {
+                for i in 0..spans.len() { r.files[file].rows[i].spans = spans[i].clone() }
+            }
+        }
+        .Committed { ok, said } => {
+            for line in said.split("\n") { if !line.is_empty() { s.console.push(printable(line)) } }
+            if ok { s.message = ""; s.left_out.clear() } else { s.show_debug = true }
+            fx.run_as("status", .Status)
+        }
         .Loaded { path, text } => loaded(mut s, path, text, mut fx)
         .Saved { path, rev } => {
             if s.find_doc(path) is .Some(i) {
@@ -120,14 +163,20 @@ pub fn reduce(mut s: State, move action: Action, mut fx: tca.Effect<Action, Requ
             for e in mut s.entries { e.open = e.is_dir && open.contains(e.path) }
             fx.run_as("status", .Status)
         }
-        .Changed(list) => s.changes = move list
+        .Changed(list) => {
+            s.changes = move list
+            if s.reviewing && s.review is .Some(r) && !(r.source is .Patch(_)) { fx.run_as("review", .Review(r.source.clone())) }
+        }
         .ShowReport(i) => if i < s.reports.len() {
             s.show_debug = true
             s.console = s.reports[i].output.clone()
             s.console_scroll = 0.0
             show_caret(mut s)
         }
-        .Pasted(text) => typed(mut s, text, mut fx)
+        .Pasted(text) => if s.paste_patch {
+            s.paste_patch = false
+            reduce(mut s, .Patch { name: "Clipboard", text }, mut fx)
+        } else { typed(mut s, text, mut fx) }
         .Tick => ()
         .Printed(text) => {
             s.console.push(printable(text))
@@ -309,6 +358,7 @@ priv fn remember(mut s: State) {
 priv fn activate(mut s: State, i: u64) {
     if i >= s.docs.len() { return }
     s.active = i
+    s.reviewing = false
     s.focus = .Editor
     s.help = .None
     s.completion = .None
@@ -372,7 +422,9 @@ priv fn travel(mut s: State, forward: bool, mut fx: tca.Effect<Action, Request>)
 
 priv fn typed(mut s: State, text: str, mut fx: tca.Effect<Action, Request>) {
     match s.focus {
+        .Message => s.message = "${s.message}$text"
         .Editor => {
+            if s.in_review() { review_typed(mut s, text); return }
             edit(mut s, mut fx) { mut b => b.each { mut b => b.type_text(text) } }
             follow_completion(mut s, text, mut fx)
         }
@@ -417,6 +469,7 @@ priv fn erase(mut s: State, mut fx: tca.Effect<Action, Request>) {
             s.search = drop_last(s.search)
             fx.debounce("search", SYNC_AFTER, .Search(s.search.clone()))
         }
+        .Message => s.message = drop_last(s.message)
         .Editor => ()
     }
 }
@@ -838,6 +891,7 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
                 }
                 .Find => next_hit(mut s, 1)
                 .Search => fx.run(.Search(s.search.clone()))
+                .Message => s.message = "${s.message}\n"
                 _ => ()
             }
         }
@@ -1017,10 +1071,26 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
         .ClearConsole => s.console.clear()
         .NextIssue => issue(mut s, true)
         .PrevIssue => issue(mut s, false)
-        .Bigger => if s.font_size < 32.0 { s.font_size += 1.0 }
-        .Smaller => if s.font_size > 8.0 { s.font_size -= 1.0 }
-        .ActualSize => s.font_size = 13.0
+        .Bigger | .Smaller | .ActualSize => {
+            s.font_size = if cmd is .ActualSize { 13.0 } else if cmd is .Bigger { if s.font_size < 32.0 { s.font_size + 1.0 } else { s.font_size } } else if s.font_size > 8.0 { s.font_size - 1.0 } else { s.font_size }
+            rework(mut s) { mut _r => {} }
+        }
         .Fullscreen => fx.run(.Fullscreen)
+        .Review => if s.reviewing { close_review(mut s) } else {
+            if s.review is .None { s.review = .Some(Review { source: .Working }) }
+            s.reviewing = true
+            s.focus = .Editor
+            if s.review is .Some(r) && !(r.source is .Patch(_)) { fx.run_as("review", .Review(r.source.clone())) }
+        }
+        .ReviewPatch => if has_doc {
+            let name = s.docs[s.active].name.clone()
+            let text = s.docs[s.active].buffer.text()
+            reduce(mut s, .Patch { name, text }, mut fx)
+        }
+        .ReviewPaste => { s.paste_patch = true; fx.run(.Paste) }
+        .ReviewMode => rework(mut s) { mut r => r.split = !r.split; r.settle_side() }
+        .ReviewDone => hand_over(s, mut fx)
+        .Submit => if s.focus is .Message { commit(mut s, mut fx) }
         .Ask => if has_doc {
             // The selection, or the caret's line.
             let (from, to) = s.docs[s.active].buffer.range()

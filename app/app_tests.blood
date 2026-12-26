@@ -111,6 +111,9 @@ test "options read a size and a project in any order" {
     let o = parse_options(["src", "--size", "800x600", "--theme", "Nord"])
     assert o.project == "src" && o.theme == "Nord"
     assert o.width == 800.0 && o.height == 600.0
+    let r = parse_options(["review", "main", "src"])
+    assert r.review == .Some("main") && r.project == "src"
+    assert parse_options(["review"]).review == .Some("")
 }
 
 test "fuzzy prefers a prefix and refuses missing letters" {
@@ -314,4 +317,76 @@ priv fn edit_at_random() -> str needs { ts.Sys, std.sys.Fs } {
     }
     x.keep([])
     if x.problems.is_empty() { "" } else { x.problems[0].clone() }
+}
+
+priv const PATCH: str = "From 1234 Mon Sep 17 00:00:00 2001\nSubject: [PATCH] Two things\n---\n a.go | 2 +-\n\ndiff --git a/a.go b/a.go\nindex 1..2 100644\n--- a/a.go\n+++ b/a.go\n@@ -3,4 +3,5 @@ func a() {\n one\n-old := 1\n+new := 1\n+more()\n two\n \n@@ -20 +21,0 @@\n--- a comment that looks like a header\ndiff --git a/x y.txt b/x y.txt\nnew file mode 100644\n--- /dev/null\n+++ b/x y.txt\n@@ -0,0 +1 @@\n+hi\n\\ No newline at end of file\ndiff --git a/old.rs b/new.rs\nsimilarity index 100%\nrename from old.rs\nrename to new.rs\ndiff --git a/p.png b/p.png\nBinary files a/p.png and b/p.png differ\n-- \n2.43.0\n"
+
+test "a patch is read whole, whatever surrounds it" {
+    let files = parse_diff(PATCH)
+    assert files.len() == 4
+    assert files[0].path == "a.go" && files[0].added == 2 && files[0].removed == 2
+    let r = files[0].rows.clone()
+    assert r.len() == 9
+    assert r[1].kind is .Same && r[1].old == 3 && r[1].new == 3
+    assert r[2].text == "old := 1" && r[2].old == 4 && r[2].new == 0
+    assert r[4].text == "more()" && r[4].new == 5
+    assert r[5].old == 5 && r[5].new == 6
+    assert r[8].kind is .Gone && r[8].text == "-- a comment that looks like a header" && r[8].old == 20
+    // Only the name differs between the removed line and the one that replaced it.
+    assert r[2].from == 0 && r[2].to == 3 && r[3].to == 3
+    assert files[1].path == "x y.txt" && files[1].status == "A" && files[1].rows.len() == 2
+    assert files[2].path == "new.rs" && files[2].old_path == "old.rs" && files[2].status == "R"
+    assert files[3].binary
+}
+
+test "a plain diff without git's headers, and one cut short" {
+    let files = parse_diff("--- one.c\t2024-01-01\n+++ two.c\t2024-01-02\n@@ -1,3 +1,3 @@\n a\n-b\n+c")
+    assert files.len() == 1 && files[0].path == "two.c" && files[0].rows.len() == 4
+    assert parse_diff("just some text\n@@ no\n+++").is_empty()
+    assert differing("é", "è") == (0, 2, 2)
+}
+
+test "a comment is written, moves with its line and is copied" {
+    let st = opened("one")
+    st.send(.Patch { name: "fix.patch", text: PATCH })
+    while st.next_request(0) is .Some(_) {}
+    assert st.state.in_review()
+    st.send(.Text("n"))
+    st.send(.Command(.Go { how: .Down, extend: false }))
+    st.send(.Text("c"))
+    for t in ["o", "k", "?"] { st.send(.Text(t.clone())) }
+    // Typing goes to the comment, never to the file behind the review.
+    assert st.state.docs[0].buffer.text() == "one"
+    st.send(.Command(.Submit))
+    let .Some(seen) = st.state.review else { assert false; return }
+    let count = seen.placed.len()
+    let r = seen
+    assert r.notes.len() == 1 && r.notes[0].text == "ok?" && r.notes[0].quoted == "new := 1" && r.notes[0].line == 4
+    // The comment has a place under its line, in both layouts.
+    assert r.placed.find_index({ p => p.what == Band.Note(0) }) is .Some(_)
+    st.send(.ReviewSplit(true))
+    let .Some(two) = st.state.review else { assert false; return }
+    assert two.placed.find_index({ p => p.what == Band.Note(0) }) is .Some(_)
+    assert two.placed.len() < count
+    // Two lines come in above it.
+    st.send(.Patch { name: "fix.patch", text: "--- a/a.go\n+++ b/a.go\n@@ -3,2 +5,2 @@\n one\n-old := 1\n+new := 1\n" })
+    let .Some(after) = st.state.review else { assert false; return }
+    assert after.notes[0].line == 6 && after.split
+    while st.next_request(0) is .Some(_) {}
+    st.send(.Command(.ReviewDone))
+    assert st.next_request(0) == .Some(Request.HandOver("Review of fix.patch\n\n**a.go:6**\n\n```\nnew := 1\n```\n\nok?\n"))
+}
+
+test "commit takes the ticked files, and needs a message" {
+    let st = opened("one")
+    st.send(.Changed([FileChange { path: "/demo/a.txt", status: "M" }, FileChange { path: "/demo/b.txt", status: "?" }]))
+    st.send(.StageFile("/demo/b.txt"))
+    st.send(.Commit)
+    assert st.next_request(0) is .None
+    st.send(.FocusOn(.Message))
+    st.send(.Text("Fix it"))
+    st.send(.Command(.Submit))
+    assert st.next_request(0) == .Some(Request.Commit { paths: ["/demo/a.txt"], message: "Fix it" })
+    st.send(.Committed { ok: true, said: "" })
+    assert st.state.message.is_empty() && st.state.left_out.is_empty()
 }

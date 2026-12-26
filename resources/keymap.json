@@ -22,6 +22,8 @@
   ["ctrl+cmd+shift+f", "references"],
   ["ctrl+cmd+e", "rename"],
   ["ctrl+cmd+a", "ask"],
+  ["cmd+opt+shift+enter", "review"],
+  ["cmd+enter", "submit"],
   ["cmd+opt+left", "fold"],
   ["cmd+opt+right", "unfold"],
   ["cmd+opt+shift+left", "fold_all"],

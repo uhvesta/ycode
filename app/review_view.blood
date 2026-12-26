@@ -1,0 +1,271 @@
+/// Draws the review: a file after another, in one column as on GitHub or in two as in VS Code.
+namespace ycode
+
+/// The colours of removed and added lines, over the theme's own background.
+priv struct Tints { gone: ui.Color, new: ui.Color, gone_word: ui.Color, new_word: ui.Color, blank: ui.Color }
+
+priv fn Tints.of(s: State, c: Chrome) -> Tints {
+    let bg = s.colors().bg
+    let k: f32 = if s.colors().dark { 1.0 } else { 0.8 }
+    Tints { gone: tint(bg, c.error, 0.15 * k), new: tint(bg, c.ok, 0.15 * k), gone_word: tint(bg, c.error, 0.38 * k), new_word: tint(bg, c.ok, 0.38 * k), blank: tint(bg, c.dim, 0.07) }
+}
+
+pub fn review(s: State, c: Chrome, r: Review, mut v: ui.View<Action>) {
+    let t = s.colors()
+    let w = s.editor_width()
+    let h = s.editor_height()
+    let lh = s.line_height()
+    let tints = Tints.of(s, c)
+    let bg = v.style(ui.Style { bg: .Some(t.bg), clip_children: true })
+    v.stack("editor", ui.Box { w: .Fill, h: fixed(h), style: bg }) { mut v =>
+        if r.files.is_empty() {
+            write_center(mut v, 0.0, h * 0.5 - 24.0, w, 24.0, if r.waiting { "Comparing…" } else { "No Changes" }, c.faint, 20.0, 0)
+        }
+        let i = r.band_at(r.scroll)
+        while i < r.placed.len() && r.placed[i].y < r.scroll + h {
+            let y = r.placed[i].y - r.scroll
+            let on = i == r.at
+            match r.placed[i].what {
+                .File(f) => file_band(s, c, r, f, y, w, mut v)
+                .Hunk { file, row } => {
+                    fill(mut v, 0.0, y, w, r.placed[i].h, tint(t.bg, c.accent, 0.12), 0.0)
+                    write(mut v, 14.0, y, w - 20.0, r.placed[i].h, r.files[file].rows[row].text, tint(c.dim, c.accent, 0.35), ink(s.font_size - 1.5, ui.FACE_MONO))
+                }
+                .Line { file, left, right } => line_band(s, c, r, tints, r.files[file], left, right, y, w, on, mut v)
+                .Blank(f) => write(mut v, 16.0, y, w - 30.0, 30.0, if r.files[f].binary { "Binary file, not shown" } else { "No changes to its text" }, c.dim, ink(12.0, 0))
+                .Note(k) => note_card(c, r.notes[k].text, "Line ${r.notes[k].line}${if r.notes[k].old_side { ", before the change" } else { "" }}", y, w, s, r, r.notes[k].old_side, mut v)
+                .Draft => draft_card(c, r.draft ?? "", y, w, s, r, mut v)
+                .Gap => ()
+            }
+            i += 1
+        }
+        // The file being read keeps its header in sight.
+        if r.scroll > 0.0 && r.file_of(r.band_at(r.scroll)) is .Some(f) && !r.files.is_empty() {
+            let y: f32 = 0.0
+            let next = r.placed.find_index({ p => p.what == Band.File(f + 1) })
+            if next is .Some(n) && r.placed[n].y - r.scroll < FILE_BAND { y = r.placed[n].y - r.scroll - FILE_BAND }
+            // A node of its own, because a node's text all lies over its rectangles.
+            v.stack("head", ui.Box { w: .Fill, h: fixed(FILE_BAND + y), style: v.style(ui.Style { bg: .Some(c.bar), clip_children: true }) }) { mut v => v.stack("in", ui.Box { w: .Fill, h: .Fill }) { mut v => file_band(s, c, r, f, y, w, mut v); v.spacer("pad", .Fill, .Fill) } }
+        }
+        v.spacer("fill", .Fill, .Fill)
+        buttons(s, r, mut v)
+    }
+    v.on_input { move e =>
+        match e.kind {
+            .Down { clicks, .. } => .Send(.ReviewPress { x: e.x, y: e.y, clicks })
+            .Wheel { dx, dy, .. } => if dx.abs() > dy.abs() { .Send(.ScrollAcross(dx)) } else if e.mods.shift { .Send(.ScrollAcross(dy)) } else { .Send(.Scroll(dy)) }
+            .Text { text } => .Send(.Text(text.clone()))
+            .Key { key, .. } if key is .Space && !e.mods.ctrl && !e.mods.cmd => .Send(.Text(" "))
+            _ => .Pass
+        }
+    }
+}
+
+/// How many lines were added and removed, with GitHub's five little squares.
+priv fn counts(mut v: ui.View<Action>, c: Chrome, right: f32, y: f32, h: f32, f: FileDiff) {
+    let total = f.added + f.removed
+    let x = right - 48.0
+    let green = if total == 0 { 0 } else { (f.added * 5 + total / 2) / total }
+    for i in 0..5 { fill(mut v, x + i.to_f32() * 9.5, y + h * 0.5 - 4.0, 8.0, 8.0, if total == 0 { c.faint } else if i < green { c.ok } else { c.error }, 1.5) }
+    let font = ink(11.5, 1)
+    let gone = "−${f.removed}"
+    let gw = v.measure_text(gone, font)
+    write(mut v, x - gw - 8.0, y, gw + 4.0, h, gone, c.error, font)
+    let new = "+${f.added}"
+    let nw = v.measure_text(new, font)
+    write(mut v, x - gw - nw - 15.0, y, nw + 4.0, h, new, c.ok, font)
+}
+
+priv fn file_band(s: State, c: Chrome, r: Review, i: u64, y: f32, w: f32, mut v: ui.View<Action>) {
+    let f = r.files[i].clone()
+    fill(mut v, 0.0, y, w, FILE_BAND, c.bar, 0.0)
+    rule(mut v, s, 0.0, y, w, 0.5, c.line)
+    rule(mut v, s, 0.0, y + FILE_BAND - 0.5, w, 0.5, c.line)
+    write(mut v, 10.0, y, 14.0, FILE_BAND, if f.viewed { "›" } else { "⌄" }, c.dim, ink(14.0, 1))
+    file_icon(mut v, 26.0, y + 10.0, 15.0, s.langs, lang_for(s.langs, f.path))
+    let cut = match (try f.path.rfind("/")).ok() { .Some(k) => k + 1, .None => 0 }
+    let font = ink(12.5, 0)
+    let lead = if f.old_path.is_empty() { f.path[0..cut].clone() } else { "${f.old_path} → ${f.path[0..cut]}" }
+    let dir = fit(mut v, lead, w - 420.0, font)
+    let dw = v.measure_text(dir, font)
+    write(mut v, 48.0, y, dw + 4.0, FILE_BAND, dir, c.dim, font)
+    write(mut v, 48.0 + dw, y, w - 330.0 - dw, FILE_BAND, f.path[cut..], c.text, ink(12.5, 2))
+    let right = w - 92.0
+    counts(mut v, c, right, y, FILE_BAND, f)
+    // A box to tick once the file is read.
+    outline(mut v, right + 14.0, y + 11.5, 13.0, 13.0, if f.viewed { c.accent } else { c.pill }, c.faint, 3.0)
+    if f.viewed { write_center(mut v, right + 10.0, y + 11.5, 21.0, 13.0, "✓", WHITE, 9.5, 3) }
+    write(mut v, right + 33.0, y, 50.0, FILE_BAND, "Viewed", c.dim, ink(11.5, 0))
+}
+
+priv fn line_band(s: State, c: Chrome, r: Review, tints: Tints, f: FileDiff, left: Option<u64>, right: Option<u64>, y: f32, w: f32, on: bool, mut v: ui.View<Action>) {
+    let gutter = s.review_gutter()
+    if !r.split {
+        let i = match right { .Some(k) => k, .None => left ?? 0 }
+        side(s, c, r, tints, f, .Some(i), true, true, 0.0, y, w, gutter, on, mut v)
+        return
+    }
+    let half = (w * 0.5).round()
+    side(s, c, r, tints, f, left, true, false, 0.0, y, half, gutter, on && r.left, mut v)
+    side(s, c, r, tints, f, right, false, true, half, y, w - half, gutter, on && !r.left, mut v)
+    rule(mut v, s, half - 0.5, y, 0.5, s.line_height(), c.line)
+}
+
+/// One line on one side, or over the whole width with both its numbers.
+priv fn side(s: State, c: Chrome, r: Review, tints: Tints, f: FileDiff, row: Option<u64>, old: bool, new: bool, x: f32, y: f32, w: f32, gutter: f32, on: bool, mut v: ui.View<Action>) {
+    let t = s.colors()
+    let lh = s.line_height()
+    let .Some(i) = row else { fill(mut v, x, y, w, lh, tints.blank, 0.0); return }
+    let line = f.rows[i].clone()
+    let cell = s.cell()
+    if line.kind is .Gone { fill(mut v, x, y, w, lh, tints.gone, 0.0) } else if line.kind is .New { fill(mut v, x, y, w, lh, tints.new, 0.0) }
+    let small = ui.Font { size_pt: s.font_size - 2.0, face: ui.FACE_MONO, explicit_face: true, align: .Right }
+    let faint = t.colors[T_COMMENT].with_alpha(0.8)
+    if old && line.old > 0 { write(mut v, x, y, 38.0, lh, "${line.old}", faint, small) }
+    if new && line.new > 0 { write(mut v, x + (if old { 42.0 } else { 0.0 }), y, 38.0, lh, "${line.new}", faint, small) }
+    let from = x + gutter
+    let code = ink(s.font_size, ui.FACE_MONO)
+    let bold = ink(s.font_size, FACE_CODE_BOLD)
+    if line.kind is .Gone { write(mut v, from - 14.0, y, 12.0, lh, "−", c.error, code) } else if line.kind is .New { write(mut v, from - 14.0, y, 12.0, lh, "+", c.ok, code) }
+    let cols = if w > gutter + cell { ((w - gutter) / cell).to_u64() } else { 1 }
+    let shown = Window { from: r.across, to: r.across + cols }
+    if line.to > line.from {
+        let a = greater(display_col(line.text, line.from), shown.from)
+        let b = lesser(display_col(line.text, line.to), shown.to)
+        if b > a { fill(mut v, from + (a - shown.from).to_f32() * cell - 0.5, y + 1.0, (b - a).to_f32() * cell + 1.0, lh - 2.0, if line.kind is .Gone { tints.gone_word } else { tints.new_word }, 2.5) }
+    }
+    if line.spans.is_empty() || line.spans[line.spans.len() - 1].end.to_u64() != line.text.len() {
+        run(mut v, from, y, lh, cell, shown, 0, line.text, t.colors[T_PLAIN], code)
+    } else {
+        let at: u64 = 0
+        for sp in line.spans {
+            let tok = sp.tok.to_u64()
+            run(mut v, from, y, lh, cell, shown, at, line.text[sp.start.to_u64()..sp.end.to_u64()], t.colors[tok], if t.bold[tok] { bold } else { code })
+            at = display_col(line.text, sp.end.to_u64())
+        }
+    }
+    if on {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + 1.0, y, w - 2.0, lh), fill: ui.Color.clear(), radius: 3.0, border_w: 1.0, border_color: c.accent.with_alpha(0.75) })
+        // A press here starts a comment.
+        fill(mut v, from - 18.0, y + (lh - 16.0) * 0.5, 16.0, 16.0, c.accent, 4.0)
+        write_center(mut v, from - 23.0, y + (lh - 16.0) * 0.5 - 0.5, 26.0, 16.0, "+", WHITE, 13.0, 2)
+    }
+}
+
+/// Where a comment's card lies: across, or under its own side.
+priv fn card_place(w: f32, r: Review, old_side: bool, s: State) -> (f32, f32) {
+    if !r.split { return (s.review_gutter() - 4.0, lesser_f(w - s.review_gutter() - 20.0, 760.0)) }
+    let half = w * 0.5
+    ((if old_side { 0.0 } else { half }) + 14.0, half - 28.0)
+}
+
+priv fn note_text(c: Chrome, text: str, x: f32, y: f32, w: f32, mut v: ui.View<Action>) -> (f32, f32) {
+    let font = ink(12.5, 0)
+    let at = y
+    let last = ""
+    for line in text.split("\n") {
+        write(mut v, x, at, w, NOTE_LINE, line, c.text, font)
+        last = line.clone()
+        at += NOTE_LINE
+    }
+    (x + v.measure_text(last, font), at - NOTE_LINE)
+}
+
+priv fn note_card(c: Chrome, text: str, where_: str, y: f32, w: f32, s: State, r: Review, old_side: bool, mut v: ui.View<Action>) {
+    let (x, cw) = card_place(w, r, old_side, s)
+    let h = note_height(text)
+    fill(mut v, 0.0, y, w, h, tint(s.colors().bg, c.dim, 0.05), 0.0)
+    outline(mut v, x, y + 6.0, cw, h - 12.0, c.popup, c.popup_line, 8.0)
+    fill(mut v, x + 12.0, y + 14.0, 16.0, 16.0, c.accent, 8.0)
+    write_center(mut v, x + 8.0, y + 14.0, 24.0, 16.0, "✎", WHITE, 9.5, 1)
+    write(mut v, x + 36.0, y + 12.0, 200.0, 20.0, where_, c.dim, ink(11.5, 1))
+    let _ = note_text(c, text, x + 14.0, y + 37.0, cw - 28.0, mut v)
+}
+
+priv fn draft_card(c: Chrome, text: str, y: f32, w: f32, s: State, r: Review, mut v: ui.View<Action>) {
+    let (x, cw) = card_place(w, r, r.left, s)
+    let h = note_height(text) + 30.0
+    fill(mut v, 0.0, y, w, h, tint(s.colors().bg, c.dim, 0.05), 0.0)
+    outline(mut v, x, y + 6.0, cw, h - 12.0, c.popup, c.popup_line, 8.0)
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + 10.0, y + 16.0, cw - 20.0, h - 66.0), fill: s.colors().bg, radius: 5.0, border_w: 1.5, border_color: c.accent })
+    if text.is_empty() { write(mut v, x + 20.0, y + 25.0, cw - 40.0, NOTE_LINE, "Leave a comment", c.faint, ink(12.5, 0)) }
+    let (cx, cy) = note_text(c, text, x + 20.0, y + 25.0, cw - 40.0, mut v)
+    if s.focus is .Editor { fill(mut v, cx + 0.5, cy + 1.0, 1.25, NOTE_LINE - 2.0, c.accent, 0.0) }
+}
+
+/// The draft's buttons and each comment's ×, which take clicks of their own.
+priv fn buttons(s: State, r: Review, mut v: ui.View<Action>) {
+    let c = Chrome.of(s.colors().dark)
+    let w = s.editor_width()
+    let h = s.editor_height()
+    let i = r.band_at(r.scroll)
+    while i < r.placed.len() && r.placed[i].y < r.scroll + h {
+        let y = r.placed[i].y - r.scroll
+        let end = y + r.placed[i].h
+        if r.placed[i].what is .Note(k) && y > FILE_BAND {
+            let (x, cw) = card_place(w, r, r.notes[k].old_side, s)
+            v.col("note$k", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x + cw - 30.0, top: y + 11.0 } }) { mut v => icon_button(mut v, "x", .Close, 9.0, 20.0, 20.0, c.dim, c.hover, "Delete Comment", .DropComment(k)) }
+        }
+        if r.placed[i].what is .Draft && end - 42.0 > 0.0 {
+            let (x, cw) = card_place(w, r, r.left, s)
+            v.row("draft", ui.Box { w: .Fill, h: .Fill, gap: 8.0, pad: ui.Insets { left: x + cw - 190.0, top: end - 42.0 } }) { mut v =>
+                push_button(mut v, c, "cancel", "Cancel", 66.0, false, .Comment(false))
+                push_button(mut v, c, "add", "Comment ⌘↩", 104.0, true, .Comment(true))
+            }
+        }
+        i += 1
+    }
+}
+
+/// A rounded button with a word on it.
+pub fn push_button(mut v: ui.View<Action>, c: Chrome, key: str, text: str, w: f32, main: bool, move does: Action) {
+    let style = v.style(ui.Style { bg: .Some(if main { c.accent } else { c.pill }), radius: 5.5 })
+    v.row(key, ui.Box { w: fixed(w), h: fixed(24.0), style }) { mut v => write_center(mut v, 0.0, 0.0, w, 24.0, text, if main { WHITE } else { c.text }, 12.0, 1); v.spacer("pad", fixed(1.0), .Fill) }
+    v.on_click(move does)
+    v.describe(0, text)
+}
+
+/// What the jump bar holds while a review shows.
+pub fn review_bar(s: State, c: Chrome, r: Review, mut v: ui.View<Action>) {
+    let bg = v.style(ui.Style { bg: .Some(s.colors().bg), clip_children: true })
+    let w = s.editor_width()
+    v.row("jump", ui.Box { w: .Fill, h: fixed(JUMP), align: .Center, gap: 4.0, style: bg, pad: ui.Insets { left: 12.0, right: 8.0 } }) { mut v =>
+        rule(mut v, s, 0.0, JUMP - 0.5, w, 0.5, c.line)
+        let added: u64 = 0
+        let removed: u64 = 0
+        let viewed: u64 = 0
+        for f in r.files { added += f.added; removed += f.removed; if f.viewed { viewed += 1 } }
+        let what = match r.source { .Working => "Changes since the last commit", .Base(b) => "Changes since $b", .Patch(p) => p.clone() }
+        let f12 = ink(12.0, 1)
+        let tw = v.measure_text(what, f12)
+        write(mut v, 12.0, 0.0, tw + 4.0, JUMP, what, c.text, f12)
+        let small = ink(11.5, 0)
+        let x = 24.0 + tw
+        let files = "${r.files.len()} ${if r.files.len() == 1 { "file" } else { "files" }}, $viewed viewed"
+        let fw = v.measure_text(files, small)
+        write(mut v, x, 0.0, fw + 4.0, JUMP, files, c.dim, small)
+        let plus = "+$added"
+        let pw = v.measure_text(plus, small)
+        write(mut v, x + fw + 12.0, 0.0, pw + 4.0, JUMP, plus, c.ok, small)
+        write(mut v, x + fw + pw + 18.0, 0.0, 60.0, JUMP, "−$removed", c.error, small)
+        v.space()
+        icon_button(mut v, "prev", .Back, 12.0, 24.0, 20.0, c.dim, c.hover, "Previous Change", .Command(.PrevIssue))
+        icon_button(mut v, "next", .Forward, 12.0, 24.0, 20.0, c.dim, c.hover, "Next Change", .Command(.NextIssue))
+        v.row("mode", ui.Box { w: fixed(150.0), h: fixed(20.0), style: v.style(ui.Style { bg: .Some(c.pill), radius: 5.0 }) }) { mut v =>
+            for i in 0..2 {
+                let name = if i == 0 { "Unified" } else { "Split" }
+                let on = r.split == (i == 1)
+                v.row_ix(i, ui.Box { w: fixed(75.0), h: .Fill, style: v.style(ui.Style { bg: if on { .Some(c.accent) } else { .None }, radius: 5.0 }) }) { mut v => write_center(mut v, 0.0, 0.0, 75.0, 20.0, name, if on { WHITE } else { c.text }, 11.5, 1); v.spacer("pad", fixed(1.0), .Fill) }
+                v.on_click(.ReviewSplit(i == 1))
+                v.describe(0, name)
+            }
+        }
+        if !r.notes.is_empty() {
+            let word = "${r.notes.len()} ${if r.notes.len() == 1 { "Comment" } else { "Comments" }}"
+            let label = if s.frame is .Panel { "Send $word" } else { "Copy $word" }
+            v.row("done", ui.Box { w: fixed(122.0), h: fixed(20.0), style: v.style(ui.Style { bg: .Some(c.accent), radius: 5.0 }) }) { mut v => write_center(mut v, 0.0, 0.0, 122.0, 20.0, label, WHITE, 11.5, 1); v.spacer("pad", fixed(1.0), .Fill) }
+            v.on_click(.Command(.ReviewDone))
+            v.describe(0, label)
+        }
+    }
+}

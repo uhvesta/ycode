@@ -233,21 +233,81 @@ priv fn test_list(s: State, c: Chrome, mut v: ui.View<Action>) {
 }
 
 priv fn change_list(s: State, c: Chrome, mut v: ui.View<Action>) {
+    if s.reviewing && s.review is .Some(r) && r.source is .Patch(_) { reviewed_files(s, c, r, mut v); return }
     if s.changes.is_empty() { empty(s, c, if s.branch.is_empty() { "No Repository" } else { "No Changes" }, mut v); return }
+    v.stack("commit", ui.Box { w: .Fill, h: fixed(COMMIT) }) { mut v =>
+        let on = s.focus is .Message
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(8.0, 8.0, NAVIGATOR - 17.0, 34.0), fill: c.pill, radius: 6.0, border_w: if on { 1.5 } else { 0.0 }, border_color: c.accent })
+        let font = ink(12.0, 0)
+        if s.message.is_empty() { write(mut v, 16.0, 8.0, NAVIGATOR - 34.0, 34.0, "Commit message", c.faint, font) }
+        // The last two lines of a long message show.
+        let lines = s.message.split("\n")
+        let from = lines.len().saturating_sub(2)
+        for i in from..lines.len() {
+            let y = if lines.len() < 2 { 8.0 } else { 9.0 + (i - from).to_f32() * 16.0 }
+            let h: f32 = if lines.len() < 2 { 34.0 } else { 16.0 }
+            // The end of a long line shows, where the typing is.
+            let text = lines[i].clone()
+            while v.measure_text(text, font) > NAVIGATOR - 36.0 && !text.is_empty() { text = text[text.next_grapheme(0)..].clone() }
+            write(mut v, 16.0, y, NAVIGATOR - 32.0, h, text, c.text, font)
+            if on && i + 1 == lines.len() { fill(mut v, 17.0 + v.measure_text(text, font), y + h * 0.5 - 7.0, 1.0, 14.0, c.accent, 0.0) }
+        }
+        v.row("message", ui.Box { w: .Fill, h: fixed(44.0) }) { mut v => v.spacer("pad", .Fill, .Fill) }
+        v.on_click(.FocusOn(.Message))
+        v.describe(0, "Commit Message")
+        v.row("do", ui.Box { w: .Fill, h: .Fill, gap: 8.0, pad: ui.Insets { left: 8.0, top: 48.0 } }) { mut v =>
+            let n = s.staged().len()
+            push_button(mut v, c, "commit", "Commit $n ${if n == 1 { "File" } else { "Files" }}", 118.0, n > 0 && !s.message.trim().is_empty(), .Commit)
+            push_button(mut v, c, "review", if s.in_review() { "Hide Review" } else { "Review" }, 118.0, false, .Command(.Review))
+        }
+    }
     v.col("changes", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }), pad: ui.Insets { top: 6.0 } }) { mut v =>
         for i in 0..s.changes.len() {
             if !s.lists(i.to_f32() * 36.0, 36.0) { continue }
             let path = s.changes[i].path.clone()
-            v.row_ix(i, ui.Box { w: .Fill, h: fixed(36.0) }) { mut v =>
+            let into: Option<u64> = if s.reviewing { match s.review { .Some(r) => r.files.find_index({ f => path.ends_with("/${f.path}") }), .None => .None } } else { .None }
+            v.row_ix(i, ui.Box { w: .Fill, h: fixed(36.0), align: .Center, pad: ui.Insets { left: 8.0 }, style: v.style(ui.Style { hover_bg: .Some(c.hover) }) }) { mut v =>
                 let status = s.changes[i].status.clone()
-                file_icon(mut v, 14.0, 10.0, 16.0, s.langs, lang_for(s.langs, path))
-                write(mut v, 38.0, 3.0, NAVIGATOR - 80.0, 16.0, base_name(path), c.text, ink(12.5, 0))
-                let place = fit(mut v, s.relative(path), NAVIGATOR - 80.0, ink(10.5, 0))
-                write(mut v, 38.0, 18.0, NAVIGATOR - 78.0, 14.0, place, c.dim, ink(10.5, 0))
+                file_icon(mut v, 34.0, 10.0, 16.0, s.langs, lang_for(s.langs, path))
+                write(mut v, 58.0, 3.0, NAVIGATOR - 100.0, 16.0, base_name(path), c.text, ink(12.5, 0))
+                let place = fit(mut v, s.relative(path), NAVIGATOR - 100.0, ink(10.5, 0))
+                write(mut v, 58.0, 18.0, NAVIGATOR - 98.0, 14.0, place, c.dim, ink(10.5, 0))
                 write_right(mut v, NAVIGATOR - 40.0, 0.0, 24.0, 36.0, status, if status == "M" { c.accent } else if status == "D" { c.error } else { c.ok }, 12.0)
+                let on = !s.left_out.contains(path)
+                v.row("take", ui.Box { w: fixed(22.0), h: fixed(22.0) }) { mut v =>
+                    outline(mut v, 4.0, 4.5, 13.0, 13.0, if on { c.accent } else { c.pill }, c.faint, 3.0)
+                    if on { write_center(mut v, 0.0, 4.5, 21.0, 13.0, "✓", WHITE, 9.5, 3) }
+                    v.spacer("pad", fixed(1.0), .Fill)
+                }
+                v.on_click(.StageFile(path.clone()))
+                v.describe(0, "Take ${base_name(path)} into the Commit")
+            }
+            if into is .Some(f) { v.on_click(.ReviewFile(f)) } else if s.changes[i].status != "D" { v.on_click(.OpenAt { path, at: Pos {} }) }
+        }
+    }
+    v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.ScrollList(dy)), _ => .Pass } }
+}
+
+/// The files of a patch that came from somewhere else.
+priv fn reviewed_files(s: State, c: Chrome, r: Review, mut v: ui.View<Action>) {
+    let at = r.file_of(r.at)
+    v.col("changes", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }), pad: ui.Insets { top: 6.0 } }) { mut v =>
+        for i in 0..r.files.len() {
+            if !s.lists(i.to_f32() * 36.0, 36.0) { continue }
+            v.row_ix(i, ui.Box { w: .Fill, h: fixed(36.0) }) { mut v =>
+                let on = at == .Some(i)
+                if on { fill(mut v, 8.0, 0.0, NAVIGATOR - 17.0, 36.0, c.row, 5.0) }
+                file_icon(mut v, 16.0, 10.0, 16.0, s.langs, lang_for(s.langs, r.files[i].path))
+                let name = fit(mut v, base_name(r.files[i].path), NAVIGATOR - 130.0, ink(12.5, 0))
+                write(mut v, 40.0, 3.0, NAVIGATOR - 120.0, 16.0, name, if on { WHITE } else if r.files[i].viewed { c.dim } else { c.text }, ink(12.5, 0))
+                let place = fit(mut v, r.files[i].path, NAVIGATOR - 130.0, ink(10.5, 0))
+                write(mut v, 40.0, 18.0, NAVIGATOR - 118.0, 14.0, place, if on { WHITE.with_alpha(0.8) } else { c.dim }, ink(10.5, 0))
+                write_right(mut v, NAVIGATOR - 90.0, 3.0, 74.0, 16.0, "+${r.files[i].added}", if on { WHITE } else { c.ok }, 11.0)
+                write_right(mut v, NAVIGATOR - 90.0, 18.0, 74.0, 14.0, "−${r.files[i].removed}", if on { WHITE } else { c.error }, 11.0)
                 v.spacer("pad", fixed(1.0), .Fill)
             }
-            if s.changes[i].status != "D" { v.on_click(.OpenAt { path, at: Pos {} }) }
+            v.on_click(.ReviewFile(i))
+            v.describe(0, r.files[i].path)
         }
     }
     v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.ScrollList(dy)), _ => .Pass } }

@@ -78,6 +78,18 @@ pub enum Cmd {
     Fullscreen
     /// Hands the selected code to the app the editor is in, for its LLM session.
     Ask
+    /// Shows the changes since the last commit for review, or hides them.
+    Review
+    /// Reviews the patch in the front tab.
+    ReviewPatch
+    /// Reviews the patch on the clipboard.
+    ReviewPaste
+    /// Side by side, or in one column.
+    ReviewMode
+    /// Hands the comments over: to the host's LLM session, or the clipboard.
+    ReviewDone
+    /// Takes a comment or a commit in.
+    Submit
 }
 
 pub struct Command { pub name: str, pub title: str, pub cmd: Cmd }
@@ -122,6 +134,8 @@ pub fn commands() -> Vec<Command> {
         ("prev_issue", "Jump to Previous Issue", .PrevIssue),
         ("bigger", "Increase Font Size", .Bigger), ("smaller", "Decrease Font Size", .Smaller), ("actual_size", "Reset Font Size", .ActualSize),
         ("fullscreen", "Enter Full Screen", .Fullscreen), ("ask", "Ask About Selection", .Ask),
+        ("review", "Show or Hide Code Review", .Review), ("review_patch", "Review the Patch in This Tab", .ReviewPatch), ("review_paste", "Review a Patch from the Clipboard", .ReviewPaste),
+        ("review_mode", "Review Side by Side or in One Column", .ReviewMode), ("review_done", "Copy Review Comments", .ReviewDone), ("submit", "", .Submit),
     ]
     for (name, title, cmd) in rest { out.push(Command { name: name.clone(), title: title.clone(), cmd }) }
     out

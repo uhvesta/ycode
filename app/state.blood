@@ -124,7 +124,7 @@ pub struct Hit { pub path: str, pub line: u64, pub text: str, pub from: u64, pub
 
 /// Where typed text goes.
 @derive(Copy, Eq, Show)
-pub enum Focus { Editor, Palette, Find, Filter, Search }
+pub enum Focus { Editor, Palette, Find, Filter, Search, Message }
 
 /// What surrounds the editor: a window of its own with a toolbar, or nothing, inside another app.
 @derive(Copy, Eq, Show)
@@ -176,6 +176,8 @@ pub enum Activity { Idle, Indexing, Building, Running, Testing, Succeeded, Faile
 
 pub struct State {
     pub root: str
+    /// The repository's folder, or "".
+    pub top: str = ""
     pub project: str
     pub branch: str = ""
     pub themes: Vec<ycode.Theme>
@@ -231,6 +233,14 @@ pub struct State {
     /// Room at the top left for the window buttons macOS draws over the toolbar.
     pub title_inset: f32 = 0.0
     pub frame: Frame = .Window
+    /// The review, kept while another tab shows, and whether it is on show.
+    pub review: Option<Review> = .None
+    pub reviewing: bool = false
+    /// Set when the clipboard's text is to be read as a patch.
+    pub paste_patch: bool = false
+    /// What the next commit is called, and the changed files left out of it.
+    pub message: str = ""
+    pub left_out: Vec<str> = []
 }
 
 /// One file's symbols.
@@ -267,6 +277,18 @@ pub enum Action {
     Accept(u64)
     FocusOn(Focus)
     PickScheme
+    /// A press on the review, in points from its top left corner.
+    ReviewPress { x: f32, y: f32, clicks: u32 }
+    ReviewFile(u64)
+    /// Reads and collapses a file, or opens it again.
+    Viewed(u64)
+    ReviewSplit(bool)
+    /// Takes the draft in, or drops it.
+    Comment(bool)
+    DropComment(u64)
+    StageFile(str)
+    /// Commits the ticked files.
+    Commit
     // What the driver sends back.
     Loaded { path: str, text: str }
     Saved { path: str, rev: u64 }
@@ -290,6 +312,13 @@ pub enum Action {
     Tree(Vec<Entry>)
     Found(Vec<Hit>)
     Changed(Vec<FileChange>)
+    /// A patch to review.
+    Patch { name: str, text: str }
+    ReviewOf(Source)
+    Reviewed { source: Source, files: Vec<FileDiff> }
+    /// Colours for the rows of one file of the review.
+    DiffColoured { file: u64, spans: Vec<Vec<Span>> }
+    Committed { ok: bool, said: str }
     /// Shows an old run's output again.
     ShowReport(u64)
     Pasted(str)
@@ -315,6 +344,12 @@ pub enum Request {
     Search(str)
     /// Asks git what has changed.
     Status
+    Review(Source)
+    /// Colours the review's lines.
+    ColourReview
+    /// Gives the review's comments to the host, or the clipboard.
+    HandOver(str)
+    Commit { paths: Vec<str>, message: str }
     Start { command: str }
     Stop
     Copy(str)
@@ -420,6 +455,12 @@ pub fn State.editor_width(s: State) -> f32 {
     s.width - (if s.show_navigator { NAVIGATOR } else { 0.0 }) - (if s.show_inspector { INSPECTOR } else { 0.0 })
 }
 
+/// Whether the review has the editor's place.
+pub fn State.in_review(s: State) -> bool { s.reviewing && s.review is .Some(_) }
+
+/// Room for the commit's message above the list of changes.
+pub const COMMIT: f32 = 78.0
+
 pub fn State.editor_height(s: State) -> f32 {
     let h = s.height - s.toolbar() - TABS - JUMP - STATUS - (if s.show_debug { DEBUG } else { 0.0 }) - (if s.find is .Some(_) { FIND } else { 0.0 })
     if h > 40.0 { h } else { 40.0 }
@@ -459,7 +500,8 @@ pub fn click_of(mods: ui.Mods) -> Click {
 /// The height of a navigator's list, for all but the project tree.
 pub fn State.list_height(s: State) -> f32 {
     let rows: f32 = 12.0
-    if s.navigator == 1 { return rows + s.changes.len().to_f32() * 36.0 }
+    if s.navigator == 1 && s.reviewing && s.review is .Some(r) { return rows + r.files.len().to_f32() * 36.0 }
+    if s.navigator == 1 { return rows + COMMIT + s.changes.len().to_f32() * 36.0 }
     if s.navigator == 3 {
         let path = ""
         for h in s.hits { if h.path != path { path = h.path.clone(); rows += 24.0 } }

@@ -11,9 +11,14 @@ pub fn draw(s: State, mut v: ui.View<Action>) {
             v.col("middle", ui.Box { w: fixed(s.editor_width()), h: .Fill }) { mut v =>
                 if s.frame is .Window { toolbar(s, c, mut v) }
                 tab_bar(s, c, mut v)
-                jump_bar(s, c, mut v)
-                if s.find is .Some(f) { find_bar(s, c, f, mut v) }
-                editor(s, c, mut v)
+                if s.reviewing && s.review is .Some(r) {
+                    review_bar(s, c, r, mut v)
+                    review(s, c, r, mut v)
+                } else {
+                    jump_bar(s, c, mut v)
+                    if s.find is .Some(f) { find_bar(s, c, f, mut v) }
+                    editor(s, c, mut v)
+                }
                 status_bar(s, c, mut v)
                 if s.show_debug { debug_area(s, c, mut v) }
             }
@@ -137,14 +142,15 @@ priv fn window_button(mut v: ui.View<Action>, key: str, rgb: u32, name: str, cmd
 
 priv fn tab_bar(s: State, c: Chrome, mut v: ui.View<Action>) {
     let bg = v.style(ui.Style { bg: .Some(c.bar), clip_children: true })
-    let n = s.docs.len().to_f32()
+    // The review has a tab of its own, after the files'.
+    let n = (s.docs.len() + (if s.review is .Some(_) { 1 } else { 0 })).to_f32()
     let w = s.editor_width()
     let each = if n > 0.0 && w / n < 200.0 { w / n } else { 200.0 }
     let editor_bg = s.colors().bg
     v.row("tabs", ui.Box { w: .Fill, h: fixed(TABS), style: bg }) { mut v =>
         rule(mut v, s, 0.0, 0.0, w, 0.5, c.line)
         for i in 0..s.docs.len() {
-            let on = i == s.active
+            let on = i == s.active && !s.in_review()
             let style = v.style(ui.Style { bg: if on { .Some(editor_bg) } else { .None }, hover_bg: if on { .None } else { .Some(c.hover) } })
             v.row_ix(i, ui.Box { w: fixed(each), h: .Fill, align: .Center, style, pad: ui.Insets { left: 8.0 } }) { mut v =>
                 rule(mut v, s, each - 0.5, 6.0, 0.5, TABS - 12.0, c.popup_line)
@@ -159,6 +165,21 @@ priv fn tab_bar(s: State, c: Chrome, mut v: ui.View<Action>) {
             }
             v.on_click(.SelectTab(i))
             v.describe(0, s.docs[i].name)
+        }
+        if s.review is .Some(r) {
+            let on = s.reviewing
+            let style = v.style(ui.Style { bg: if on { .Some(editor_bg) } else { .None }, hover_bg: if on { .None } else { .Some(c.hover) } })
+            v.row("review", ui.Box { w: fixed(each), h: .Fill, align: .Center, style, pad: ui.Insets { left: 8.0 } }) { mut v =>
+                rule(mut v, s, each - 0.5, 6.0, 0.5, TABS - 12.0, c.popup_line)
+                let font = ink(12.0, if on { 1 } else { 0 })
+                let name = fit(mut v, "Code Review", each - 62.0, font)
+                let x = (each - v.measure_text(name, font) - 18.0) * 0.5
+                write(mut v, x - 2.0, 0.0, 16.0, TABS, "±", if r.notes.is_empty() { c.dim } else { c.accent }, ink(14.0, 2))
+                write(mut v, x + 18.0, 0.0, each, TABS, name, if on { c.text } else { c.dim }, font)
+                if on { icon_button(mut v, "x", .Close, 9.0, 16.0, 16.0, c.dim, c.hover, "Close Tab", .Command(.CloseTab)) }
+            }
+            v.on_click(if on { .Tick } else { .Command(.Review) })
+            v.describe(0, "Code Review")
         }
     }
 }

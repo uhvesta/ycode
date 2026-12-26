@@ -41,6 +41,7 @@ jobs:
           key: grammars-${{ runner.os }}-${{ hashFiles('scripts/grammars.sh') }}
       - if: steps.grammars.outputs.cache-hit != 'true'
         run: scripts/grammars.sh
+      - run: blood pkg fetch
       - run: blood check
       - run: blood test app/
       - run: scripts/package-mac.sh "$VERSION"

@@ -1,5 +1,6 @@
 /// `ycode [PROJECT]` opens a window. `ycode --snapshot OUT.png [--do STEPS] [PROJECT]` runs steps
-/// and writes one frame, with no window.
+/// and writes one frame, with no window. `ycode review [PATCH | - | BRANCH] [PROJECT]` opens a
+/// review: of a patch, of one on standard input, or of all that changed since BRANCH.
 namespace ycode
 
 pub bundle Host = { ui.WindowHost, ts.Sys, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio }
@@ -11,16 +12,19 @@ pub struct Options {
     pub steps: str = ""
     /// A file to time the editor on, instead of opening a window.
     pub bench: str = ""
+    /// What to review: a patch's path, `-`, a branch, or nothing for the working changes.
+    pub review: Option<str> = .None
     /// Where `resources/` is, when the caller knows.
     pub resources: str = ""
     pub width: f32 = 1440.0
     pub height: f32 = 900.0
 }
 
-/// Reads the command line. The first argument is the program itself.
+/// Reads the command line, without the program's own name.
 pub fn parse_options(args: Vec<str>) -> Options {
     let o = Options {}
     let i: u64 = 0
+    let bare: Vec<str> = []
     while i < args.len() {
         let value = args.get_cloned(i + 1) ?? ""
         let a = args[i].clone()
@@ -29,12 +33,16 @@ pub fn parse_options(args: Vec<str>) -> Options {
             o.width = (try std.num.parse_f32(value[0..at])).ok() ?? 1440.0
             o.height = (try std.num.parse_f32(value[at + 1..])).ok() ?? 900.0
         } else {
-            if !a.starts_with("--") { o.project = move a }
+            if !a.starts_with("--") { bare.push(move a) }
             i += 1
             continue
         }
         i += 2
     }
+    if !bare.is_empty() && bare[0] == "review" {
+        o.review = .Some(bare.get_cloned(1) ?? "")
+        if bare.len() > 2 { o.project = bare[2].clone() }
+    } else if !bare.is_empty() { o.project = bare[0].clone() }
     o
 }
 
@@ -54,9 +62,27 @@ priv fn start_up() -> u8 needs { ui.WindowHost, ts.Sys, std.sys.Fs, std.sys.Env,
         .Err(NotReady.Because(why)) => { say(why); return 2 }
     }
     if std.os.macos() { d.store.state.title_inset = 74.0 }
+    if o.review is .Some(what) {
+        if (try begin_review(mut d, what)) is .Err(NotReady.Because(why)) { say(why); d.shut_down(); return 2 }
+    }
     let code = if !o.bench.is_empty() { bench(mut d, o, began) } else if o.snapshot.is_empty() { live(mut d, o) } else { snapshot(mut d, o) }
     d.shut_down()
     code
+}
+
+/// Opens the review that the command line asks for.
+priv fn begin_review(mut d: Driver, what: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { NotReady } {
+    d.store.state.navigator = 1
+    let patch: Option<str> = if what == "-" { .Some(std.text.from_utf8_lossy(((try std.sys.Stdio.read_all_bytes(256_000_000)).ok() ?? std.bytes.Bytes.new()).view_of())) } else if what.is_empty() { .None } else { (try std.sys.Fs.read_text(what)).ok() }
+    if patch is .Some(text) {
+        let name = if what == "-" { "Standard Input" } else { base_name(what) }
+        if parse_diff(text).is_empty() { fail NotReady.Because("$name holds no patch") }
+        d.store.send(.Patch { name, text })
+        return
+    }
+    if d.top.is_empty() { fail NotReady.Because("${d.store.state.root} is not in a git repository") }
+    if what.starts_with("-") { fail NotReady.Because("no patch or branch named $what") }
+    d.store.send(.ReviewOf(if what.is_empty() { .Working } else { .Base(what.clone()) }))
 }
 
 pub enum NotReady { Because(str) }
@@ -83,8 +109,9 @@ pub fn prepare(o: Options) -> Driver needs { ts.Sys, std.sys.Fs, std.sys.Env, st
         project: base_name(root), branch: read_branch(root), theme: themes.find_index({ t => t.name == o.theme }) ?? 0, themes, langs, keymap,
         entries: read_tree(root), diagnostics: Map.new(), width: o.width, height: o.height, root, console: move problems,
     }
-    let top = repository_of(state.root)
-    let d = Driver { top, store: tca.Store.new(move state, reduce), syntax: Syntax.new(resources), servers: Vec.new_linear(), running: Vec.new_linear(), partial: std.bytes.Bytes.new(), bases: Map.new(), stamps: Map.new(), git: Vec.new_linear(), git_out: std.bytes.Bytes.new(), crew: ts.Crew.new(), asked: Map.new() }
+    state.top = repository_of(state.root)
+    let top = state.top.clone()
+    let d = Driver { top, store: tca.Store.new(move state, reduce), syntax: Syntax.new(resources), servers: Vec.new_linear(), running: Vec.new_linear(), partial: std.bytes.Bytes.new(), bases: Map.new(), stamps: Map.new(), git: Vec.new_linear(), git_out: std.bytes.Bytes.new(), crew: ts.Crew.new(), asked: Map.new(), jobs: Vec.new_linear() }
     // Reversed, because the next file comes off the end.
     for e in d.store.state.entries { if !e.is_dir && lang_for(d.store.state.langs, e.path) is .Some(_) { d.unread.push(e.path.clone()) } }
     d.unread.reverse()
@@ -133,10 +160,14 @@ pub struct Driver {
     priv git: Vec<std.sys.IoChild>
     priv git_out: std.bytes.Bytes
     priv git_again: bool = false
+    /// Other commands under way, whose output is wanted once they end.
+    priv jobs: Vec<Job>
+    /// The next file of the review to colour.
+    priv tint: Option<u64> = .None
 }
 
 /// Whether [[Driver.work]] has anything left to do.
-pub fn Driver.has_work(d: Driver) -> bool { d.hunt is .Some(_) || !d.unread.is_empty() || !d.reread.is_empty() || d.asked.len() > 0 || d.recolour }
+pub fn Driver.has_work(d: Driver) -> bool { d.hunt is .Some(_) || !d.unread.is_empty() || !d.reread.is_empty() || d.asked.len() > 0 || d.recolour || d.tint is .Some(_) }
 
 /// Files the crew may have at once: enough to keep it busy between two looks.
 priv const MOST_ASKED: u64 = 256
@@ -155,6 +186,7 @@ pub fn Driver.work(mut d: Driver, until: u64) needs { ts.Sys, std.sys.Fs, std.sy
         }
         if more { d.hunt = .Some(move h) }
     }
+    while d.tint is .Some(_) && std.sys.Clock.now() < until { d.tint_file() }
     let later: Vec<str> = []
     while d.asked.len() < MOST_ASKED {
         let again = d.reread.try_pop()
@@ -242,6 +274,116 @@ priv fn Driver.hear_git(mut d: Driver) -> bool needs { std.sys.Process } {
     true
 }
 
+/// A command that runs in the background, and what to do with its output.
+pub struct Job { child: std.sys.IoChild, out: std.bytes.Bytes, what: JobKind }
+
+@derive(Eq, Show)
+pub enum JobKind { Diff(Source), Commit }
+
+/// The arguments with which git writes a review's patch.
+pub fn diff_args(source: Source) -> Vec<str> {
+    let args = ["-c", "core.quotepath=off", "diff", "--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "-M"]
+    match source {
+        .Base(b) => { args.push("--merge-base"); args.push(b.clone()) }
+        _ => args.push("HEAD")
+    }
+    args.push("--")
+    args
+}
+
+priv fn Driver.ask_git(mut d: Driver, what: JobKind, args: Vec<str>) needs { std.sys.Process } { d.run_job("git", what, args) }
+
+/// Starts a job in the repository's folder.
+priv fn Driver.run_job(mut d: Driver, program: str, what: JobKind, args: Vec<str>) needs { std.sys.Process } {
+    if d.top.is_empty() { d.store.send(.Printed("${d.store.state.root} is not in a git repository")); return }
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    cmd.cwd = d.top.clone()
+    match try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true }) {
+        .Ok(c) => d.jobs.push_linear(Job { child: move c, out: std.bytes.Bytes.new(), what: what.clone() })
+        .Err(_) => d.store.send(.Printed("can't run $program"))
+    }
+}
+
+/// Reads what the jobs have said, and finishes those that ended.
+priv fn Driver.hear_jobs(mut d: Driver) -> bool needs { std.sys.Process, std.sys.Fs } {
+    if d.jobs.is_empty_linear() { return false }
+    let any = false
+    let all = std.mem.replace(mut d.jobs, Vec.new_linear())
+    for job in move all {
+        let Job { child, out, what } = move job
+        let ended = false
+        loop {
+            match try child.read_stdout_within(mut out, 0) {
+                .Ok(n) => if n == 0 { ended = true; break }
+                .Err(e) => { if !(e.kind is .TimedOut | .WouldBlock) { ended = true }; break }
+            }
+        }
+        if !ended { d.jobs.push_linear(Job { child, out, what }); continue }
+        any = true
+        let exit: Option<std.sys.Exit> = try std.sys.IoChild.wait(move child)
+        let ok = match exit { .Some(e) => e == .Code { code: 0 }, .None => false }
+        let said = std.text.from_utf8_lossy(out.view_of())
+        match what {
+            .Commit => d.store.send(.Committed { ok, said })
+            .Diff(source) => {
+                if !ok { d.store.send(.Printed(said.trim().clone())) }
+                let files = if ok { parse_diff(said) } else { [] }
+                // Git's patch leaves out the files it doesn't know yet.
+                for c in d.store.state.changes {
+                    if c.status != "?" { continue }
+                    let name = c.path[d.top.len() + 1..].clone()
+                    match (try std.sys.Fs.read_text(c.path)).ok() {
+                        .Some(t) => files.push(if t.len() < 2_000_000 { added_file(name, t) } else { FileDiff { path: name, status: "A", binary: true } })
+                        .None => files.push(FileDiff { path: name, status: "A", binary: true })
+                    }
+                }
+                files.sort_by { a, b => a.path.cmp(b.path) }
+                d.store.send(.Reviewed { source: source.clone(), files })
+            }
+        }
+    }
+    any
+}
+
+/// Colours the next file of the review. Its new side is read whole when the file on disk is the
+/// one the patch leads to; anything else is read hunk by hunk.
+priv fn Driver.tint_file(mut d: Driver) needs { ts.Sys, std.sys.Fs } {
+    let .Some(f) = d.tint else { return }
+    let files = match d.store.state.review { .Some(r) => r.files.len(), .None => 0 }
+    if f >= files { d.tint = .None; return }
+    d.tint = .Some(f + 1)
+    let .Some(r) = d.store.state.review else { return }
+    let path = r.files[f].path.clone()
+    let rows = r.files[f].rows.clone()
+    let .Some(l) = lang_for(d.store.state.langs, path) else { return }
+    let lang = d.store.state.langs[l].clone()
+    let spans = Vec.filled<Vec<Span>>(rows.len(), [])
+    let now = d.lines_of(d.store.state.in_project(path))
+    let whole = true
+    for row in rows { if row.new > 0 && !(row.kind is .Hunk) && (row.new > now.len() || now[row.new - 1] != row.text) { whole = false; break } }
+    if whole {
+        let all = d.syntax.read(lang, now).0
+        for i in 0..rows.len() { if rows[i].new > 0 && !(rows[i].kind is .Hunk) && rows[i].new <= all.len() { spans[i] = all[rows[i].new - 1].clone() } }
+    }
+    let i: u64 = 0
+    while i < rows.len() {
+        i += 1
+        let from = i
+        while i < rows.len() && !(rows[i].kind is .Hunk) { i += 1 }
+        for old_side in [true, false] {
+            if !old_side && whole { continue }
+            let text: Vec<str> = []
+            let at: Vec<u64> = []
+            for k in from..i { if rows[k].kind is .Same || rows[k].kind is .Gone && old_side || rows[k].kind is .New && !old_side { text.push(rows[k].text.clone()); at.push(k) } }
+            if text.len() == 0 { continue }
+            let read = d.syntax.read(lang, text).0
+            for k in 0..lesser(at.len(), read.len()) { if spans[at[k]].is_empty() { spans[at[k]] = read[k].clone() } }
+        }
+    }
+    d.store.send(.DiffColoured { file: f, spans })
+}
+
 /// Performs every request that is due.
 pub fn Driver.settle(mut d: Driver, now: u64) needs { ts.Sys, std.sys.Fs, std.sys.Clock, std.sys.Process } {
     while d.store.next_request(now) is .Some(r) { d.perform(r) }
@@ -253,7 +395,8 @@ priv fn Driver.settle_all(mut d: Driver) needs { ts.Sys, std.sys.Fs, std.sys.Clo
         while d.store.next_deadline() is .Some(due) { d.settle(due) }
         d.work(std.sys.Clock.now() + 1_000_000_000)
         let _ = d.hear_git()
-        if !d.has_work() && d.git.is_empty_linear() && d.store.next_deadline() is .None { return }
+        let _ = d.hear_jobs()
+        if !d.has_work() && d.git.is_empty_linear() && d.jobs.is_empty_linear() && d.store.next_deadline() is .None { return }
         std.sys.Clock.sleep(std.time.millis(1))
     }
 }
@@ -314,6 +457,15 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
             d.servers[i].define(path, at.line, to_utf16(d.store.state.docs[k].buffer.lines[at.line], at.col))
         }
         .Status => d.status()
+        .Review(source) => d.ask_git(.Diff(source.clone()), diff_args(source))
+        .ColourReview => d.tint = .Some(0)
+        .HandOver(text) => if d.store.state.frame is .Panel { d.asks.push("{\"event\":\"review\",\"text\":${quote(text)}}") } else { d.clip = .Some(text.clone()) }
+        .Commit { paths, message } => {
+            // Files that git doesn't know are added first; the commit then takes only these paths.
+            let args: Vec<str> = ["-c", "m=$$1; shift; git add -A -- \"$$@\" && git commit -m \"$$m\" -- \"$$@\"", "sh", message.clone()]
+            for p in paths { args.push(p.clone()) }
+            d.run_job("/bin/sh", .Commit, args)
+        }
         .Start { command } => d.start(command)
         .Stop => d.stop()
         .Copy(text) => d.clip = .Some(text.clone())
@@ -415,16 +567,16 @@ priv fn Driver.stop(mut d: Driver) needs { std.sys.Process } {
 }
 
 /// A driver without its reducer: data that a host's handle can hold between calls.
-pub struct ParkedDriver { store: tca.Parked<State, Request>, syntax: Syntax, servers: Vec<Server>, absent: Vec<str>, bases: Map<str, str>, stamps: Map<str, Stamp>, looked: u64, walked: u64, running: Vec<std.sys.IoChild>, partial: std.bytes.Bytes, clip: Option<str>, want_paste: bool, saved: Vec<str>, asks: Vec<str>, unread: Vec<str>, reread: Vec<str>, recolour: bool, hunt: Option<Hunt>, top: str, head: str, git: Vec<std.sys.IoChild>, git_out: std.bytes.Bytes, git_again: bool, crew: ts.Crew, asked: Map<u64, (str, bool)>, next_ask: u64 }
+pub struct ParkedDriver { store: tca.Parked<State, Request>, syntax: Syntax, servers: Vec<Server>, absent: Vec<str>, bases: Map<str, str>, stamps: Map<str, Stamp>, looked: u64, walked: u64, running: Vec<std.sys.IoChild>, partial: std.bytes.Bytes, clip: Option<str>, want_paste: bool, saved: Vec<str>, asks: Vec<str>, unread: Vec<str>, reread: Vec<str>, recolour: bool, hunt: Option<Hunt>, top: str, head: str, git: Vec<std.sys.IoChild>, git_out: std.bytes.Bytes, git_again: bool, jobs: Vec<Job>, tint: Option<u64>, crew: ts.Crew, asked: Map<u64, (str, bool)>, next_ask: u64 }
 
 pub fn Driver.park(move d: Driver) -> ParkedDriver {
-    let Driver { store, syntax, servers, absent, bases, stamps, looked, walked, running, partial, clip, want_paste, saved, asks, unread, reread, recolour, hunt, top, head, git, git_out, git_again, crew, asked, next_ask } = move d
-    ParkedDriver { store: store.park(), syntax, servers, absent, bases, stamps, looked, walked, running, partial, clip, want_paste, saved, asks, unread, reread, recolour, hunt, top, head, git, git_out, git_again, crew, asked, next_ask }
+    let Driver { store, syntax, servers, absent, bases, stamps, looked, walked, running, partial, clip, want_paste, saved, asks, unread, reread, recolour, hunt, top, head, git, git_out, git_again, jobs, tint, crew, asked, next_ask } = move d
+    ParkedDriver { store: store.park(), syntax, servers, absent, bases, stamps, looked, walked, running, partial, clip, want_paste, saved, asks, unread, reread, recolour, hunt, top, head, git, git_out, git_again, jobs, tint, crew, asked, next_ask }
 }
 
 pub fn ParkedDriver.wake(move p: ParkedDriver) -> Driver {
-    let ParkedDriver { store, syntax, servers, absent, bases, stamps, looked, walked, running, partial, clip, want_paste, saved, asks, unread, reread, recolour, hunt, top, head, git, git_out, git_again, crew, asked, next_ask } = move p
-    Driver { store: store.wake(reduce), syntax, servers, absent, bases, stamps, looked, walked, running, partial, clip, want_paste, saved, asks, unread, reread, recolour, hunt, top, head, git, git_out, git_again, crew, asked, next_ask }
+    let ParkedDriver { store, syntax, servers, absent, bases, stamps, looked, walked, running, partial, clip, want_paste, saved, asks, unread, reread, recolour, hunt, top, head, git, git_out, git_again, jobs, tint, crew, asked, next_ask } = move p
+    Driver { store: store.wake(reduce), syntax, servers, absent, bases, stamps, looked, walked, running, partial, clip, want_paste, saved, asks, unread, reread, recolour, hunt, top, head, git, git_out, git_again, jobs, tint, crew, asked, next_ask }
 }
 
 /// Takes what was copied since the last call.
@@ -436,7 +588,8 @@ pub fn Driver.take_paste(mut d: Driver) -> bool { std.mem.replace(mut d.want_pas
 pub fn Driver.shut_down(move d: Driver) needs { ts.Sys, std.sys.Process } {
     d.syntax.keep([])
     d.crew.dismiss()
-    let Driver { servers, running, git, .. } = move d
+    let Driver { servers, running, git, jobs, .. } = move d
+    for j in move jobs { let Job { child, .. } = move j; std.sys.IoChild.abort(move child) }
     for c in move git { std.sys.IoChild.abort(move c) }
     for s in move servers { s.stop() }
     for c in move running { std.sys.IoChild.abort(move c) }
@@ -457,6 +610,7 @@ priv fn Driver.print_lines(mut d: Driver, all: bool) {
 /// Takes in what the servers and the running command have said. True if anything had.
 pub fn Driver.listen(mut d: Driver) -> bool needs { ts.Sys, std.sys.Fs, std.sys.Clock, std.sys.Process } {
     let any = d.hear_git()
+    if d.hear_jobs() { any = true }
     for i in 0..d.servers.len_linear() {
         let heard: Vec<Heard> = []
         let alive = d.servers[i].poll(mut heard)
@@ -610,7 +764,7 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { ui.WindowHost, ts.Sys, std
     // Answers come quickly after input, and rarely otherwise, so an idle window hardly redraws.
     let active = now()
     loop {
-        let soon = d.store.pending() > 0 || !d.git.is_empty_linear() || !d.running.is_empty_linear() || now() - active < 3_000_000_000
+        let soon = d.store.pending() > 0 || !d.git.is_empty_linear() || !d.jobs.is_empty_linear() || !d.running.is_empty_linear() || now() - active < 3_000_000_000
         let open = r.next(mut inbox,
             { _, mut sh =>
                 let theme: ui.tokens.Theme = if d.store.state.colors().dark { .Dark } else { .Light }
@@ -662,7 +816,7 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { ui.WindowHost, ts.Sys, std
 // ---- Snapshots
 
 /// Runs one step of `--do`: `open:PATH`, `at:LINE:COL`, `type:TEXT`, or a command's name from `keymap.json`.
-priv fn step(mut d: Driver, text: str) needs { std.sys.Stdio } {
+priv fn step(mut d: Driver, text: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Process } {
     let split = (try text.find(":")).ok()
     let name = if split is .Some(i) { text[0..i].clone() } else { text.clone() }
     let rest = if split is .Some(i) { text[i + 1..].clone() } else { "" }
@@ -676,6 +830,10 @@ priv fn step(mut d: Driver, text: str) needs { std.sys.Stdio } {
             let at = Pos { line: line.saturating_sub(1), col: col.saturating_sub(1) }
             if name == "at" { d.store.send(.OpenAt { path: d.store.state.docs[i].path.clone(), at }) } else { d.store.state.docs[i].buffer.place(at, true) }
         }
+        return
+    }
+    if name == "review" && !rest.is_empty() {
+        if (try begin_review(mut d, rest)) is .Err(NotReady.Because(why)) { say(why) }
         return
     }
     if name == "type" { for c in rest.chars() { d.store.send(.Text(std.text.from_scalar(c))) }; return }
