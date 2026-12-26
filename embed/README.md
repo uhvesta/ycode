@@ -45,6 +45,7 @@ while let Some(event) = editor.event() { /* JSON, below */ }
 | `copy` | `text` | Put this on the clipboard |
 | `paste` | | Answer with `ycode_paste` |
 | `ask` | `path`, `line`, `end_line`, `text` | Ask About Selection (⌃⌘A): hand this code to the app's own LLM session |
+| `review` | `text` | Copy Review Comments: the comments on a review, as text for that session |
 
 ## With an agent
 
