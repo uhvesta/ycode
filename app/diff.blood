@@ -28,6 +28,8 @@ pub struct FileDiff {
     pub rows: Vec<DiffRow> = []
     pub added: u64 = 0
     pub removed: u64 = 0
+    /// The whole file with its changes, once it was asked for.
+    pub full: Vec<DiffRow> = []
     /// Collapsed, because it has been read.
     pub viewed: bool = false
 }
@@ -225,6 +227,8 @@ pub struct Review {
     pub files: Vec<FileDiff> = []
     /// Side by side, or else in one column.
     pub split: bool = false
+    /// The one file on show, or none for all of them, one after another.
+    pub only: Option<u64> = .None
     pub scroll: f32 = 0.0
     pub across: u64 = 0
     /// The band the keys act on, and whether they act on its left side.
@@ -236,6 +240,45 @@ pub struct Review {
     pub placed: Vec<Placed> = []
     /// Set while git is still asked.
     pub waiting: bool = true
+}
+
+/// The rows on show for a file: all of its lines when it is the only one, else its hunks.
+pub fn Review.rows(r: Review, f: u64) -> view Vec<DiffRow> { if r.only is .Some(_) && !r.files[f].full.is_empty() { r.files[f].full } else { r.files[f].rows } }
+
+/// A patch's rows with every line between its hunks, from the file `lines` that it leads to. None
+/// if the file isn't that one.
+pub fn whole_rows(rows: Vec<DiffRow>, lines: Vec<str>) -> Option<Vec<DiffRow>> {
+    let out: Vec<DiffRow> = []
+    let old: u64 = 1
+    let new: u64 = 1
+    let last = if lines.len() > 1 && lines[lines.len() - 1].is_empty() { lines.len() - 1 } else { lines.len() }
+    for row in rows {
+        if row.kind is .Hunk {
+            // A side with no lines names the line before it.
+            let to = if row.new > 0 && row.text.contains(" +${row.new},0 @@") { row.new + 1 } else { row.new }
+            while new < to && new <= last {
+                out.push(DiffRow { kind: .Same, old, new, text: lines[new - 1].clone() })
+                old += 1
+                new += 1
+            }
+            continue
+        }
+        if !(row.kind is .Gone) {
+            if row.new != new || new > lines.len() || lines[new - 1] != row.text { return .None }
+            new += 1
+        }
+        if !(row.kind is .New) {
+            if row.old != old { return .None }
+            old += 1
+        }
+        out.push(row.clone())
+    }
+    while new <= last {
+        out.push(DiffRow { kind: .Same, old, new, text: lines[new - 1].clone() })
+        old += 1
+        new += 1
+    }
+    .Some(out)
 }
 
 pub const FILE_BAND: f32 = 36.0
@@ -255,13 +298,14 @@ pub fn Review.place(mut r: Review, lh: f32) {
         y += h
     }
     for f in 0..r.files.len() {
+        if r.only is .Some(one) && one != f { continue }
         put(mut out, mut y, FILE_BAND, .File(f))
-        if r.files[f].viewed { put(mut out, mut y, GAP_BAND, .Gap); continue }
-        if r.files[f].rows.is_empty() { put(mut out, mut y, 30.0, .Blank(f)) }
+        if r.files[f].viewed && r.only is .None { put(mut out, mut y, GAP_BAND, .Gap); continue }
+        if r.rows(f).is_empty() { put(mut out, mut y, 30.0, .Blank(f)) }
         let i: u64 = 0
-        let n = r.files[f].rows.len()
+        let n = r.rows(f).len()
         while i < n {
-            let kind = r.files[f].rows[i].kind
+            let kind = r.rows(f)[i].kind
             if kind is .Hunk { put(mut out, mut y, lh + 6.0, .Hunk { file: f, row: i }); i += 1; continue }
             if kind is .Same { r.band(mut out, mut y, lh, f, .Some(i), .Some(i)); i += 1; continue }
             if !r.split {
@@ -270,9 +314,9 @@ pub fn Review.place(mut r: Review, lh: f32) {
                 continue
             }
             let gone = i
-            while i < n && r.files[f].rows[i].kind is .Gone { i += 1 }
+            while i < n && r.rows(f)[i].kind is .Gone { i += 1 }
             let new = i
-            while i < n && r.files[f].rows[i].kind is .New { i += 1 }
+            while i < n && r.rows(f)[i].kind is .New { i += 1 }
             for k in 0..greater(new - gone, i - new) {
                 r.band(mut out, mut y, lh, f, if gone + k < new { .Some(gone + k) } else { .None }, if new + k < i { .Some(new + k) } else { .None })
             }
@@ -316,7 +360,7 @@ priv fn Review.band(r: Review, mut out: Vec<Placed>, mut y: f32, lh: f32, file: 
     if r.notes.is_empty() { return }
     for k in 0..r.notes.len() {
         if r.notes[k].path != r.files[file].path { continue }
-        let on = if r.notes[k].old_side { match left { .Some(i) => r.files[file].rows[i].old == r.notes[k].line, .None => false } } else { match right { .Some(i) => r.files[file].rows[i].new == r.notes[k].line, .None => false } }
+        let on = if r.notes[k].old_side { match left { .Some(i) => r.rows(file)[i].old == r.notes[k].line, .None => false } } else { match right { .Some(i) => r.rows(file)[i].new == r.notes[k].line, .None => false } }
         if !on { continue }
         let h = note_height(r.notes[k].text)
         out.push(Placed { y, h, what: .Note(k) })
@@ -356,8 +400,39 @@ pub fn Review.settle_side(mut r: Review) {
     }
 }
 
-priv fn Review.changed_at(r: Review, i: u64) -> bool {
-    match r.placed[i].what { .Line { left, right, .. } => left != right, _ => false }
+/// Where the selection is in the file, whatever the layout: its file, side and line number.
+pub fn Review.anchor(r: Review) -> Option<(str, bool, u64)> {
+    match r.selected() {
+        .Some((f, i, left)) => .Some((r.files[f].path.clone(), left, if left { r.rows(f)[i].old } else { r.rows(f)[i].new }))
+        .None => .None
+    }
+}
+
+/// Selects the line of an [[Review.anchor]] again, if it is on show.
+pub fn Review.return_to(mut r: Review, at: Option<(str, bool, u64)>) {
+    let .Some((path, left, line)) = at else { return }
+    for i in 0..r.placed.len() {
+        if r.placed[i].what is .Line { file, left: a, right: b } && r.files[file].path == path {
+            let here = if left { match a { .Some(k) => r.rows(file)[k].old, .None => 0 } } else { match b { .Some(k) => r.rows(file)[k].new, .None => 0 } }
+            if here == line { r.at = i; r.left = left; return }
+        }
+    }
+}
+
+/// Where each run of changed lines starts.
+pub fn Review.changes(r: Review) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..r.placed.len() { if r.changed_at(i) && (i == 0 || !r.changed_at(i - 1)) { out.push(i) } }
+    out
+}
+
+pub fn Review.changed_at(r: Review, i: u64) -> bool {
+    match r.placed[i].what {
+        .Line { left, right, .. } => left != right
+        // A comment inside a run doesn't cut it in two.
+        .Note(_) | .Draft => i > 0 && r.changed_at(i - 1) && i + 1 < r.placed.len() && (match r.placed[i + 1].what { .Line { left, right, .. } => left != right, _ => false })
+        _ => false
+    }
 }
 
 /// Selects the next run of changed lines, or the one before.

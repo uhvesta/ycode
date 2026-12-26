@@ -64,11 +64,27 @@ pub fn reduce(mut s: State, move action: Action, mut fx: tca.Effect<Action, Requ
         .PickScheme => summon(mut s, .Scheme)
         .FocusOn(f) => s.focus = f
         .ReviewPress { x, y, clicks } => press_review(mut s, x, y, clicks, mut fx)
-        .ReviewFile(f) => show_file(mut s, f)
-        .Viewed(f) => mark_viewed(mut s, f)
+        .ReviewFile(f) => show_file(mut s, f, mut fx)
+        .Viewed(f) => mark_viewed(mut s, f, mut fx)
         .ReviewSplit(on) => {
             rework(mut s) { mut r => r.split = on; r.settle_side() }
             show_selected(mut s)
+        }
+        .ReviewOne(on) => show_one(mut s, on, mut fx)
+        .Whole { path, rows } => {
+            let lh = s.line_height()
+            let fresh = false
+            change(mut s.review) { mut r =>
+                let .Some(f) = r.files.find_index({ x => x.path == path }) else { return }
+                if r.only != .Some(f) { return }
+                fresh = r.files[f].full.is_empty()
+                let at = r.anchor()
+                r.files[f].full = rows.clone()
+                r.place(lh)
+                r.return_to(at)
+                r.settle_side()
+            }
+            if fresh { show_selected(mut s) }
         }
         .Comment(keep) => finish_draft(mut s, keep)
         .DropComment(i) => rework(mut s) { mut r => let _ = r.notes.try_remove(i) }
@@ -424,7 +440,7 @@ priv fn typed(mut s: State, text: str, mut fx: tca.Effect<Action, Request>) {
     match s.focus {
         .Message => s.message = "${s.message}$text"
         .Editor => {
-            if s.in_review() { review_typed(mut s, text); return }
+            if s.in_review() { review_typed(mut s, text, mut fx); return }
             edit(mut s, mut fx) { mut b => b.each { mut b => b.type_text(text) } }
             follow_completion(mut s, text, mut fx)
         }
@@ -1089,6 +1105,7 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
         }
         .ReviewPaste => { s.paste_patch = true; fx.run(.Paste) }
         .ReviewMode => rework(mut s) { mut r => r.split = !r.split; r.settle_side() }
+        .ReviewOne => show_one(mut s, match s.review { .Some(r) => r.only is .None, .None => false }, mut fx)
         .ReviewDone => hand_over(s, mut fx)
         .Submit => if s.focus is .Message { commit(mut s, mut fx) }
         .Ask => if has_doc {

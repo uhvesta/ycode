@@ -12,7 +12,8 @@ priv fn Tints.of(s: State, c: Chrome) -> Tints {
 
 pub fn review(s: State, c: Chrome, r: Review, mut v: ui.View<Action>) {
     let t = s.colors()
-    let w = s.editor_width()
+    // The strip of changes takes the right edge.
+    let w = s.editor_width() - STRIP
     let h = s.editor_height()
     let lh = s.line_height()
     let tints = Tints.of(s, c)
@@ -29,9 +30,9 @@ pub fn review(s: State, c: Chrome, r: Review, mut v: ui.View<Action>) {
                 .File(f) => file_band(s, c, r, f, y, w, mut v)
                 .Hunk { file, row } => {
                     fill(mut v, 0.0, y, w, r.placed[i].h, tint(t.bg, c.accent, 0.12), 0.0)
-                    write(mut v, 14.0, y, w - 20.0, r.placed[i].h, r.files[file].rows[row].text, tint(c.dim, c.accent, 0.35), ink(s.font_size - 1.5, ui.FACE_MONO))
+                    write(mut v, 14.0, y, w - 20.0, r.placed[i].h, r.rows(file)[row].text, tint(c.dim, c.accent, 0.35), ink(s.font_size - 1.5, ui.FACE_MONO))
                 }
-                .Line { file, left, right } => line_band(s, c, r, tints, r.files[file], left, right, y, w, on, mut v)
+                .Line { file, left, right } => line_band(s, c, r, tints, r.rows(file), left, right, y, w, on, mut v)
                 .Blank(f) => write(mut v, 16.0, y, w - 30.0, 30.0, if r.files[f].binary { "Binary file, not shown" } else { "No changes to its text" }, c.dim, ink(12.0, 0))
                 .Note(k) => note_card(c, r.notes[k].text, "Line ${r.notes[k].line}${if r.notes[k].old_side { ", before the change" } else { "" }}", y, w, s, r, r.notes[k].old_side, mut v)
                 .Draft => draft_card(c, r.draft ?? "", y, w, s, r, mut v)
@@ -47,6 +48,7 @@ pub fn review(s: State, c: Chrome, r: Review, mut v: ui.View<Action>) {
             // A node of its own, because a node's text all lies over its rectangles.
             v.stack("head", ui.Box { w: .Fill, h: fixed(FILE_BAND + y), style: v.style(ui.Style { bg: .Some(c.bar), clip_children: true }) }) { mut v => v.stack("in", ui.Box { w: .Fill, h: .Fill }) { mut v => file_band(s, c, r, f, y, w, mut v); v.spacer("pad", .Fill, .Fill) } }
         }
+        strip(s, c, r, w, h, mut v)
         v.spacer("fill", .Fill, .Fill)
         buttons(s, r, mut v)
     }
@@ -59,6 +61,31 @@ pub fn review(s: State, c: Chrome, r: Review, mut v: ui.View<Action>) {
             _ => .Pass
         }
     }
+}
+
+/// Marks every change at the right, as tall as its share of the whole, and the part on show.
+priv fn strip(s: State, c: Chrome, r: Review, x: f32, h: f32, mut v: ui.View<Action>) {
+    fill(mut v, x, 0.0, STRIP, h, c.bar, 0.0)
+    rule(mut v, s, x, 0.0, 0.5, h, c.line)
+    let all = r.height()
+    if all <= 0.0 { return }
+    let k = if all > h { h / all } else { 1.0 }
+    // Marks that would touch become one, so a long review costs no more than the strip has rows.
+    let put: fn(mut ui.View<Action>, f32, f32, f32, ui.Color, bool) = { mut v, x, from, to, color, left => fill(mut v, x + (if left { 2.0 } else { 6.5 }), from, 4.0, if to - from < 2.0 { 2.0 } else { to - from }, color, 1.0) }
+    for left in [true, false] {
+        let from: f32 = -9.0
+        let to: f32 = -9.0
+        for p in r.placed {
+            let on = match p.what { .Line { left: a, right: b, .. } => a != b && (if left { a is .Some(_) } else { b is .Some(_) }), _ => false }
+            if !on { continue }
+            if p.y * k <= to + 0.5 { to = (p.y + p.h) * k; continue }
+            if to > 0.0 { put(mut v, x, from, to, if left { c.error } else { c.ok }, left) }
+            from = p.y * k
+            to = (p.y + p.h) * k
+        }
+        if to > 0.0 { put(mut v, x, from, to, if left { c.error } else { c.ok }, left) }
+    }
+    if all > h { fill(mut v, x + 0.5, r.scroll * k, STRIP - 0.5, h * k, c.dim.with_alpha(0.22), 0.0) }
 }
 
 /// How many lines were added and removed, with GitHub's five little squares.
@@ -77,7 +104,7 @@ priv fn counts(mut v: ui.View<Action>, c: Chrome, right: f32, y: f32, h: f32, f:
 }
 
 priv fn file_band(s: State, c: Chrome, r: Review, i: u64, y: f32, w: f32, mut v: ui.View<Action>) {
-    let f = r.files[i].clone()
+    let f = r.files[i]
     fill(mut v, 0.0, y, w, FILE_BAND, c.bar, 0.0)
     rule(mut v, s, 0.0, y, w, 0.5, c.line)
     rule(mut v, s, 0.0, y + FILE_BAND - 0.5, w, 0.5, c.line)
@@ -98,25 +125,25 @@ priv fn file_band(s: State, c: Chrome, r: Review, i: u64, y: f32, w: f32, mut v:
     write(mut v, right + 33.0, y, 50.0, FILE_BAND, "Viewed", c.dim, ink(11.5, 0))
 }
 
-priv fn line_band(s: State, c: Chrome, r: Review, tints: Tints, f: FileDiff, left: Option<u64>, right: Option<u64>, y: f32, w: f32, on: bool, mut v: ui.View<Action>) {
+priv fn line_band(s: State, c: Chrome, r: Review, tints: Tints, rows: Vec<DiffRow>, left: Option<u64>, right: Option<u64>, y: f32, w: f32, on: bool, mut v: ui.View<Action>) {
     let gutter = s.review_gutter()
     if !r.split {
         let i = match right { .Some(k) => k, .None => left ?? 0 }
-        side(s, c, r, tints, f, .Some(i), true, true, 0.0, y, w, gutter, on, mut v)
+        side(s, c, r, tints, rows, .Some(i), true, true, 0.0, y, w, gutter, on, mut v)
         return
     }
     let half = (w * 0.5).round()
-    side(s, c, r, tints, f, left, true, false, 0.0, y, half, gutter, on && r.left, mut v)
-    side(s, c, r, tints, f, right, false, true, half, y, w - half, gutter, on && !r.left, mut v)
+    side(s, c, r, tints, rows, left, true, false, 0.0, y, half, gutter, on && r.left, mut v)
+    side(s, c, r, tints, rows, right, false, true, half, y, w - half, gutter, on && !r.left, mut v)
     rule(mut v, s, half - 0.5, y, 0.5, s.line_height(), c.line)
 }
 
 /// One line on one side, or over the whole width with both its numbers.
-priv fn side(s: State, c: Chrome, r: Review, tints: Tints, f: FileDiff, row: Option<u64>, old: bool, new: bool, x: f32, y: f32, w: f32, gutter: f32, on: bool, mut v: ui.View<Action>) {
+priv fn side(s: State, c: Chrome, r: Review, tints: Tints, rows: Vec<DiffRow>, row: Option<u64>, old: bool, new: bool, x: f32, y: f32, w: f32, gutter: f32, on: bool, mut v: ui.View<Action>) {
     let t = s.colors()
     let lh = s.line_height()
     let .Some(i) = row else { fill(mut v, x, y, w, lh, tints.blank, 0.0); return }
-    let line = f.rows[i].clone()
+    let line = rows[i]
     let cell = s.cell()
     if line.kind is .Gone { fill(mut v, x, y, w, lh, tints.gone, 0.0) } else if line.kind is .New { fill(mut v, x, y, w, lh, tints.new, 0.0) }
     let small = ui.Font { size_pt: s.font_size - 2.0, face: ui.FACE_MONO, explicit_face: true, align: .Right }
@@ -196,7 +223,7 @@ priv fn draft_card(c: Chrome, text: str, y: f32, w: f32, s: State, r: Review, mu
 /// The draft's buttons and each comment's ×, which take clicks of their own.
 priv fn buttons(s: State, r: Review, mut v: ui.View<Action>) {
     let c = Chrome.of(s.colors().dark)
-    let w = s.editor_width()
+    let w = s.editor_width() - STRIP
     let h = s.editor_height()
     let i = r.band_at(r.scroll)
     while i < r.placed.len() && r.placed[i].y < r.scroll + h {
@@ -225,6 +252,17 @@ pub fn push_button(mut v: ui.View<Action>, c: Chrome, key: str, text: str, w: f3
     v.describe(0, text)
 }
 
+/// A pair of words, one of them chosen.
+priv fn choice(mut v: ui.View<Action>, c: Chrome, key: str, names: [str; 2], on: u64, does: fn(u64) -> Action) {
+    v.row(key, ui.Box { w: fixed(136.0), h: fixed(20.0), style: v.style(ui.Style { bg: .Some(c.pill), radius: 5.0 }) }) { mut v =>
+        for i in 0..2 {
+            v.row_ix(i, ui.Box { w: fixed(68.0), h: .Fill, style: v.style(ui.Style { bg: if i == on { .Some(c.accent) } else { .None }, radius: 5.0 }) }) { mut v => write_center(mut v, 0.0, 0.0, 68.0, 20.0, names[i], if i == on { WHITE } else { c.text }, 11.5, 1); v.spacer("pad", fixed(1.0), .Fill) }
+            v.on_click(does(i))
+            v.describe(0, names[i])
+        }
+    }
+}
+
 /// What the jump bar holds while a review shows.
 pub fn review_bar(s: State, c: Chrome, r: Review, mut v: ui.View<Action>) {
     let bg = v.style(ui.Style { bg: .Some(s.colors().bg), clip_children: true })
@@ -249,17 +287,16 @@ pub fn review_bar(s: State, c: Chrome, r: Review, mut v: ui.View<Action>) {
         write(mut v, x + fw + 12.0, 0.0, pw + 4.0, JUMP, plus, c.ok, small)
         write(mut v, x + fw + pw + 18.0, 0.0, 60.0, JUMP, "−$removed", c.error, small)
         v.space()
-        icon_button(mut v, "prev", .Back, 12.0, 24.0, 20.0, c.dim, c.hover, "Previous Change", .Command(.PrevIssue))
-        icon_button(mut v, "next", .Forward, 12.0, 24.0, 20.0, c.dim, c.hover, "Next Change", .Command(.NextIssue))
-        v.row("mode", ui.Box { w: fixed(150.0), h: fixed(20.0), style: v.style(ui.Style { bg: .Some(c.pill), radius: 5.0 }) }) { mut v =>
-            for i in 0..2 {
-                let name = if i == 0 { "Unified" } else { "Split" }
-                let on = r.split == (i == 1)
-                v.row_ix(i, ui.Box { w: fixed(75.0), h: .Fill, style: v.style(ui.Style { bg: if on { .Some(c.accent) } else { .None }, radius: 5.0 }) }) { mut v => write_center(mut v, 0.0, 0.0, 75.0, 20.0, name, if on { WHITE } else { c.text }, 11.5, 1); v.spacer("pad", fixed(1.0), .Fill) }
-                v.on_click(.ReviewSplit(i == 1))
-                v.describe(0, name)
-            }
-        }
+        let all = r.changes()
+        let nth: u64 = 0
+        for i in all { if i <= r.at { nth += 1 } }
+        let count = if all.is_empty() { "" } else { "$nth of ${all.len()}" }
+        v.row("count", ui.Box { w: fixed(70.0), h: .Fill }) { mut v => write_right(mut v, 0.0, 0.0, 66.0, JUMP, count, c.dim, 11.5); v.spacer("pad", fixed(1.0), .Fill) }
+        icon_button(mut v, "prev", .Up, 12.0, 24.0, 20.0, c.dim, c.hover, "Previous Change", .Command(.PrevIssue))
+        icon_button(mut v, "next", .Down, 12.0, 24.0, 20.0, c.dim, c.hover, "Next Change", .Command(.NextIssue))
+        let one = r.only is .Some(_)
+        choice(mut v, c, "one", ["All Files", "One File"], if one { 1 } else { 0 }, { i => .ReviewOne(i == 1) })
+        choice(mut v, c, "mode", ["Unified", "Split"], if r.split { 1 } else { 0 }, { i => .ReviewSplit(i == 1) })
         if !r.notes.is_empty() {
             let word = "${r.notes.len()} ${if r.notes.len() == 1 { "Comment" } else { "Comments" }}"
             let label = if s.frame is .Panel { "Send $word" } else { "Copy $word" }

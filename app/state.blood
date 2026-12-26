@@ -283,6 +283,8 @@ pub enum Action {
     /// Reads and collapses a file, or opens it again.
     Viewed(u64)
     ReviewSplit(bool)
+    /// One whole file at a time, or all of them.
+    ReviewOne(bool)
     /// Takes the draft in, or drops it.
     Comment(bool)
     DropComment(u64)
@@ -315,6 +317,8 @@ pub enum Action {
     /// A patch to review.
     Patch { name: str, text: str }
     ReviewOf(Source)
+    /// A file of the review with all of its lines.
+    Whole { path: str, rows: Vec<DiffRow> }
     Reviewed { source: Source, files: Vec<FileDiff> }
     /// Colours for the rows of one file of the review.
     DiffColoured { file: u64, spans: Vec<Vec<Span>> }
@@ -349,6 +353,8 @@ pub enum Request {
     ColourReview
     /// Gives the review's comments to the host, or the clipboard.
     HandOver(str)
+    /// Reads one file of the review whole.
+    WholeFile(u64)
     Commit { paths: Vec<str>, message: str }
     Start { command: str }
     Stop

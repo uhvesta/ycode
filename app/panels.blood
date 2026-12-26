@@ -261,6 +261,7 @@ priv fn change_list(s: State, c: Chrome, mut v: ui.View<Action>) {
             push_button(mut v, c, "review", if s.in_review() { "Hide Review" } else { "Review" }, 118.0, false, .Command(.Review))
         }
     }
+    let at: Option<u64> = if s.reviewing { match s.review { .Some(r) => r.file_of(r.at), .None => .None } } else { .None }
     v.col("changes", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }), pad: ui.Insets { top: 6.0 } }) { mut v =>
         for i in 0..s.changes.len() {
             if !s.lists(i.to_f32() * 36.0, 36.0) { continue }
@@ -268,6 +269,7 @@ priv fn change_list(s: State, c: Chrome, mut v: ui.View<Action>) {
             let into: Option<u64> = if s.reviewing { match s.review { .Some(r) => r.files.find_index({ f => path.ends_with("/${f.path}") }), .None => .None } } else { .None }
             v.row_ix(i, ui.Box { w: .Fill, h: fixed(36.0), align: .Center, pad: ui.Insets { left: 8.0 }, style: v.style(ui.Style { hover_bg: .Some(c.hover) }) }) { mut v =>
                 let status = s.changes[i].status.clone()
+                if into is .Some(f) && at == .Some(f) { fill(mut v, 8.0, 0.0, NAVIGATOR - 17.0, 36.0, c.hover, 5.0) }
                 file_icon(mut v, 34.0, 10.0, 16.0, s.langs, lang_for(s.langs, path))
                 write(mut v, 58.0, 3.0, NAVIGATOR - 100.0, 16.0, base_name(path), c.text, ink(12.5, 0))
                 let place = fit(mut v, s.relative(path), NAVIGATOR - 100.0, ink(10.5, 0))

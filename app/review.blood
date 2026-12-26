@@ -15,32 +15,26 @@ priv fn take_review(mut s: State, move source: Source, move files: Vec<FileDiff>
                 // A file that changed since it was read opens again.
                 for was in o.files { if was.path == f.path && was.viewed && was.added == f.added && was.removed == f.removed { f.viewed = true } }
             }
-            let kept: Option<(str, bool, u64)> = match o.selected() {
-                .Some((f, i, left)) => .Some((o.files[f].path.clone(), left, if left { o.files[f].rows[i].old } else { o.files[f].rows[i].new }))
-                .None => .None
-            }
+            let kept = o.anchor()
+            // The file on show stays, wherever it is in the list now.
+            if o.only is .Some(f) { r.only = r.files.find_index({ x => x.path == o.files[f].path }) }
             r.notes = o.notes.clone()
             r.draft = o.draft.clone()
             r.follow()
             r.place(lh)
-            if kept is .Some((path, left, line)) {
-                for i in 0..r.placed.len() {
-                    if r.placed[i].what is .Line { file, left: a, right: b } && r.files[file].path == path {
-                        let here = if left { match a { .Some(k) => r.files[file].rows[k].old, .None => 0 } } else { match b { .Some(k) => r.files[file].rows[k].new, .None => 0 } }
-                        if here == line { r.at = i; r.left = left; break }
-                    }
-                }
-            }
+            r.return_to(kept)
         }
     }
     r.place(lh)
     r.settle_side()
+    let one = r.only
     s.review = .Some(move r)
     s.reviewing = true
     s.find = .None
     s.help = .None
     s.completion = .None
     fx.run(.ColourReview)
+    if one is .Some(f) { fx.run(.WholeFile(f)) }
 }
 
 /// Works on the review and lays it out again.
@@ -77,9 +71,17 @@ priv fn lesser_f(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
 /// Whether a comment is being written.
 priv fn drafting(s: State) -> bool { match s.review { .Some(r) => r.draft is .Some(_), .None => false } }
 
-/// Goes to a file's header.
-priv fn show_file(mut s: State, f: u64) {
+/// Goes to a file's header, or puts the file in place of the one on show.
+priv fn show_file(mut s: State, f: u64, mut fx: tca.Effect<Action, Request>) {
     let h = s.editor_height()
+    let one = match s.review { .Some(r) => f < r.files.len() && r.only is .Some(_), .None => false }
+    if one {
+        rework(mut s) { mut r => r.only = .Some(f); r.at = 0; r.scroll = 0.0 }
+        fx.run(.WholeFile(f))
+        rework(mut s) { mut r => first_change(mut r) }
+        show_selected(mut s)
+        return
+    }
     change(mut s.review) { mut r =>
         let .Some(i) = r.placed.find_index({ p => p.what == Band.File(f) }) else { return }
         r.scroll = clamp_scroll(r.placed[i].y, r.height() + h * 0.3, h)
@@ -88,32 +90,78 @@ priv fn show_file(mut s: State, f: u64) {
     }
 }
 
+/// Selects the first line that changed, or the first line.
+priv fn first_change(mut r: Review) {
+    let all = r.changes()
+    if all.is_empty() { r.at = 0; r.step(true) } else { r.at = all[0] }
+    r.settle_side()
+}
+
+/// Shows the selected file alone and whole, or all files again.
+priv fn show_one(mut s: State, on: bool, mut fx: tca.Effect<Action, Request>) {
+    let f: u64 = match s.review { .Some(r) => if r.files.is_empty() { return } else { r.file_of(r.at) ?? 0 }, .None => return }
+    let lh = s.line_height()
+    change(mut s.review) { mut r =>
+        let at = r.anchor()
+        r.only = if on { .Some(f) } else { .None }
+        r.place(lh)
+        r.return_to(at)
+        r.settle_side()
+    }
+    if on { fx.run(.WholeFile(f)) }
+    show_selected(mut s)
+}
+
+/// Goes to the next change or the one before. With one file on show, the next file follows its last.
+priv fn next_change(mut s: State, down: bool, mut fx: tca.Effect<Action, Request>) {
+    let was: u64 = 0
+    let now: u64 = 0
+    change(mut s.review) { mut r => was = r.at; r.jump(down); now = r.at }
+    let (one, n): (Option<u64>, u64) = match s.review { .Some(r) => (r.only, r.files.len()), .None => (.None, 0) }
+    if now == was && one is .Some(f) {
+        if down && f + 1 < n { show_file(mut s, f + 1, mut fx); return }
+        if !down && f > 0 {
+            show_file(mut s, f - 1, mut fx)
+            change(mut s.review) { mut r =>
+                let all = r.changes()
+                if !all.is_empty() { r.at = all[all.len() - 1]; r.settle_side() }
+            }
+        }
+    }
+    show_selected(mut s)
+}
+
 /// Text typed over the review: into the comment, or a key of its own.
-priv fn review_typed(mut s: State, text: str) {
+priv fn review_typed(mut s: State, text: str, mut fx: tca.Effect<Action, Request>) {
     if drafting(s) {
         rework(mut s) { mut r => if r.draft is .Some(d) { r.draft = .Some("$d$text") } }
         show_selected(mut s)
         return
     }
     if text == "c" { rework(mut s) { mut r => if r.selected() is .Some(_) { r.draft = .Some("") } } } else if text == "n" || text == "p" {
-        change(mut s.review) { mut r => r.jump(text == "n") }
+        next_change(mut s, text == "n", mut fx)
+        return
+    } else if text == "f" {
+        let one = match s.review { .Some(r) => r.only is .Some(_), .None => false }
+        show_one(mut s, !one, mut fx)
+        return
     } else if text == "j" || text == "k" {
         change(mut s.review) { mut r => r.step(text == "j") }
     } else if text == "s" { rework(mut s) { mut r => r.split = !r.split; r.settle_side() } } else if text == "v" {
         let at: Option<u64> = match s.review { .Some(r) => r.file_of(r.at), .None => .None }
-        if at is .Some(f) { mark_viewed(mut s, f) }
+        if at is .Some(f) { mark_viewed(mut s, f, mut fx) }
         return
     } else if text == "]" || text == "[" {
         let at: u64 = match s.review { .Some(r) => r.file_of(r.at) ?? 0, .None => 0 }
         let n: u64 = match s.review { .Some(r) => r.files.len(), .None => 0 }
-        if text == "]" && at + 1 < n { show_file(mut s, at + 1) } else if text == "[" { show_file(mut s, at.saturating_sub(1)) }
+        if text == "]" && at + 1 < n { show_file(mut s, at + 1, mut fx) } else if text == "[" { show_file(mut s, at.saturating_sub(1), mut fx) }
         return
     } else { return }
     show_selected(mut s)
 }
 
 /// Collapses a file that was read and goes on to the next, or opens it again.
-priv fn mark_viewed(mut s: State, f: u64) {
+priv fn mark_viewed(mut s: State, f: u64, mut fx: tca.Effect<Action, Request>) {
     let shut = false
     rework(mut s) { mut r =>
         if f >= r.files.len() { return }
@@ -121,7 +169,7 @@ priv fn mark_viewed(mut s: State, f: u64) {
         shut = r.files[f].viewed
     }
     let n = match s.review { .Some(r) => r.files.len(), .None => 0 }
-    show_file(mut s, if shut && f + 1 < n { f + 1 } else { f })
+    show_file(mut s, if shut && f + 1 < n { f + 1 } else { f }, mut fx)
 }
 
 /// Takes the comment in, or drops it.
@@ -131,15 +179,21 @@ priv fn finish_draft(mut s: State, keep: bool) {
         r.draft = .None
         if !keep || text.is_empty() { return }
         let .Some((f, i, old_side)) = r.selected() else { return }
-        let row = r.files[f].rows[i].clone()
+        let row = r.rows(f)[i].clone()
         r.notes.push(Note { path: r.files[f].path.clone(), old_side, line: if old_side { row.old } else { row.new }, quoted: row.text, text })
     }
 }
 
 priv fn press_review(mut s: State, x: f32, y: f32, clicks: u32, mut fx: tca.Effect<Action, Request>) {
     s.focus = .Editor
-    let half = s.editor_width() * 0.5
+    let half = (s.editor_width() - STRIP) * 0.5
     let writing = drafting(s)
+    if x > s.editor_width() - STRIP {
+        // The strip stands for the whole length.
+        let h = s.editor_height()
+        change(mut s.review) { mut r => r.scroll = clamp_scroll(r.height() * y / h - h * 0.5, r.height() + h * 0.3, h) }
+        return
+    }
     let go: Option<(str, u64)> = .None
     let shut: Option<u64> = .None
     let gutter = s.review_gutter()
@@ -157,14 +211,14 @@ priv fn press_review(mut s: State, x: f32, y: f32, clicks: u32, mut fx: tca.Effe
                 r.settle_side()
                 let from = if r.split && !r.left { half } else { 0.0 }
                 if clicks == 2 {
-                    let line = match right { .Some(k) => r.files[file].rows[k].new, .None => match left { .Some(k) => r.files[file].rows[k].old, .None => 1 } }
+                    let line = match right { .Some(k) => r.rows(file)[k].new, .None => match left { .Some(k) => r.rows(file)[k].old, .None => 1 } }
                     go = .Some((r.files[file].path.clone(), line))
                 } else if x - from < gutter { r.draft = .Some("") }
             }
             _ => ()
         }
     }
-    if shut is .Some(f) { mark_viewed(mut s, f); return }
+    if shut is .Some(f) { mark_viewed(mut s, f, mut fx); return }
     if go is .Some((path, line)) {
         rework(mut s) { mut r => r.draft = .None }
         remember(mut s)
@@ -192,7 +246,7 @@ priv fn review_command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Reques
             show_selected(mut s)
         }
         .Newline => {
-            if drafting(s) { review_typed(mut s, "\n"); return true }
+            if drafting(s) { review_typed(mut s, "\n", mut fx); return true }
             rework(mut s) { mut r => if r.selected() is .Some(_) { r.draft = .Some("") } }
             show_selected(mut s)
         }
@@ -203,16 +257,15 @@ priv fn review_command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Reques
         .Delete(_) => if drafting(s) { rework(mut s) { mut r => if r.draft is .Some(d) { r.draft = .Some(drop_last(d)) } } }
         .Escape => if drafting(s) { finish_draft(mut s, false) } else if s.show_navigator && s.focus is .Message { s.focus = .Editor }
         .NextIssue | .PrevIssue | .FindNext | .FindPrev => {
-            change(mut s.review) { mut r => r.jump(cmd is .NextIssue | .FindNext) }
-            show_selected(mut s)
+            next_change(mut s, cmd is .NextIssue | .FindNext, mut fx)
         }
         .Copy => {
-            let row: Option<str> = match s.review { .Some(r) => match r.selected() { .Some((f, i, _)) => .Some(r.files[f].rows[i].text.clone()), .None => .None }, .None => .None }
+            let row: Option<str> = match s.review { .Some(r) => match r.selected() { .Some((f, i, _)) => .Some(r.rows(f)[i].text.clone()), .None => .None }, .None => .None }
             if row is .Some(text) { fx.run(.Copy(text)) }
         }
         .Paste => if drafting(s) { fx.run(.Paste) }
         .Definition => {
-            let at: Option<(str, u64)> = match s.review { .Some(r) => match r.selected() { .Some((f, i, _)) => .Some((r.files[f].path.clone(), greater(r.files[f].rows[i].new, 1))), .None => .None }, .None => .None }
+            let at: Option<(str, u64)> = match s.review { .Some(r) => match r.selected() { .Some((f, i, _)) => .Some((r.files[f].path.clone(), greater(r.rows(f)[i].new, 1))), .None => .None }, .None => .None }
             if at is .Some((path, line)) {
                 remember(mut s)
                 open(mut s, s.in_project(path), .Some(Pos { line: line - 1, col: 0 }), mut fx)
@@ -227,6 +280,9 @@ priv fn review_command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Reques
     }
     true
 }
+
+/// The width of the strip at the right that marks every change.
+pub const STRIP: f32 = 13.0
 
 priv fn close_review(mut s: State) {
     s.reviewing = false

@@ -95,7 +95,7 @@ pub fn folder_icon(mut v: ui.View<Action>, x: f32, y: f32, size: f32, color: ui.
 @derive(Copy, Eq, Show)
 pub enum Icon {
     Folder, Branch, Bookmark, Search, Warning, Diamond, Spray, Tag, List, SidebarLeft, SidebarRight, SidebarBottom, Play, StopSquare, Plus, Back, Forward,
-    ChevronRight, ChevronDown, Close, Filter, Trash, Lines
+    ChevronRight, ChevronDown, Close, Filter, Trash, Lines, Up, Down
 }
 
 pub fn icon(mut v: ui.View<Action>, key: str, which: Icon, size: f32, color: ui.Color) {
@@ -198,6 +198,8 @@ priv fn draw_icon(mut c: ui.canvas.Ctx, which: Icon, k: f32, color: ui.Color, st
         }
         .Back => poly(mut c, k, st, [(10.0, 3.4), (5.4, 8.0), (10.0, 12.6)], false)
         .Forward | .ChevronRight => poly(mut c, k, st, [(6.0, 3.4), (10.6, 8.0), (6.0, 12.6)], false)
+        .Up => { poly(mut c, k, st, [(8.0, 13.0), (8.0, 3.2)], false); poly(mut c, k, st, [(4.2, 7.0), (8.0, 3.2), (11.8, 7.0)], false) }
+        .Down => { poly(mut c, k, st, [(8.0, 3.0), (8.0, 12.8)], false); poly(mut c, k, st, [(4.2, 9.0), (8.0, 12.8), (11.8, 9.0)], false) }
         .ChevronDown => poly(mut c, k, st, [(3.4, 6.0), (8.0, 10.6), (12.6, 6.0)], false)
         .Close => {
             poly(mut c, k, st, [(4.0, 4.0), (12.0, 12.0)], false)

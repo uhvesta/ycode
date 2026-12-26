@@ -390,3 +390,30 @@ test "commit takes the ticked files, and needs a message" {
     st.send(.Committed { ok: true, said: "" })
     assert st.state.message.is_empty() && st.state.left_out.is_empty()
 }
+
+priv fn only_of(s: State) -> Option<u64> { match s.review { .Some(r) => r.only, .None => .None } }
+
+test "one file shows whole, and the changes lead on to the next file" {
+    let lines: Vec<str> = ["a", "b", "new", "c", "d", ""]
+    let files = parse_diff("--- a/x.txt\n+++ b/x.txt\n@@ -2,0 +3 @@\n+new\n@@ -4 +4,0 @@\n-gone\n")
+    // A hunk with no lines on one side names the line before it.
+    let .Some(rows) = whole_rows(files[0].rows, ["a", "b", "new", "d", ""]) else { assert false; return }
+    assert rows.len() == 5
+    assert rows[2].kind is .New && rows[3].text == "d" && rows[3].old == 3
+    assert rows[4].kind is .Gone && rows[4].old == 4
+    assert whole_rows(files[0].rows, ["a", "b", "other", "d", ""]) is .None
+    let st = opened("one")
+    st.send(.Patch { name: "p", text: "--- a/x.txt\n+++ b/x.txt\n@@ -3 +3 @@\n-old\n+new\n--- a/y.txt\n+++ b/y.txt\n@@ -1 +1 @@\n-p\n+q\n" })
+    st.send(.ReviewOne(true))
+    st.send(.Whole { path: "x.txt", rows: whole_rows(parse_diff("--- a/x.txt\n+++ b/x.txt\n@@ -3 +3 @@\n-old\n+new\n")[0].rows, lines) ?? [] })
+    let first: (Option<u64>, u64, u64) = match st.state.review { .Some(r) => (r.only, r.placed.len(), r.changes().len()), .None => (.None, 0, 0) }
+    // The header, five lines and the one that went, and the gap under them.
+    assert first == (.Some(0), 8, 1)
+    st.send(.Text("n"))
+    st.send(.Text("n"))
+    assert only_of(st.state) == .Some(1)
+    st.send(.Text("p"))
+    assert only_of(st.state) == .Some(0)
+    st.send(.Text("f"))
+    assert only_of(st.state) == .None
+}

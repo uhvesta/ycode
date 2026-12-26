@@ -327,7 +327,7 @@ priv fn Driver.hear_jobs(mut d: Driver) -> bool needs { std.sys.Process, std.sys
         match what {
             .Commit => d.store.send(.Committed { ok, said })
             .Diff(source) => {
-                if !ok { d.store.send(.Printed(said.trim().clone())) }
+                if !ok { d.store.state.show_debug = true; d.store.send(.Printed(said.trim().clone())) }
                 let files = if ok { parse_diff(said) } else { [] }
                 // Git's patch leaves out the files it doesn't know yet.
                 for c in d.store.state.changes {
@@ -346,8 +346,7 @@ priv fn Driver.hear_jobs(mut d: Driver) -> bool needs { std.sys.Process, std.sys
     any
 }
 
-/// Colours the next file of the review. Its new side is read whole when the file on disk is the
-/// one the patch leads to; anything else is read hunk by hunk.
+/// Colours the next file of the review.
 priv fn Driver.tint_file(mut d: Driver) needs { ts.Sys, std.sys.Fs } {
     let .Some(f) = d.tint else { return }
     let files = match d.store.state.review { .Some(r) => r.files.len(), .None => 0 }
@@ -356,10 +355,30 @@ priv fn Driver.tint_file(mut d: Driver) needs { ts.Sys, std.sys.Fs } {
     let .Some(r) = d.store.state.review else { return }
     let path = r.files[f].path.clone()
     let rows = r.files[f].rows.clone()
-    let .Some(l) = lang_for(d.store.state.langs, path) else { return }
+    let spans = d.colours_of(path, rows, d.lines_of(d.store.state.in_project(path)))
+    if !spans.is_empty() { d.store.send(.DiffColoured { file: f, spans }) }
+}
+
+/// Sends a file of the review with all of its lines, if the file on disk is the one the patch
+/// leads to. Otherwise its hunks are all there is.
+priv fn Driver.whole_file(mut d: Driver, f: u64) needs { ts.Sys, std.sys.Fs } {
+    let .Some(r) = d.store.state.review else { return }
+    if f >= r.files.len() { return }
+    let path = r.files[f].path.clone()
+    let hunks = r.files[f].rows.clone()
+    let now = d.lines_of(d.store.state.in_project(path))
+    let .Some(rows) = whole_rows(hunks, now) else { return }
+    let spans = d.colours_of(path, rows, now)
+    for i in 0..spans.len() { rows[i].spans = spans[i].clone() }
+    d.store.send(.Whole { path, rows })
+}
+
+/// Colours for a patch's rows. The new side is read whole when the file `now` is the one the
+/// patch leads to; anything else is read hunk by hunk.
+priv fn Driver.colours_of(mut d: Driver, path: str, rows: Vec<DiffRow>, now: Vec<str>) -> Vec<Vec<Span>> needs { ts.Sys, std.sys.Fs } {
+    let .Some(l) = lang_for(d.store.state.langs, path) else { return [] }
     let lang = d.store.state.langs[l].clone()
     let spans = Vec.filled<Vec<Span>>(rows.len(), [])
-    let now = d.lines_of(d.store.state.in_project(path))
     let whole = true
     for row in rows { if row.new > 0 && !(row.kind is .Hunk) && (row.new > now.len() || now[row.new - 1] != row.text) { whole = false; break } }
     if whole {
@@ -368,20 +387,21 @@ priv fn Driver.tint_file(mut d: Driver) needs { ts.Sys, std.sys.Fs } {
     }
     let i: u64 = 0
     while i < rows.len() {
-        i += 1
+        if rows[i].kind is .Hunk { i += 1 }
         let from = i
-        while i < rows.len() && !(rows[i].kind is .Hunk) { i += 1 }
+        let gone = false
+        while i < rows.len() && !(rows[i].kind is .Hunk) { if rows[i].kind is .Gone { gone = true }; i += 1 }
         for old_side in [true, false] {
-            if !old_side && whole { continue }
+            if whole && (!old_side || !gone) { continue }
             let text: Vec<str> = []
             let at: Vec<u64> = []
             for k in from..i { if rows[k].kind is .Same || rows[k].kind is .Gone && old_side || rows[k].kind is .New && !old_side { text.push(rows[k].text.clone()); at.push(k) } }
-            if text.len() == 0 { continue }
+            if text.is_empty() { continue }
             let read = d.syntax.read(lang, text).0
             for k in 0..lesser(at.len(), read.len()) { if spans[at[k]].is_empty() { spans[at[k]] = read[k].clone() } }
         }
     }
-    d.store.send(.DiffColoured { file: f, spans })
+    spans
 }
 
 /// Performs every request that is due.
@@ -458,6 +478,7 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
         }
         .Status => d.status()
         .Review(source) => d.ask_git(.Diff(source.clone()), diff_args(source))
+        .WholeFile(f) => d.whole_file(f)
         .ColourReview => d.tint = .Some(0)
         .HandOver(text) => if d.store.state.frame is .Panel { d.asks.push("{\"event\":\"review\",\"text\":${quote(text)}}") } else { d.clip = .Some(text.clone()) }
         .Commit { paths, message } => {
@@ -837,6 +858,8 @@ priv fn step(mut d: Driver, text: str) needs { std.sys.Stdio, std.sys.Fs, std.sy
         return
     }
     if name == "type" { for c in rest.chars() { d.store.send(.Text(std.text.from_scalar(c))) }; return }
+    if name == "stage" { d.store.send(.StageFile("${d.store.state.root}/$rest")); return }
+    if name == "message" { d.store.send(.FocusOn(.Message)); d.store.send(.Text(rest)); return }
     if name == "expand" { for e in mut d.store.state.entries { e.open = true }; return }
     if name == "scroll" { d.store.send(.Scroll((try std.num.parse_f32(rest)).ok() ?? 0.0)); return }
     let known = commands()
