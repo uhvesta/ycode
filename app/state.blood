@@ -179,7 +179,7 @@ pub enum Focus { Editor, Palette, Find, Filter, Search, Message, Terminal(bool) 
 pub enum Frame { Window, Panel }
 
 @derive(Copy, Eq, Show)
-pub enum PaletteMode { Files, Symbols, Actions, Themes, Line, Scheme, Rename, Terminals }
+pub enum PaletteMode { Files, Symbols, Actions, Themes, Line, Scheme, Rename, Terminals, TermName }
 
 pub struct Pick {
     pub title: str
@@ -192,7 +192,7 @@ pub struct Pick {
 }
 
 @derive(Eq, Show)
-pub enum PickAction { Open { path: str, at: Option<ycode.Pos> }, Do(ycode.Cmd), Theme(u64), Line { line: u64, col: u64 }, Rename(str), Terminal(str), Resume(str) }
+pub enum PickAction { Open { path: str, at: Option<ycode.Pos> }, Do(ycode.Cmd), Theme(u64), Line { line: u64, col: u64 }, Rename(str), Terminal(str), Resume(str), TermName(str) }
 
 pub struct Palette { pub mode: PaletteMode, pub query: str = "", pub selected: u64 = 0, pub picks: Vec<Pick> = [] }
 
@@ -322,6 +322,12 @@ pub struct State {
     pub front_low: str = ""
     pub front_side: str = ""
     pub show_low: bool = false
+    /// What the panel at the bottom shows, or showed last, and whether it has all the room.
+    pub tab: Tab = .Terminal
+    pub low_full: bool = false
+    pub problem_scroll: f32 = 0.0
+    /// The terminal that is being given a name.
+    pub naming: str = ""
     pub show_side: bool = false
     pub low_height: f32 = 280.0
     pub side_width: f32 = 520.0
@@ -354,14 +360,14 @@ pub enum Press { Down { clicks: u32, how: Click }, Drag, Up }
 @derive(Eq, Show)
 pub enum Action {
     /// A session to show: an old one, or one just made, which also gets the keys.
-    TermOpened { name: str, side: bool, host: str, title: str, cwd: str, front: bool }
+    TermOpened { name: str, place: Dock, host: str, title: str, cwd: str, front: bool }
     TermSaid { name: str, bytes: Vec<u8> }
     TermOver(str)
     TermsSaved(Vec<(str, str)>)
     /// A program in a terminal asked for a file.
     TermWish { host: str, wish: Wish }
-    TermInput { side: bool, input: ui.terminal.PaneInput }
-    TermWheel { side: bool, dy: f32, x: f32, y: f32 }
+    TermInput { name: str, input: ui.terminal.PaneInput }
+    TermWheel { name: str, dy: f32, x: f32, y: f32 }
     /// A drag of the edge between the terminals and the code.
     TermEdge { side: bool, press: Press, x: f32, y: f32 }
     TermTick(bool)
@@ -370,6 +376,11 @@ pub enum Action {
     NewTerm(bool)
     MoveTerm(bool)
     HideTerms(bool)
+    SplitTerm(bool)
+    ShowTab(Tab)
+    FullPanel
+    ClearOutput
+    ScrollProblems(f32)
     /// The window's timer. It changes nothing; the redraw it brings shows what the driver changed.
     Tick
     Command(ycode.Cmd)
@@ -494,14 +505,14 @@ pub enum Action {
 pub enum Request {
     /// Takes back what [[State.notice]] says.
     NoticeOver
-    TermNew { side: bool, host: str }
+    TermNew { place: Dock, host: str, cwd: str }
     TermSend { name: str, bytes: Vec<u8> }
     TermSize { name: str, rows: u64, cols: u64 }
     TermEnd(str)
     TermResume(str)
     /// Asks which sessions could be resumed.
     TermsSaved
-    TermPlace { name: str, side: bool }
+    TermPlace { name: str, place: Dock }
     /// A file named in a terminal's text.
     TermFile { host: str, path: str, at: ycode.Pos }
     /// A project to open in a window of its own.
@@ -618,7 +629,6 @@ pub const TABS: f32 = 30.0
 pub const JUMP: f32 = 28.0
 pub const FIND: f32 = 34.0
 pub const STATUS: f32 = 26.0
-pub const DEBUG: f32 = 210.0
 pub const MINIMAP: f32 = 92.0
 pub const ROW: f32 = 24.0
 
@@ -663,6 +673,7 @@ pub fn State.editor_width(s: State) -> f32 {
 pub fn State.show_console(mut s: State) {
     s.show_debug = true
     s.show_low = false
+    s.tab = .Output
 }
 
 /// Whether the review has the editor's place.

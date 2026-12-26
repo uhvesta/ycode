@@ -4,8 +4,12 @@ namespace ycode
 /// One terminal's line to its session. The size waits for the pane to be laid out.
 pub struct Wire { client: hold.Client, held: std.bytes.Bytes }
 
-/// What a session's note says about where its terminal shows.
-priv const BESIDE: str = "side"
+/// A session's note holds where its terminal shows: `side` or nothing, the group and the name.
+pub fn note_of(p: Dock) -> str { "${if p.side { "side" } else { "" }}/${p.group}/${p.named}" }
+pub fn place_in(note: str) -> Dock {
+    let parts = note.split("/")
+    Dock { side: parts[0] == "side", group: if parts.len() > 1 { parts[1].clone() } else { "" }, named: if parts.len() > 2 { parts[2].clone() } else { "" } }
+}
 
 /// Saved sessions that were ended on purpose are kept this many deep.
 priv const SAVED: u64 = 20
@@ -34,18 +38,26 @@ priv fn host_of(a: hold.About) -> str { for e in a.env { if e.key == "YCODE_HOST
 /// Shows a session that runs. The line to it waits until the pane has a size: a session sends its
 /// screen in the size it is asked for.
 priv fn Driver.watch_session(mut d: Driver, a: hold.About, front: bool) {
-    d.store.send(.TermOpened { name: a.name.clone(), side: a.note == BESIDE, host: host_of(a), title: a.title.clone(), cwd: a.cwd.clone(), front })
+    d.store.send(.TermOpened { name: a.name.clone(), place: place_in(a.note), host: host_of(a), title: a.title.clone(), cwd: a.cwd.clone(), front })
 }
 
 /// Asks for a terminal here, even in a project that is on another machine.
 pub const HERE: str = "-"
 
 /// Opens a new terminal where the project is, or on `host`.
-pub fn Driver.new_term(mut d: Driver, side: bool, host: str) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Process } {
+pub fn Driver.new_term(mut d: Driver, place: Dock, host: str, from: str) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Process } {
     let own = d.store.state.far_host.clone()
     let at = if host == HERE { "" } else if host.is_empty() { own } else { host.clone() }
     let cwd = if own.is_empty() { d.store.state.root.clone() } else { std.sys.Env.var("HOME") ?? "/" }
-    let a = hold.About { name: hold.free_name(session_stem(d.store.state.project)), cwd, group: d.store.state.root.clone(), note: if side { BESIDE } else { "" }, env: [hold.Setting { key: "YCODE_TERM", value: "1" }] }
+    if at.is_empty() && !from.is_empty() && ((try std.sys.Fs.exists(from)).ok() ?? false) { cwd = from.clone() }
+    let name = hold.free_name(session_stem(d.store.state.project))
+    let spot = place.clone()
+    if spot.group.is_empty() {
+        // A name can be free again while others are still grouped under it.
+        spot.group = name.clone()
+        while d.store.state.terms.find_index({ t => t.group == spot.group }) is .Some(_) { spot.group = "${spot.group}+" }
+    }
+    let a = hold.About { name, cwd, group: d.store.state.root.clone(), note: note_of(spot), env: [hold.Setting { key: "YCODE_TERM", value: "1" }] }
     if !at.is_empty() {
         make_folders(d.far)
         a.args = remote_shell(d.far, at, a.name, if at == own { d.store.state.far_root.clone() } else { "" })
@@ -119,8 +131,7 @@ pub fn Driver.terms_due(d: Driver, now: u64) -> Option<u64> {
     let best: Option<u64> = .None
     for side in [false, true] {
         if !d.store.state.shows_terms(side) { continue }
-        let .Some(i) = d.store.state.front_term(side) else { continue }
-        if d.store.state.terms[i].due(now) is .Some(at) { best = .Some(match best { .Some(b) => lesser(b, at), .None => at }) }
+        for i in d.store.state.seen_terms(side) { if d.store.state.terms[i].due(now) is .Some(at) { best = .Some(match best { .Some(b) => lesser(b, at), .None => at }) } }
     }
     best
 }
@@ -129,8 +140,9 @@ pub fn Driver.tick_terms(mut d: Driver, now: u64) {
     d.store.state.now = now
     for side in [false, true] {
         if !d.store.state.shows_terms(side) { continue }
-        let .Some(i) = d.store.state.front_term(side) else { continue }
-        if d.store.state.terms[i].due(now) is .Some(at) && at <= now { d.store.send(.TermTick(side)) }
+        let due = false
+        for i in d.store.state.seen_terms(side) { if d.store.state.terms[i].due(now) is .Some(at) && at <= now { due = true } }
+        if due { d.store.send(.TermTick(side)) }
     }
 }
 
@@ -159,7 +171,7 @@ pub fn Driver.end_term(mut d: Driver, name: str) needs { std.sys.Env, std.sys.Un
     if d.wire(name) is .None { d.size_term(name, 24, 80) }
     if d.wire(name) is .Some(i) { d.wires[i].client.end() }
 }
-pub fn Driver.place_term(mut d: Driver, name: str, side: bool) needs { std.sys.Net } { if d.wire(name) is .Some(i) { d.wires[i].client.note(if side { BESIDE } else { "" }) } }
+pub fn Driver.place_term(mut d: Driver, name: str, place: Dock) needs { std.sys.Net } { if d.wire(name) is .Some(i) { d.wires[i].client.note(note_of(place)) } }
 
 /// The command that opens a shell on `host`, in `folder` if there is one: in a `hold` session
 /// there if it has `hold`, so that it outlives the connection too. It puts a small `ycode` command

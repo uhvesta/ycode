@@ -620,7 +620,7 @@ test "the hosts of an SSH configuration, without its patterns" {
 test "a terminal takes the keys, moves beside the code and gives them back" {
     let st = opened("one")
     st.send(.Resize { w: 1400.0, h: 900.0, scale: 2.0 })
-    st.send(.TermOpened { name: "demo-1", side: false, host: "", title: "", cwd: "/demo", front: true })
+    st.send(.TermOpened { name: "demo-1", place: Dock {}, host: "", title: "", cwd: "/demo", front: true })
     assert st.state.shows_terms(false)
     let size: Option<(u64, u64)> = .None
     while st.next_request(0) is .Some(r) { if r is .TermSize { rows, cols, .. } { size = .Some((rows, cols)) } }
@@ -640,6 +640,45 @@ test "a terminal takes the keys, moves beside the code and gives them back" {
     assert st.state.focus is .Editor
     st.send(.TermOver("demo-1"))
     assert st.state.terms.is_empty()
+}
+
+test "terminals share a place, and leave it one by one" {
+    let st = opened("one")
+    st.send(.Resize { w: 1400.0, h: 900.0, scale: 2.0 })
+    let open: fn(str, str) -> Action = { name, group => .TermOpened { name: name.clone(), place: Dock { group: group.clone() }, host: "", title: "", cwd: "/demo/$name", front: true } }
+    st.send(open("a", ""))
+    st.send(open("b", ""))
+    st.send(.PickTerm("a"))
+    while st.next_request(0) is .Some(_) {}
+    // The split is asked for in the same folder and group.
+    st.send(.Command(.Breakpoint))
+    let asked: Option<(str, str)> = .None
+    while st.next_request(0) is .Some(r) { if r is .TermNew { place, cwd, .. } { asked = .Some((place.group.clone(), cwd.clone())) } }
+    assert asked == .Some(("a", "/demo/a")) && st.state.docs[0].breakpoints.is_empty()
+    st.send(open("c", "a"))
+    assert st.state.terms[1].name == "c" && st.state.seen_terms(false) == [0, 1]
+    let wide = st.state.terms[2].pane.term.size().cols
+    st.state.now += 1_000_000_000
+    st.send(.TermTick(false))
+    assert st.state.terms[0].pane.term.size().cols < wide && st.state.terms[0].pane.term.size() == st.state.terms[1].pane.term.size()
+    // Keys go to the one chosen, and move along with ⌥⌘← and ⌥⌘→.
+    assert st.state.keyed_term() == .Some(1)
+    st.send(.Command(.Fold))
+    assert st.state.keyed_term() == .Some(0)
+    st.send(.Command(.NextTab))
+    assert st.state.keyed_term() == .Some(2)
+    st.send(.PickTerm("c"))
+    st.send(.TermOver("c"))
+    assert st.state.keyed_term() == .Some(0)
+    // The panel remembers what it showed.
+    st.send(.Command(.TogglePanel))
+    assert st.state.low_tab() is .None && st.state.focus is .Editor
+    st.send(.Command(.TogglePanel))
+    assert st.state.low_tab() is .Some(.Terminal) && st.state.keyed_term() == .Some(0)
+    st.send(.Command(.Problems))
+    assert st.state.low_tab() is .Some(.Problems) && st.state.focus is .Editor
+    assert place_in(note_of(Dock { side: true, group: "a", named: "web server" })) == (Dock { side: true, group: "a", named: "web server" })
+    assert place_in("side").side && place_in("") == (Dock {})
 }
 
 test "a line and column come off a path, and nothing else does" {
@@ -803,7 +842,7 @@ priv fn bytes_of(text: str) -> Vec<u8> {
 priv fn far_term() -> tca.Store<State, Action, Request> {
     let st = opened("")
     st.state.now = 1_000_000_000
-    add_term(mut st.state, "t", false, "box", "", "")
+    add_term(mut st.state, "t", Dock {}, "box", "", "")
     show_term(mut st.state, "t")
     st.send(.TermSaid { name: "t", bytes: bytes_of("$$ ") })
     st

@@ -89,6 +89,13 @@ pub enum Cmd {
     /// The file's symbols, to pick one from.
     Symbols
     CallHierarchy
+    SplitTerminal
+    NameTerminal
+    /// The panel at the bottom: terminals, output and problems.
+    TogglePanel
+    FullPanel
+    Problems
+    Output
     /// The file's functions, drawn with the calls between them.
     CallGraph
     /// Shows the changes since the last commit for review, or hides them.
@@ -161,6 +168,8 @@ pub fn commands() -> Vec<Command> {
         ("review", "Show or Hide Code Review", .Review), ("review_patch", "Review the Patch in This Tab", .ReviewPatch), ("review_paste", "Review a Patch from the Clipboard", .ReviewPaste),
         ("review_mode", "Review Side by Side or in One Column", .ReviewMode), ("review_one", "Review One File at a Time or All", .ReviewOne), ("review_done", "Copy Review Comments", .ReviewDone), ("submit", "", .Submit),
         ("terminal", "Show or Hide Terminals", .Terminal), ("terminal_beside", "Show or Hide Terminals Beside the Code", .TerminalBeside), ("new_terminal", "New Terminal", .NewTerminal),
+        ("split_terminal", "Split Terminal", .SplitTerminal), ("name_terminal", "Rename Terminal…", .NameTerminal), ("toggle_panel", "Show or Hide Panel", .TogglePanel),
+        ("maximize_panel", "Maximize or Restore Panel", .FullPanel), ("problems", "Show or Hide Problems", .Problems), ("output", "Show or Hide Output", .Output),
         ("move_terminal", "Move Terminal Below or Beside the Code", .MoveTerminal), ("terminals", "Open Terminal Over SSH or Resume One…", .Terminals),
     ]
     for (name, title, cmd) in rest { out.push(Command { name: name.clone(), title: title.clone(), cmd }) }

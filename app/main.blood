@@ -557,13 +557,13 @@ priv fn Driver.settle_all(mut d: Driver) needs { ts.Sys, std.sys.Fs, std.sys.Clo
 
 pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Unix, std.sys.Net } {
     match r {
-        .TermNew { side, host } => d.new_term(side, host)
+        .TermNew { place, host, cwd } => d.new_term(place, host, cwd)
         .TermResume(name) => d.resume_term(name)
         .TermsSaved => d.list_saved()
         .TermSend { name, bytes } => { d.store.state.quiet_since = 0; d.to_term(name, bytes.view_of()) }
         .TermSize { name, rows, cols } => d.size_term(name, rows, cols)
         .TermEnd(name) => d.end_term(name)
-        .TermPlace { name, side } => d.place_term(name, side)
+        .TermPlace { name, place } => d.place_term(name, place)
         .TermFile { host, path, at } => {
             let whole = if host.is_empty() { path.clone() } else { "${d.far}/$host$path" }
             if !is_host(host) && !host.is_empty() || "$path/".contains("/../") { return }
@@ -1263,6 +1263,16 @@ priv enum Win { Main }
 
 priv fn now() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() }
 
+/// The part of the window that the keys go to.
+priv fn keyed_view(s: State) -> ui.Id {
+    let window = ui.key("root").child("window")
+    if s.keyed_term() is .Some(i) {
+        let place = if s.terms[i].side { window.child("beside") } else { window.child("middle").child("panel").child("terms") }
+        return place.child("panes").child(s.terms[i].name)
+    }
+    window.child("middle").child("editor")
+}
+
 /// Runs the window until it closes. A turn draws the state, then collects input; the reducer and
 /// the driver see that input before the next turn draws. It draws only when something changed:
 /// between, it sleeps, and wakes to look at the language servers without drawing.
@@ -1280,16 +1290,13 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { std.sys.Stdio, ui.WindowHo
         for x in move calls { x.close() }
         for x in move door { x.close() }
     }
-    let editor_id = ui.key("root").child("window").child("middle").child("editor")
-    let low_id = ui.key("root").child("window").child("middle").child("below").child("pane")
-    let side_id = ui.key("root").child("window").child("beside").child("pane")
     let size = ui.app.Size { w: o.width, h: o.height }
     let typed = false
     // Which code font there is, only an open window can tell, so the first turn draws nothing.
     let measured = false
     let began = now()
     // Where the keys go, which only a message can change.
-    let keyed = editor_id
+    let keyed = keyed_view(d.store.state)
     let ime_at: (f32, f32, f32) = (0.0, 0.0, 0.0)
     let active = now()
     d.store.state.mouse = std.hot.box_new(NOWHERE)
@@ -1309,7 +1316,7 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { std.sys.Stdio, ui.WindowHo
         r.set_idle_wait_ms(wait)
         let caret = d.store.state.typing_at()
         if caret != ime_at && r.with_window(.Main, { mut w => let _ = w.set_ime_cursor(ui.ImeCursor.at(ui.Rect.new(caret.0, caret.1, 1.5, caret.2), 0, 0)) }) { ime_at = caret }
-        let moved = keyed != (match d.store.state.focus { .Terminal(true) => side_id, .Terminal(false) => low_id, _ => editor_id })
+        let moved = keyed != keyed_view(d.store.state)
         typed = false
         // `Runner.next`, a step at a time: its closures can't share the driver, which holds
         // processes. A message is acted on in full before the library asks for the view again, so
@@ -1378,7 +1385,7 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { std.sys.Stdio, ui.WindowHo
                     if msg is .TermInput { .. } { d.store.state.now = now(); typed = true }
                     d.store.send(move msg)
                     d.settle(now())
-                    keyed = match d.store.state.focus { .Terminal(true) => side_id, .Terminal(false) => low_id, _ => editor_id }
+                    keyed = keyed_view(d.store.state)
                     cmds.focus(keyed)
                     pump = r.end_on_any(slot, move cmds)
                 }
@@ -1416,6 +1423,11 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { std.sys.Stdio, ui.WindowHo
         worked = works
         if !works && quiet is .Some(at) && now() >= at { quiet = .None; d.remember_symbols(); ts.tidy() }
         look = d.watch_mouse(mut mouser, now())
+        if move r.take_slot(0) is .Some(lw) {
+            defer r.restore_slot(0, move lw)
+            let shape = d.store.state.pointer_at(lw.session.scene.eph.pointer_x, lw.session.scene.eph.pointer_y)
+            let _ = lw.sh.set_cursor(shape)
+        }
         for i in 0..door.len_linear() { d.greet(door[i], mut guests, mut calls) }
         d.hear_calls(mut calls)
         d.see_off(mut guests, false)

@@ -22,10 +22,10 @@ pub fn draw(s: State, mut v: ui.View<Action>) {
                     if s.find is .Some(f) { find_bar(s, c, f, mut v) }
                     editor(s, c, mut v)
                 }
+                low_panel(s, c, mut v)
                 status_bar(s, c, mut v)
-                if s.shows_terms(false) { terminals(s, c, false, mut v) } else if s.show_debug { debug_area(s, c, mut v) }
             }
-            if s.shows_terms(true) { terminals(s, c, true, mut v) }
+            if s.shows_terms(true) { terminals_beside(s, c, mut v) }
             if s.show_inspector { inspector(s, c, mut v) }
         }
         if s.completion is .Some(done) { completion_list(s, c, done, mut v) }
@@ -35,6 +35,43 @@ pub fn draw(s: State, mut v: ui.View<Action>) {
         if !s.notice.is_empty() { notice(s, c, mut v) }
         if s.palette is .Some(p) { palette(s, c, p, mut v) }
     }
+}
+
+/// The shape of the pointer at a place in the window.
+pub fn State.pointer_at(s: State, x: f32, y: f32) -> ui.PointerCursor {
+    if s.palette is .Some(_) || s.completion is .Some(_) || s.menu is .Some(_) || s.peek is .Some(_) { return .Default }
+    let left = if s.show_navigator { NAVIGATOR } else { 0.0 }
+    let right = left + s.editor_width()
+    // What is being dragged keeps its shape wherever the hand goes.
+    if s.dragging { return .Text }
+    if x < left || x < 0.0 || y < 0.0 { return .Default }
+    if x >= right {
+        if !s.shows_terms(true) || x >= right + s.side_room() { return .Default }
+        if y < TERM_BAR { return if x < right + 6.0 { .ResizeEW } else { .Default } }
+        return term_pointer(s, true, x - right, y - TERM_BAR)
+    }
+    let bottom = s.height - STATUS
+    let panel = bottom - s.low_room()
+    if s.low_tab() is .Some(tab) && y >= panel && y < bottom {
+        if y < panel + 6.0 { return .ResizeNS }
+        return if tab is .Terminal && y >= panel + TERM_BAR && x < right - s.list_room() { term_pointer(s, false, x - left, y - panel - TERM_BAR) } else { .Default }
+    }
+    if y >= panel || s.in_review() || s.graph is .Some(_) { return .Default }
+    let code = panel - s.editor_height()
+    if s.find is .Some(_) && y >= code - FIND && y < code { return if x >= left + 54.0 && x < right - 206.0 { .Text } else { .Default } }
+    if y < code || s.doc() is .None { return .Default }
+    // A name that ⌘ would follow is a link.
+    if s.aim is .Some(_) { return .Pointer }
+    if x >= left + s.gutter() && x < right - (if s.show_minimap { MINIMAP } else { 0.0 }) { .Text } else { .Default }
+}
+
+/// Text, unless the program there takes the mouse itself.
+priv fn term_pointer(s: State, side: bool, x: f32, y: f32) -> ui.PointerCursor {
+    let seen = s.seen_terms(side)
+    if seen.is_empty() { return .Default }
+    let (w, h) = s.term_box(side, seen.len())
+    let at = lesser(if side { (y / (h + 1.0)).to_u64() } else { (x / (w + 1.0)).to_u64() }, seen.len() - 1)
+    if s.terms[seen[at]].pane.term.modes().mouse_tracking is .None { .Text } else { .Default }
 }
 
 // ---- Toolbar
@@ -622,7 +659,7 @@ pub fn State.typing_at(s: State) -> (f32, f32, f32) {
         let top = s.toolbar() + TABS + JUMP + (if s.find is .Some(_) { FIND } else { 0.0 })
         return (left + s.gutter() + col.saturating_sub(d.across).to_f32() * s.cell(), top + row.to_f32() * lh - d.scroll, lh)
     }
-    if s.focus is .Terminal(side) { return (if side { left + s.editor_width() } else { left }, s.height - (if side { s.height * 0.5 } else { s.low_room() }), lh) }
+    if s.focus is .Terminal(side) { return (if side { left + s.editor_width() } else { left }, s.height - (if side { s.height * 0.5 } else { s.low_room() + STATUS }), lh) }
     (left + s.editor_width() * 0.5, s.toolbar() + 60.0, lh)
 }
 
@@ -647,7 +684,7 @@ priv fn status_bar(s: State, c: Chrome, mut v: ui.View<Action>) {
             fill(mut v, 44.0, 10.0, 6.0, 6.0, if live { c.ok } else { c.faint }, 3.0)
             write(mut v, 55.0, 0.0, 240.0, STATUS, server, c.dim, ink(11.0, 0))
         }
-        icon_button(mut v, "debug", .SidebarBottom, 14.0, 28.0, 20.0, if s.show_debug && !s.show_low { c.accent } else { c.dim }, c.hover, "Show or Hide Debug Area", .Command(.ToggleDebug))
+        icon_button(mut v, "debug", .SidebarBottom, 14.0, 28.0, 20.0, if s.low_tab() is .None { c.dim } else { c.accent }, c.hover, "Show or Hide Panel (⌘J)", .Command(.TogglePanel))
     }
 }
 
@@ -656,10 +693,10 @@ priv fn debugger(s: State, c: Chrome, k: Session, mut v: ui.View<Action>) {
     let t = s.colors()
     let w = s.editor_width()
     let half = (w * 0.5).round()
+    let room = s.console_room()
     let font = ink(12.0, ui.FACE_MONO)
-    v.col("debugger", ui.Box { w: .Fill, h: fixed(DEBUG), style: v.style(ui.Style { bg: .Some(t.bg), clip_children: true }) }) { mut v =>
+    v.col("debugger", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(t.bg), clip_children: true }) }) { mut v =>
         v.row("steps", ui.Box { w: .Fill, h: fixed(30.0), align: .Center, gap: 4.0, style: v.style(ui.Style { bg: .Some(c.bar) }), pad: ui.Insets { left: 8.0 } }) { mut v =>
-            rule(mut v, s, 0.0, 0.0, w, 0.5, c.line)
             rule(mut v, s, 0.0, 29.5, w, 0.5, c.line)
             let at = if !k.paused { "${s.project} is running" } else if k.frame < k.frames.len() { "${s.project}  ›  Thread ${k.thread}  ›  ${k.frame} ${k.frames[k.frame].name}" } else { "${s.project}  ›  Thread ${k.thread}" }
             write(mut v, 180.0, 0.0, w - 200.0, 30.0, fit(mut v, at, w - 210.0, ink(12.0, 0)), c.dim, ink(12.0, 0))
@@ -675,7 +712,7 @@ priv fn debugger(s: State, c: Chrome, k: Session, mut v: ui.View<Action>) {
                 let rows = k.visible()
                 for r in 0..rows.len() {
                     let y = 4.0 + r.to_f32() * 18.0 - s.debug_scroll
-                    if y < -18.0 || y > DEBUG { continue }
+                    if y < -18.0 || y > room { continue }
                     let x = k.variables[rows[r]].clone()
                     let left = 24.0 + x.depth.to_f32() * 14.0
                     v.col("at${x.id}", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: if y > 0.0 { y } else { 0.0 } } }) { mut v =>
@@ -695,14 +732,14 @@ priv fn debugger(s: State, c: Chrome, k: Session, mut v: ui.View<Action>) {
                     }
                 }
                 if rows.is_empty() { write(mut v, 24.0, 6.0, half - 30.0, 18.0, if k.paused { "No variables here" } else { "Variables show when the program is paused" }, c.faint, ink(12.0, 0)) }
-                fill(mut v, half - 0.5, 0.0, 0.5, DEBUG, c.line, 0.0)
+                fill(mut v, half - 0.5, 0.0, 0.5, room, c.line, 0.0)
                 v.spacer("fill", .Fill, .Fill)
             }
             v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.ScrollVariables(dy)), _ => .Pass } }
             v.stack("console", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
                 for i in 0..s.console.len() {
                     let y = 6.0 + i.to_f32() * 17.0 - s.console_scroll
-                    if y < -17.0 || y > DEBUG { continue }
+                    if y < -17.0 || y > room { continue }
                     write(mut v, 10.0, y, w - half - 14.0, 17.0, s.console[i], if s.console[i].starts_with("$$ ") { t.colors[T_COMMENT] } else { t.colors[T_PLAIN] }, font)
                 }
                 v.spacer("fill", .Fill, .Fill)
@@ -712,27 +749,21 @@ priv fn debugger(s: State, c: Chrome, k: Session, mut v: ui.View<Action>) {
     }
 }
 
-priv fn debug_area(s: State, c: Chrome, mut v: ui.View<Action>) {
+pub fn debug_area(s: State, c: Chrome, mut v: ui.View<Action>) {
     let t = s.colors()
     let w = s.editor_width()
     let bg = v.style(ui.Style { bg: .Some(t.bg), clip_children: true })
     if s.debug is .Some(k) { debugger(s, c, k, mut v); return }
-    v.stack("console", ui.Box { w: .Fill, h: fixed(DEBUG), style: bg }) { mut v =>
-        rule(mut v, s, 0.0, 0.0, w, 0.5, c.line)
+    v.stack("console", ui.Box { w: .Fill, h: .Fill, style: bg }) { mut v =>
         let font = ink(12.0, ui.FACE_MONO)
         for i in 0..s.console.len() {
             let y = 8.0 + i.to_f32() * 17.0 - s.console_scroll
-            if y < -17.0 || y > DEBUG - 28.0 { continue }
+            if y < -17.0 || y > s.console_room() { continue }
             let line = s.console[i].clone()
             let color = if line.starts_with("$ ") { t.colors[T_COMMENT] } else if line.contains("error") || line.contains("FAIL") { c.error } else { t.colors[T_PLAIN] }
             write(mut v, 12.0, y, w - 20.0, 17.0, line, color, font)
         }
-        fill(mut v, 0.0, DEBUG - 28.0, w, 28.0, c.bar, 0.0)
-        rule(mut v, s, 0.0, DEBUG - 28.0, w, 0.5, c.line)
-        write(mut v, 12.0, DEBUG - 28.0, 200.0, 28.0, "All Output", c.dim, ink(11.0, 0))
-        v.col("tools", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .End, pad: ui.Insets { right: 6.0, bottom: 4.0 } }) { mut v =>
-            icon_button(mut v, "clear", .Trash, 13.0, 26.0, 20.0, c.dim, c.hover, "Clear Console", .Command(.ClearConsole))
-        }
+        if s.console.is_empty() { write(mut v, 16.0, 8.0, w - 30.0, 20.0, "What Build, Run and Test print shows here.", c.dim, ink(12.0, 0)) }
     }
     v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.ScrollConsole(dy)), _ => .Pass } }
 }

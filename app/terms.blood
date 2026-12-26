@@ -1,6 +1,14 @@
-/// Terminals, at the bottom of the window or beside the code. The programs run in `hold`
+/// The panel at the bottom of the window, and terminals there or beside the code. The programs run in `hold`
 /// sessions, which outlive the window; here is only what shows of them.
 namespace ycode
+
+/// Where a terminal shows, and what it is called there. Its session keeps this.
+@derive(Eq, Show)
+pub struct Dock { pub side: bool = false, pub group: str = "", pub named: str = "" }
+
+/// What the panel at the bottom can show.
+@derive(Copy, Eq, Show)
+pub enum Tab { Problems, Output, Terminal }
 
 /// One terminal.
 pub struct Term {
@@ -9,6 +17,10 @@ pub struct Term {
     pub title: str
     /// Beside the code instead of below it.
     pub side: bool
+    /// Terminals of one group share their place, next to each other.
+    pub group: str
+    /// What the user calls it, if anything.
+    pub named: str = ""
     /// The machine it was opened on, or "" for this one.
     pub host: str = ""
     pub cwd: str = ""
@@ -26,7 +38,9 @@ pub struct Term {
 priv fn Term.sent(mut t: Term, bytes: [u8], now: u64) { t.ahead.typed(t.pane, bytes, now) }
 priv fn Term.heard(mut t: Term, now: u64) { t.ahead.heard(t.pane, now) }
 
-pub const TERM_BAR: f32 = 28.0
+pub const TERM_BAR: f32 = 32.0
+/// The list of terminals at the right of the panel, once there are several.
+const TERM_LIST: f32 = 172.0
 priv const PAD: f32 = 6.0
 
 /// What a program asked its editor to open, with [[ASK_OPEN]].
@@ -80,6 +94,33 @@ pub fn State.front_term(s: State, side: bool) -> Option<u64> {
     first
 }
 
+/// The terminals that share terminal `i`'s place.
+pub fn State.group_of(s: State, i: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for k in 0..s.terms.len() { if s.terms[k].side == s.terms[i].side && s.terms[k].group == s.terms[i].group { out.push(k) } }
+    out
+}
+
+/// The terminals that can be seen at the side or at the bottom.
+pub fn State.seen_terms(s: State, side: bool) -> Vec<u64> {
+    if !s.shows_terms(side) { return [] }
+    match s.front_term(side) { .Some(i) => s.group_of(i), .None => [] }
+}
+
+/// The first terminal of each group.
+priv fn State.groups(s: State, side: bool) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for k in 0..s.terms.len() {
+        if s.terms[k].side == side && out.find_index({ o => s.terms[o].group == s.terms[k].group }) is .None { out.push(k) }
+    }
+    out
+}
+
+/// What the panel at the bottom shows, if it is open.
+pub fn State.low_tab(s: State) -> Option<Tab> {
+    if s.shows_terms(false) { .Some(.Terminal) } else if !s.show_debug { .None } else if s.tab is .Problems { .Some(.Problems) } else { .Some(.Output) }
+}
+
 /// The terminal that gets the keys.
 pub fn State.keyed_term(s: State) -> Option<u64> { if s.focus is .Terminal(side) && s.shows_terms(side) { s.front_term(side) } else { .None } }
 
@@ -93,13 +134,34 @@ pub fn State.side_room(s: State) -> f32 {
 }
 
 pub fn State.low_room(s: State) -> f32 {
-    if !s.shows_terms(false) { return if s.show_debug { DEBUG } else { 0.0 } }
-    let most = s.height - s.toolbar() - TABS - JUMP - STATUS - 100.0
+    if s.low_tab() is .None { 0.0 } else { s.low_size() }
+}
+
+/// How high the panel at the bottom is when it is open.
+priv fn State.low_size(s: State) -> f32 {
+    let all = s.height - s.toolbar() - TABS - JUMP - STATUS
+    if s.low_full && all > 90.0 { return all }
+    let most = all - 100.0
     if s.low_height < most { s.low_height } else if most > 90.0 { most } else { 90.0 }
 }
 
-priv fn State.term_box(s: State, side: bool) -> (f32, f32) {
-    if side { (s.side_room() - 1.0, s.height - TERM_BAR) } else { (s.editor_width(), s.low_room() - TERM_BAR) }
+/// The room for lines of output, which the debugger's buttons share.
+pub fn State.console_room(s: State) -> f32 { s.low_inside() - (if s.debug is .Some(_) { 30.0 } else { 0.0 }) }
+
+/// The room in it under its tabs.
+pub fn State.low_inside(s: State) -> f32 { s.low_size() - TERM_BAR }
+
+pub fn State.list_room(s: State) -> f32 {
+    let n: u64 = 0
+    for t in s.terms { if !t.side { n += 1 } }
+    if n > 1 && s.editor_width() > 460.0 { TERM_LIST } else { 0.0 }
+}
+
+/// The room of one of `n` terminals that share a place: beside each other at the bottom, and one
+/// above the other at the side.
+pub fn State.term_box(s: State, side: bool, n: u64) -> (f32, f32) {
+    if side { return (s.side_room() - 1.0, ((s.height - TERM_BAR) / n.to_f32()).floor() - (if n > 1 { 1.0 } else { 0.0 })) }
+    (((s.editor_width() - s.list_room()) / n.to_f32()).floor() - (if n > 1 { 1.0 } else { 0.0 }), s.low_room() - TERM_BAR)
 }
 
 // ---- Reducing
@@ -133,22 +195,23 @@ priv fn new_pane(s: State) -> ui.terminal.PaneState {
 pub fn fit_terms(mut s: State, mut fx: tca.Effect<Action, Request>) {
     if s.focus is .Terminal(side) && !s.shows_terms(side) { s.focus = .Editor }
     for side in [false, true] {
-        if !s.shows_terms(side) { continue }
-        let .Some(i) = s.front_term(side) else { continue }
-        let (w, h) = s.term_box(side)
+        let seen = s.seen_terms(side)
+        for i in seen {
+        let (w, h) = s.term_box(side, seen.len())
         let across = s.advance * s.scale
         let cell = cell_of(s)
         if s.terms[i].fitted_size != s.font_size || s.terms[i].fitted_cell != across { s.terms[i].fitted_size = s.font_size; s.terms[i].fitted_cell = across; s.terms[i].pane.set_metrics(cell, s.font_size) }
         let want = cell.grid_for(w, h)
         if s.terms[i].ahead.is_clear() { s.terms[i].ahead.look = .Some((colours_for(s.colors()), s.colors().dark)) }
         // Only what has the keys has a blinking cursor.
-        let keyed = s.focus == .Terminal(side) && s.palette is .None
+        let keyed = s.palette is .None && s.keyed_term() == .Some(i)
         if s.terms[i].pane.focused != keyed { act(mut s, i, .Focus(keyed), mut fx) }
         if s.terms[i].asked == .Some(want) { continue }
         let first = s.terms[i].asked is .None
         s.terms[i].asked = .Some(want)
         act(mut s, i, .Resize { width_pt: w, height_pt: h }, mut fx)
         if first { tick_term(mut s, i, s.now + 100_000_000, mut fx) }
+        }
     }
 }
 
@@ -205,15 +268,22 @@ pub fn term_said(mut s: State, name: str, bytes: Vec<u8>, mut fx: tca.Effect<Act
 pub fn show_term(mut s: State, name: str) {
     let .Some(i) = s.term(name) else { return }
     let side = s.terms[i].side
-    if side { s.front_side = name.clone(); s.show_side = true } else { s.front_low = name.clone(); s.show_low = true; s.show_debug = false }
+    if side { s.front_side = name.clone(); s.show_side = true } else { s.front_low = name.clone(); s.show_low = true; s.show_debug = false; s.tab = .Terminal }
     s.palette = .None
     s.focus = .Terminal(side)
 }
 
-pub fn add_term(mut s: State, name: str, side: bool, host: str, title: str, cwd: str) {
+pub fn add_term(mut s: State, name: str, place: Dock, host: str, title: str, cwd: str) {
     if !(s.term(name) is .None) { return }
     let pane = new_pane(s)
-    s.terms.push(Term { name: name.clone(), title: title.clone(), side, host: host.clone(), cwd: cwd.clone(), pane })
+    let Dock { side, group, named } = place.clone()
+    if group.is_empty() { group = name.clone() }
+    // Beside the others of its group.
+    let at = s.terms.len()
+    for k in 0..s.terms.len() { if s.terms[k].side == side && s.terms[k].group == group { at = k + 1 } }
+    s.terms.push(Term { name: name.clone(), title: title.clone(), side, group, named, host: host.clone(), cwd: cwd.clone(), pane })
+    let k = s.terms.len() - 1
+    while k > at { s.terms.swap(k, k - 1); k -= 1 }
 }
 
 /// Takes terminal `name` off the window. Its session is the driver's to end.
@@ -221,13 +291,21 @@ pub fn drop_term(mut s: State, name: str) {
     let .Some(i) = s.term(name) else { return }
     let side = s.terms[i].side
     let had = s.keyed_term() == .Some(i)
+    if s.front_term(side) == .Some(i) {
+        // The one next to it takes over, from its group if it has others.
+        let near = s.group_of(i)
+        if near.len() < 2 { near.clear(); for k in 0..s.terms.len() { if s.terms[k].side == side { near.push(k) } } }
+        let at = near.find_index({ k => k == i }) ?? 0
+        let next = if at > 0 { near[at - 1] } else if near.len() > 1 { near[1] } else { i }
+        if side { s.front_side = s.terms[next].name.clone() } else { s.front_low = s.terms[next].name.clone() }
+    }
     let _ = try s.terms.remove(i)
     if had { s.focus = if s.front_term(side) is .None { .Editor } else { .Terminal(side) } }
 }
 
 /// The key for the terminals at the bottom or at the side: shows them, goes to them, or hides them.
 pub fn toggle_terms(mut s: State, side: bool, mut fx: tca.Effect<Action, Request>) {
-    if s.front_term(side) is .None { fx.run(.TermNew { side, host: "" }); return }
+    if s.front_term(side) is .None { fx.run(.TermNew { place: Dock { side }, host: "", cwd: "" }); return }
     let on = s.shows_terms(side)
     if on && s.focus is .Terminal(here) && here == side {
         if side { s.show_side = false } else { s.show_low = false }
@@ -237,11 +315,54 @@ pub fn toggle_terms(mut s: State, side: bool, mut fx: tca.Effect<Action, Request
     if s.front_term(side) is .Some(i) { show_term(mut s, s.terms[i].name.clone()) }
 }
 
-/// Moves the terminal that has the keys to the other place.
+/// Opens another terminal next to the one on show, on the same machine and in the same folder.
+pub fn split_term(mut s: State, side: bool, mut fx: tca.Effect<Action, Request>) {
+    let .Some(i) = s.front_term(side) else { fx.run(.TermNew { place: Dock { side }, host: "", cwd: "" }); return }
+    let host = if s.terms[i].host.is_empty() && !s.far_host.is_empty() { HERE } else { s.terms[i].host.clone() }
+    fx.run(.TermNew { place: Dock { side, group: s.terms[i].group.clone() }, host, cwd: if s.terms[i].host.is_empty() { s.terms[i].cwd.clone() } else { "" } })
+}
+
+/// Opens or closes the panel at the bottom, with what it showed last.
+pub fn toggle_panel(mut s: State, mut fx: tca.Effect<Action, Request>) {
+    let tab = s.tab
+    if s.low_tab() is .None { show_tab(mut s, tab, mut fx) } else { hide_panel(mut s) }
+}
+
+pub fn hide_panel(mut s: State) {
+    s.show_low = false
+    s.show_debug = false
+    s.low_full = false
+    if s.focus is .Terminal(false) { s.focus = .Editor }
+}
+
+pub fn show_tab(mut s: State, tab: Tab, mut fx: tca.Effect<Action, Request>) {
+    match tab {
+        .Terminal => if s.front_term(false) is .Some(i) { show_term(mut s, s.terms[i].name.clone()) } else { fx.run(.TermNew { place: Dock {}, host: "", cwd: "" }) }
+        _ => {
+            s.show_console()
+            s.tab = tab
+            if s.focus is .Terminal(false) { s.focus = .Editor }
+        }
+    }
+}
+
+/// Gives the terminal that was last used a name of its own, or its program's again for "".
+pub fn name_term(mut s: State, to: str, mut fx: tca.Effect<Action, Request>) {
+    let .Some(i) = s.term(s.naming) else { return }
+    s.terms[i].named = std.text.replace(to.trim(), "/", " ")
+    fx.run(.TermPlace { name: s.terms[i].name.clone(), place: dock_of(s.terms[i]) })
+    show_term(mut s, s.terms[i].name.clone())
+}
+
+pub fn dock_of(t: Term) -> Dock { Dock { side: t.side, group: t.group.clone(), named: t.named.clone() } }
+
+/// Moves the terminal that has the keys, and those it shares its place with, to the other place.
 pub fn move_term(mut s: State, mut fx: tca.Effect<Action, Request>) {
     let .Some(i) = s.keyed_term() else { return }
-    s.terms[i].side = !s.terms[i].side
-    fx.run(.TermPlace { name: s.terms[i].name.clone(), side: s.terms[i].side })
+    for k in s.group_of(i) {
+        s.terms[k].side = !s.terms[k].side
+        fx.run(.TermPlace { name: s.terms[k].name.clone(), place: dock_of(s.terms[k]) })
+    }
     show_term(mut s, s.terms[i].name.clone())
 }
 
@@ -261,12 +382,19 @@ pub fn term_command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>)
         }
         .CloseTab => fx.send(.CloseTerm(s.terms[i].name.clone()))
         .NextTab | .PrevTab => {
-            let here: Vec<u64> = []
-            for k in 0..s.terms.len() { if s.terms[k].side == side { here.push(k) } }
-            let at = here.find_index({ k => k == i }) ?? 0
+            let here = s.groups(side)
+            let at = here.find_index({ k => s.terms[k].group == s.terms[i].group }) ?? 0
             let to = if cmd is .NextTab { (at + 1) % here.len() } else { (at + here.len() - 1) % here.len() }
             show_term(mut s, s.terms[here[to]].name.clone())
         }
+        // The keys that fold code go from one to the next here, and the one for breakpoints splits.
+        .Fold | .Unfold => {
+            let here = s.group_of(i)
+            let at = here.find_index({ k => k == i }) ?? 0
+            let to = if cmd is .Unfold { (at + 1) % here.len() } else { (at + here.len() - 1) % here.len() }
+            show_term(mut s, s.terms[here[to]].name.clone())
+        }
+        .Breakpoint | .SplitTerminal => split_term(mut s, side, mut fx)
         // A host that embeds the editor sends keys as commands.
         .Newline => press(mut s, i, .Enter, mut fx)
         .Tab => press(mut s, i, .Tab, mut fx)
@@ -322,67 +450,230 @@ pub fn term_input(e: ui.InputEvent, cell: ui.terminal.CellMetrics, size: vt.Grid
 
 // ---- Drawing
 
-/// The terminals at the bottom, or beside the code.
-pub fn terminals(s: State, c: Chrome, side: bool, mut v: ui.View<Action>) {
-    let .Some(front) = s.front_term(side) else { return }
-    let w = if side { s.side_room() } else { s.editor_width() }
-    let h = if side { s.height } else { s.low_room() }
-    let bg = v.style(ui.Style { bg: .Some(s.colors().bg), clip_children: true })
-    v.col(if side { "beside" } else { "below" }, ui.Box { w: fixed(w), h: fixed(h), style: bg, pad: ui.Insets { left: if side { 1.0 } else { 0.0 } } }) { mut v =>
-        if side { fill(mut v, 0.0, 0.0, 1.0, h, c.line, 0.0) }
-        let bar = v.style(ui.Style { bg: .Some(c.bar), clip_children: true })
-        v.row("bar", ui.Box { w: .Fill, h: fixed(TERM_BAR), align: .Center, style: bar, pad: ui.Insets { left: 6.0, right: 6.0 }, gap: 2.0 }) { mut v =>
+/// The panel at the bottom: its tabs, and what the chosen one shows.
+pub fn low_panel(s: State, c: Chrome, mut v: ui.View<Action>) {
+    let .Some(tab) = s.low_tab() else { return }
+    let w = s.editor_width()
+    v.col("panel", ui.Box { w: .Fill, h: fixed(s.low_room()), style: v.style(ui.Style { bg: .Some(s.colors().bg), clip_children: true }) }) { mut v =>
+        v.row("bar", ui.Box { w: .Fill, h: fixed(TERM_BAR), align: .Center, style: v.style(ui.Style { bg: .Some(s.colors().bg), clip_children: true }), pad: ui.Insets { left: 8.0, right: 8.0 }, gap: 2.0 }) { mut v =>
             rule(mut v, s, 0.0, 0.0, w, 0.5, c.line)
-            rule(mut v, s, 0.0, TERM_BAR - 0.5, w, 0.5, c.line)
-            let n: u64 = 0
-            for t in s.terms { if t.side == side { n += 1 } }
-            let each = lesser_f((w - 110.0) / n.to_f32(), 190.0)
-            for i in 0..s.terms.len() {
-                if s.terms[i].side != side { continue }
-                let on = i == front
-                let name = s.terms[i].name.clone()
-                let style = v.style(ui.Style { bg: if on { .Some(c.pill) } else { .None }, hover_bg: if on { .None } else { .Some(c.hover) }, radius: 5.0 })
-                v.row(name, ui.Box { w: fixed(each), h: fixed(20.0), align: .Center, style, pad: ui.Insets { left: 6.0, right: 4.0 } }) { mut v =>
-                    let font = ink(11.0, if on { 1 } else { 0 })
-                    write(mut v, 6.0, 0.0, 16.0, 20.0, "›_", if s.terms[i].host.is_empty() { c.accent } else { c.ok }, ink(9.0, 4))
-                    let label = term_label(s, i)
-                    write(mut v, 22.0, 0.0, each - 40.0, 20.0, fit(mut v, label, each - 44.0, font), if s.terms[i].over { c.faint } else if on { c.text } else { c.dim }, font)
+            let (errors, warnings) = s.issue_counts()
+            let kinds: Vec<(Tab, str, str)> = [(.Problems, "Problems", "⇧⌘M"), (.Output, if s.debug is .Some(_) { "Debug Console" } else { "Output" }, "⇧⌘U"), (.Terminal, "Terminal", "⌃`")]
+            for (kind, title, _) in kinds {
+                let on = kind == tab
+                let font = ink(12.0, if on { 1 } else { 0 })
+                let count = if kind is .Problems && errors + warnings > 0 { "${errors + warnings}" } else { "" }
+                let tw = v.measure_text(title, font)
+                let cw = if count.is_empty() { 0.0 } else { v.measure_text(count, ink(10.0, 1)) + 10.0 }
+                let all = tw + 18.0 + (if cw > 0.0 { cw + 6.0 } else { 0.0 })
+                v.row(title, ui.Box { w: fixed(all), h: .Fill, style: v.style(ui.Style { hover_bg: if on { .None } else { .Some(c.hover) }, radius: 5.0 }) }) { mut v =>
+                    write(mut v, 9.0, 0.0, tw + 4.0, TERM_BAR, title, if on { c.text } else { c.dim }, font)
+                    if cw > 0.0 {
+                        fill(mut v, 14.0 + tw, 8.5, cw, 15.0, if errors > 0 { c.error } else { c.pill }, 7.5)
+                        write_center(mut v, 14.0 + tw, 8.5, cw, 15.0, count, if errors > 0 { WHITE } else { c.text }, 10.0, 1)
+                    }
+                    if on { fill(mut v, 9.0, TERM_BAR - 2.0, all - 18.0, 2.0, c.accent, 0.0) }
                     v.spacer("pad", fixed(1.0), .Fill)
-                    v.space()
-                    if on { icon_button(mut v, "x", .Close, 8.0, 16.0, 16.0, c.dim, c.hover, "End Terminal", .CloseTerm(name.clone())) }
                 }
-                v.on_click(.PickTerm(name))
-                v.describe(0, term_label(s, i))
+                v.on_click(.ShowTab(kind))
+                v.describe(0, title)
             }
-            icon_button(mut v, "new", .Plus, 12.0, 22.0, 20.0, c.dim, c.hover, "New Terminal", .NewTerm(side))
             v.space()
-            icon_button(mut v, "move", if side { .SidebarBottom } else { .SidebarRight }, 13.0, 26.0, 20.0, c.dim, c.hover, if side { "Move to the Bottom" } else { "Move Beside the Code" }, .MoveTerm(side))
-            icon_button(mut v, "hide", .Down, 11.0, 24.0, 20.0, c.dim, c.hover, "Hide Terminals; They Keep Running", .HideTerms(side))
+            if tab is .Terminal { term_tools(s, c, false, mut v) } else if tab is .Output { icon_button(mut v, "clear", .Trash, 13.0, 26.0, 22.0, c.dim, c.hover, "Clear Output", .ClearOutput) }
+            icon_button(mut v, "full", if s.low_full { .ChevronDown } else { .ChevronUp }, 12.0, 26.0, 22.0, c.dim, c.hover, if s.low_full { "Restore Panel Size" } else { "Maximize Panel" }, .FullPanel)
+            icon_button(mut v, "hide", .Close, 11.0, 26.0, 22.0, c.dim, c.hover, "Hide Panel; Terminals Keep Running", .HideTerms(false))
         }
-        let held = s.term_grip is .Some(_)
-        v.on_input { move e =>
-            // The bar's bare part drags the edge.
-            match e.kind { .Move if !held => .Pass, .Down { .. } if !side => .Send(.TermEdge { side, press: .Down { clicks: 1, how: .Plain }, x: 0.0, y: e.y }), .Move if !side => .Send(.TermEdge { side, press: .Drag, x: 0.0, y: e.y }), .Up { .. } if !side => .Send(.TermEdge { side, press: .Up, x: 0.0, y: e.y }), _ => .Pass }
-        }
-        v.stack("pane", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
-            ui.terminal.view_pane(s.terms[front].pane, mut v)
-            draw_ahead(s.terms[front].ahead, s.terms[front].pane, mut v)
-        }
-        let cell = cell_of(s)
-        let size = s.terms[front].pane.term.size()
-        // Every message draws, so a mouse that only passes over says nothing, unless the program
-        // follows it or the pane marks links under it.
-        let follows = !(s.terms[front].pane.drag is .None) || !(s.terms[front].pane.term.modes().mouse_tracking is .None) || !(s.terms[front].pane.hover is .None)
-        v.on_input { move e =>
-            if e.kind is .Move && !follows && !e.mods.cmd { return .Pass }
-            if e.kind is .Wheel { dy, .. } { return .Send(.TermWheel { side, dy, x: e.x, y: e.y }) }
-            match term_input(e, cell, size) { .Some(input) => .Send(.TermInput { side, input }), .None => .Pass }
+        edge(s, false, mut v)
+        match tab {
+            .Problems => problems(s, c, mut v)
+            .Output => debug_area(s, c, mut v)
+            .Terminal => v.row("terms", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                panes(s, c, false, mut v)
+                if s.list_room() > 0.0 { term_list(s, c, mut v) }
+            }
         }
     }
 }
 
+/// The bar's bare part drags the edge, and twice there gives the bottom all the room.
+priv fn edge(s: State, side: bool, mut v: ui.View<Action>) {
+    let held = s.term_grip is .Some(_)
+    v.on_input { move e =>
+        match e.kind {
+            .Move if !held => .Pass
+            .Down { clicks, .. } => if clicks == 2 && !side { .Send(.FullPanel) } else { .Send(.TermEdge { side, press: .Down { clicks: 1, how: .Plain }, x: e.x, y: e.y }) }
+            .Move => .Send(.TermEdge { side, press: .Drag, x: e.x, y: e.y })
+            .Up { .. } => .Send(.TermEdge { side, press: .Up, x: e.x, y: e.y })
+            _ => .Pass
+        }
+    }
+}
+
+/// What can be done with terminals: another, one next to this, the other place, and the end.
+priv fn term_tools(s: State, c: Chrome, side: bool, mut v: ui.View<Action>) {
+    icon_button(mut v, "new", .Plus, 13.0, 26.0, 22.0, c.dim, c.hover, "New Terminal (⌃⇧`)", .NewTerm(side))
+    icon_button(mut v, "more", .ChevronDown, 9.0, 16.0, 22.0, c.dim, c.hover, "Over SSH, or One From Before", .Command(.Terminals))
+    icon_button(mut v, "split", if side { .SplitDown } else { .Split }, 14.0, 26.0, 22.0, c.dim, c.hover, "Split Terminal (⌘\\)", .SplitTerm(side))
+    icon_button(mut v, "move", if side { .SidebarBottom } else { .SidebarRight }, 14.0, 26.0, 22.0, c.dim, c.hover, if side { "Move to the Bottom" } else { "Move Beside the Code" }, .MoveTerm(side))
+    if s.front_term(side) is .Some(i) { icon_button(mut v, "end", .Trash, 13.0, 26.0, 22.0, c.dim, c.hover, "Kill Terminal (⌘W)", .CloseTerm(s.terms[i].name.clone())) }
+}
+
+/// The terminals that share the place on show.
+priv fn panes(s: State, c: Chrome, side: bool, mut v: ui.View<Action>) {
+    let seen = s.seen_terms(side)
+    let (w, h) = s.term_box(side, seen.len())
+    let lines: Option<ui.Color> = if seen.len() > 1 { .Some(c.line) } else { .None }
+    let room = ui.Box { w: fixed(if side { w } else { s.editor_width() - s.list_room() }), h: .Fill, style: v.style(ui.Style { bg: lines, clip_children: true }), gap: 1.0 }
+    if side { v.col("panes", room) { mut v => for i in seen { pane(s, c, i, w, h, seen.len() > 1, mut v) } } } else { v.row("panes", room) { mut v => for i in seen { pane(s, c, i, w, h, seen.len() > 1, mut v) } } }
+}
+
+priv fn pane(s: State, c: Chrome, i: u64, w: f32, h: f32, shared: bool, mut v: ui.View<Action>) {
+    let cell = cell_of(s)
+    v.stack(s.terms[i].name, ui.Box { w: fixed(w), h: fixed(h), style: v.style(ui.Style { bg: .Some(s.colors().bg), clip_children: true }) }) { mut v =>
+        ui.terminal.view_pane(s.terms[i].pane, mut v)
+        draw_ahead(s.terms[i].ahead, s.terms[i].pane, mut v)
+        // With others next to it, the one that gets the keys has a line at its top.
+        if shared && s.keyed_term() == .Some(i) { fill(mut v, 0.0, 0.0, w, 1.0, c.accent, 0.0) }
+    }
+    let size = s.terms[i].pane.term.size()
+    let name = s.terms[i].name.clone()
+    // Every message draws, so a mouse that only passes over says nothing, unless the program
+    // follows it or the pane marks links under it.
+    let follows = !(s.terms[i].pane.drag is .None) || !(s.terms[i].pane.term.modes().mouse_tracking is .None) || !(s.terms[i].pane.hover is .None)
+    v.on_input { move e =>
+        if e.kind is .Move && !follows && !e.mods.cmd { return .Pass }
+        if e.kind is .Wheel { dy, .. } { return .Send(.TermWheel { name: name.clone(), dy, x: e.x, y: e.y }) }
+        match term_input(e, cell, size) { .Some(input) => .Send(.TermInput { name: name.clone(), input }), .None => .Pass }
+    }
+}
+
+/// Every terminal of the panel, those that share a place joined by a line.
+priv fn term_list(s: State, c: Chrome, mut v: ui.View<Action>) {
+    let front = s.front_term(false)
+    v.col("list", ui.Box { w: fixed(TERM_LIST), h: .Fill, style: v.style(ui.Style { bg: .Some(s.colors().bg), clip_children: true }), pad: ui.Insets { left: 1.0, top: 4.0 } }) { mut v =>
+        fill(mut v, 0.0, 0.0, 1.0, s.height, c.line, 0.0)
+        for i in 0..s.terms.len() {
+            if s.terms[i].side { continue }
+            let on = front == .Some(i)
+            let name = s.terms[i].name.clone()
+            v.row(name, ui.Box { w: .Fill, h: fixed(23.0), align: .Center, style: v.style(ui.Style { bg: if on { .Some(c.pill) } else { .None }, hover_bg: if on { .None } else { .Some(c.hover) } }), pad: ui.Insets { right: 6.0 } }) { mut v =>
+                let mates = s.group_of(i)
+                let left: f32 = if mates.len() > 1 { 26.0 } else { 10.0 }
+                if mates.len() > 1 {
+                    let first = mates[0] == i
+                    let last = mates[mates.len() - 1] == i
+                    fill(mut v, 13.0, if first { 11.0 } else { 0.0 }, 1.0, if first || last { 12.0 } else { 23.0 }, c.faint, 0.0)
+                    fill(mut v, 13.0, 11.0, 8.0, 1.0, c.faint, 0.0)
+                }
+                write(mut v, left, 0.0, 16.0, 23.0, "›_", if s.terms[i].host.is_empty() { c.accent } else { c.ok }, ink(9.0, 4))
+                let font = ink(12.0, 0)
+                let room = TERM_LIST - left - 18.0 - (if on { 28.0 } else { 8.0 })
+                write(mut v, left + 17.0, 0.0, room, 23.0, fit(mut v, term_label(s, i), room - 4.0, font), if on { c.text } else { c.dim }, font)
+                v.spacer("pad", fixed(1.0), .Fill)
+                v.space()
+                if on { icon_button(mut v, "x", .Trash, 11.0, 20.0, 18.0, c.dim, c.hover, "Kill Terminal", .CloseTerm(name.clone())) }
+            }
+            v.on_click(.PickTerm(name))
+            v.describe(0, term_label(s, i))
+        }
+    }
+}
+
+/// The terminals beside the code.
+pub fn terminals_beside(s: State, c: Chrome, mut v: ui.View<Action>) {
+    let .Some(front) = s.front_term(true) else { return }
+    let w = s.side_room()
+    v.col("beside", ui.Box { w: fixed(w), h: .Fill, style: v.style(ui.Style { bg: .Some(s.colors().bg), clip_children: true }), pad: ui.Insets { left: 1.0 } }) { mut v =>
+        fill(mut v, 0.0, 0.0, 1.0, s.height, c.line, 0.0)
+        v.row("bar", ui.Box { w: .Fill, h: fixed(TERM_BAR), align: .Center, style: v.style(ui.Style { bg: .Some(c.bar), clip_children: true }), pad: ui.Insets { left: 6.0, right: 6.0 }, gap: 2.0 }) { mut v =>
+            rule(mut v, s, 0.0, TERM_BAR - 0.5, w, 0.5, c.line)
+            let heads = s.groups(true)
+            let each = lesser_f((w - 160.0) / heads.len().to_f32(), 170.0)
+            for i in heads {
+                let mates = s.group_of(i)
+                let on = mates.contains(front)
+                let label = term_label(s, if on { front } else { i })
+                if mates.len() > 1 { label = "$label +${mates.len() - 1}" }
+                v.row(s.terms[i].name, ui.Box { w: fixed(each), h: fixed(22.0), align: .Center, style: v.style(ui.Style { bg: if on { .Some(c.pill) } else { .None }, hover_bg: if on { .None } else { .Some(c.hover) }, radius: 5.0 }) }) { mut v =>
+                    let font = ink(11.5, if on { 1 } else { 0 })
+                    write(mut v, 6.0, 0.0, 16.0, 22.0, "›_", if s.terms[i].host.is_empty() { c.accent } else { c.ok }, ink(9.0, 4))
+                    write(mut v, 22.0, 0.0, each - 26.0, 22.0, fit(mut v, label, each - 30.0, font), if on { c.text } else { c.dim }, font)
+                    v.spacer("pad", fixed(1.0), .Fill)
+                }
+                v.on_click(.PickTerm(s.terms[i].name.clone()))
+                v.describe(0, label)
+            }
+            v.space()
+            term_tools(s, c, true, mut v)
+            icon_button(mut v, "hide", .Close, 11.0, 24.0, 22.0, c.dim, c.hover, "Hide; They Keep Running", .HideTerms(true))
+        }
+        edge(s, true, mut v)
+        panes(s, c, true, mut v)
+    }
+}
+
+/// Every error and warning, a line each, under its file.
+priv fn problems(s: State, c: Chrome, mut v: ui.View<Action>) {
+    let w = s.editor_width()
+    let h = s.low_inside()
+    v.col("problems", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        if s.diagnostics.len() == 0 { write(mut v, 16.0, 8.0, w - 30.0, 20.0, "No problems have been found in the project.", c.dim, ink(12.0, 0)) }
+        let paths = s.diagnostics.keys_view()
+        let lists = s.diagnostics.values_view()
+        let y = 4.0 - s.problem_scroll
+        let seen: fn(f32, f32) -> bool = { y, h => y + PROBLEM_ROW > 0.0 && y < h }
+        for f in 0..paths.len() {
+            for i in 0..lists[f].len() + 1 {
+                let at = y
+                y += PROBLEM_ROW
+                if !seen(at, h) { continue }
+                v.col("p$f-$i", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: if at > 0.0 { at } else { 0.0 } } }) { mut v =>
+                    v.row("row", ui.Box { w: .Fill, h: fixed(PROBLEM_ROW), style: v.style(ui.Style { hover_bg: .Some(c.hover) }) }) { mut v => problem_row(s, c, paths[f], lists[f], i, w, mut v) }
+                    v.on_click(.OpenAt { path: paths[f].clone(), at: if i == 0 { lists[f][0].from } else { lists[f][i - 1].from } })
+                    v.describe(0, if i == 0 { base_name(paths[f]) } else { lists[f][i - 1].message.clone() })
+                }
+            }
+        }
+        v.spacer("fill", .Fill, .Fill)
+    }
+    v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.ScrollProblems(dy)), _ => .Pass } }
+}
+
+pub const PROBLEM_ROW: f32 = 22.0
+
+/// Row 0 is the file, and the others are what is wrong in it.
+priv fn problem_row(s: State, c: Chrome, path: str, list: Vec<Diagnostic>, i: u64, w: f32, mut v: ui.View<Action>) {
+    let font = ink(12.0, 0)
+    v.spacer("pad", fixed(1.0), .Fill)
+    if i == 0 {
+        file_icon(mut v, 12.0, 4.0, 14.0, s.langs, lang_for(s.langs, path))
+        let name = base_name(path)
+        let nw = v.measure_text(name, ink(12.0, 1))
+        write(mut v, 32.0, 0.0, nw + 4.0, PROBLEM_ROW, name, c.text, ink(12.0, 1))
+        write(mut v, 40.0 + nw, 0.0, w - nw - 60.0, PROBLEM_ROW, "${s.relative(path)}   ${list.len()}", c.faint, ink(11.0, 0))
+        return
+    }
+    let d = list[i - 1].clone()
+    let error = d.severity is .Error
+    fill(mut v, 33.0, 5.0, 12.0, 12.0, if error { c.error } else { c.warning }, if error { 6.0 } else { 3.0 })
+    write_center(mut v, 29.0, 5.0, 20.0, 12.0, if error { "×" } else { "!" }, if error { WHITE } else { ui.Color.srgb(50, 35, 0, 1.0) }, 9.5, 3)
+    let text = fit(mut v, d.message.split("\n")[0], w - 170.0, font)
+    let tw = v.measure_text(text, font)
+    write(mut v, 52.0, 0.0, tw + 4.0, PROBLEM_ROW, text, c.text, font)
+    write(mut v, 62.0 + tw, 0.0, 110.0, PROBLEM_ROW, "Ln ${d.from.line + 1}, Col ${d.from.col + 1}", c.faint, ink(11.0, 0))
+}
+
 /// What a tab says: the program's own title, or the folder it is in.
 priv fn term_label(s: State, i: u64) -> str {
+    let own = own_label(s, i)
+    // Several shells in one folder say the same, so those after the first count up.
+    let before: u64 = 0
+    for k in 0..i { if own_label(s, k) == own { before += 1 } }
+    if before > 0 { "$own ${before + 1}" } else { own }
+}
+
+priv fn own_label(s: State, i: u64) -> str {
+    if !s.terms[i].named.is_empty() { return s.terms[i].named.clone() }
     let t = s.terms[i].title.clone()
     // Many shells call themselves `user@host: /a/long/path`, of which the end says most.
     if (try t.rfind("/")).ok() is .Some(at) && at + 1 < t.len() && !t[at..].contains(" ") { t = t[at + 1..].clone() }

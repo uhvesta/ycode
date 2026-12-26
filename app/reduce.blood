@@ -21,21 +21,21 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             s.composing = if text.is_empty() { .None } else { .Some((text, caret)) }
             s.completion = .None
         }
-        .TermOpened { name, side, host, title, cwd, front } => {
-            add_term(mut s, name, side, host, title, cwd)
-            if front { show_term(mut s, name) } else if side { s.show_side = true } else { s.show_low = true }
+        .TermOpened { name, place, host, title, cwd, front } => {
+            add_term(mut s, name, place, host, title, cwd)
+            if front { show_term(mut s, name) } else if place.side { s.show_side = true } else { s.show_low = true }
         }
         .TermSaid { name, bytes } => term_said(mut s, name, bytes, mut fx)
         .TermOver(name) => drop_term(mut s, name)
         .TermsSaved(list) => { s.saved_terms = list; if s.palette is .Some(p) && p.mode is .Terminals { refill(mut s) } }
         .TermWish { host, wish } => if wish.folder { fx.run(.Window { host, path: wish.path.clone() }) } else { fx.run(.TermFile { host, path: wish.path.clone(), at: Pos { line: wish.line.saturating_sub(1), col: wish.col.saturating_sub(1) } }) }
-        .TermInput { side, input } => {
-            let .Some(i) = s.front_term(side) else { return }
-            if input is .PointerDown { .. } { s.focus = .Terminal(side) }
+        .TermInput { name, input } => {
+            let .Some(i) = s.term(name) else { return }
+            if input is .PointerDown { .. } { show_term(mut s, name) }
             act(mut s, i, input, mut fx)
         }
-        .TermWheel { side, dy, x, y } => {
-            let .Some(i) = s.front_term(side) else { return }
+        .TermWheel { name, dy, x, y } => {
+            let .Some(i) = s.term(name) else { return }
             let row = s.terms[i].pane.metrics.cell_h
             s.term_wheel += dy / row
             let lines = s.term_wheel.trunc()
@@ -47,18 +47,28 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         .TermEdge { side, press, x, y } => match press {
             .Down { .. } => s.term_grip = .Some(if side { x } else { y })
             .Drag => if s.term_grip is .Some(from) {
-                if side { s.side_width = s.side_room() - (x - from); if s.side_width < 200.0 { s.side_width = 200.0 } } else { s.low_height = s.low_room() - (y - from); if s.low_height < 90.0 { s.low_height = 90.0 } }
+                if side { s.side_width = s.side_room() - (x - from); if s.side_width < 200.0 { s.side_width = 200.0 } } else { s.low_height = s.low_room() - (y - from); s.low_full = false; if s.low_height < 90.0 { s.low_height = 90.0 } }
             }
             .Up => s.term_grip = .None
         }
-        .TermTick(side) => if s.front_term(side) is .Some(i) { tick_term(mut s, i, s.now, mut fx) }
+        .TermTick(side) => for i in s.seen_terms(side) { tick_term(mut s, i, s.now, mut fx) }
         .PickTerm(name) => show_term(mut s, name)
         .CloseTerm(name) => fx.run(.TermEnd(name))
-        .NewTerm(side) => fx.run(.TermNew { side, host: "" })
+        .NewTerm(side) => fx.run(.TermNew { place: Dock { side }, host: "", cwd: "" })
+        .SplitTerm(side) => split_term(mut s, side, mut fx)
+        .ShowTab(tab) => show_tab(mut s, tab, mut fx)
+        .FullPanel => s.low_full = !s.low_full
+        .ClearOutput => s.console.clear()
+        .ScrollProblems(dy) => {
+            let rows: f32 = 0.0
+            for list in s.diagnostics.values_view() { rows += (list.len() + 1).to_f32() }
+            s.problem_scroll = clamp_scroll(s.problem_scroll + dy, rows * PROBLEM_ROW + 8.0, s.low_inside())
+        }
         .MoveTerm(side) => { s.focus = .Terminal(side); move_term(mut s, mut fx) }
         .HideTerms(side) => {
-            if side { s.show_side = false } else { s.show_low = false }
-            if s.focus is .Terminal(here) && here == side { s.focus = .Editor }
+            if !side { hide_panel(mut s); return }
+            s.show_side = false
+            if s.focus is .Terminal(true) { s.focus = .Editor }
         }
         .Resize { w, h, scale } => {
             s.scale = scale
@@ -89,7 +99,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             s.docs[i].across = lesser(to, (widest + 4).saturating_sub(s.columns()))
         }
         .ScrollTree(dy) => s.tree_scroll = clamp_scroll(s.tree_scroll + dy, s.visible_entries().len().to_f32() * ROW, s.height - s.toolbar() - 70.0)
-        .ScrollConsole(dy) => s.console_scroll = clamp_scroll(s.console_scroll + dy, s.console.len().to_f32() * 17.0 + 12.0, DEBUG - 28.0)
+        .ScrollConsole(dy) => s.console_scroll = clamp_scroll(s.console_scroll + dy, s.console.len().to_f32() * 17.0 + 12.0, s.console_room())
         .SelectTab(i) => {
             // A second click keeps the tab.
             if i == s.active && i < s.docs.len() { s.docs[i].passing = false }
@@ -262,7 +272,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         }
         .ScrollVariables(dy) => {
             let n: u64 = match s.debug { .Some(k) => k.visible().len(), .None => 0 }
-            s.debug_scroll = clamp_scroll(s.debug_scroll + dy, n.to_f32() * 18.0 + 8.0, DEBUG - 58.0)
+            s.debug_scroll = clamp_scroll(s.debug_scroll + dy, n.to_f32() * 18.0 + 8.0, s.console_room())
         }
         .Peeked { path, at, from, lines } => s.peek = .Some(Peek { path, at, from, lines, scroll: 0.0 })
         .ScrollPeek(dy) => {
@@ -382,7 +392,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         .Tick => ()
         .Printed(text) => {
             s.console.push(printable(text))
-            s.console_scroll = clamp_scroll(1.0e9, s.console.len().to_f32() * 17.0 + 12.0, DEBUG - 28.0)
+            s.console_scroll = clamp_scroll(1.0e9, s.console.len().to_f32() * 17.0 + 12.0, s.console_room())
         }
         .Ended { ok, at } => {
             s.debug = .None
@@ -1069,6 +1079,7 @@ priv fn refill(mut s: State) {
                 picks.push(Pick { title: "Rename “$old” to “$query”", detail: "Everywhere in the project", kind: .Text, matched: [], score: 0, does: .Rename(query.clone()) })
             }
         }
+        .TermName => picks.push(Pick { title: if query.trim().is_empty() { "Use the name its program gives" } else { "Name this terminal “$query”" }, detail: "", kind: .Text, matched: [], score: 0, does: .TermName(query.clone()) })
         .Terminals => {
             if query.is_empty() {
                 if !s.far_host.is_empty() { picks.push(shell_pick(s.far_host, s.far_root, "")) }
@@ -1114,7 +1125,8 @@ priv fn pick(mut s: State, mut fx: tca.Effect<Action, Request>) {
             s.theme = i
             for t in mut s.terms { t.pane.set_custom_theme(colours_for(s.themes[i]), if s.themes[i].dark { .Dark } else { .Light }) }
         }
-        .Terminal(host) => fx.run(.TermNew { side: false, host })
+        .Terminal(host) => fx.run(.TermNew { place: Dock {}, host, cwd: "" })
+        .TermName(to) => name_term(mut s, to, mut fx)
         .Resume(name) => fx.run(.TermResume(name))
         .Rename(to) => if s.active < s.docs.len() { fx.run(.Rename { path: s.docs[s.active].path.clone(), at: s.docs[s.active].buffer.cursor, to }) }
         .Line { line, col } => {
@@ -1502,11 +1514,25 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
         .ToggleInspector => s.show_inspector = !s.show_inspector
         .Terminal => toggle_terms(mut s, false, mut fx)
         .TerminalBeside => toggle_terms(mut s, true, mut fx)
-        .NewTerminal => fx.run(.TermNew { side: s.focus == .Terminal(true), host: "" })
+        .NewTerminal => fx.run(.TermNew { place: Dock { side: s.focus == .Terminal(true) }, host: "", cwd: "" })
+        .SplitTerminal => split_term(mut s, s.shows_terms(true) && !s.shows_terms(false), mut fx)
+        .TogglePanel => toggle_panel(mut s, mut fx)
+        .FullPanel => if s.low_tab() is .None { toggle_panel(mut s, mut fx); s.low_full = true } else { s.low_full = !s.low_full }
+        .Problems => if s.low_tab() is .Some(.Problems) { hide_panel(mut s) } else { show_tab(mut s, .Problems, mut fx) }
+        .Output => if s.low_tab() is .Some(.Output) { hide_panel(mut s) } else { show_tab(mut s, .Output, mut fx) }
+        .NameTerminal => {
+            let i = s.keyed_term() ?? (s.front_term(false) ?? (s.front_term(true) ?? s.terms.len()))
+            if i >= s.terms.len() { return }
+            s.naming = s.terms[i].name.clone()
+            let old = s.terms[i].named.clone()
+            summon(mut s, .TermName)
+            change(mut s.palette) { mut p => p.query = old.clone() }
+            refill(mut s)
+        }
         .MoveTerminal => move_term(mut s, mut fx)
         .Terminals => { fx.run(.TermsSaved); summon(mut s, .Terminals) }
         .ToggleDebug => {
-            if s.show_low { s.show_console() } else { s.show_debug = !s.show_debug }
+            if s.low_tab() is .Some(.Output) { hide_panel(mut s) } else { show_tab(mut s, .Output, mut fx) }
             show_caret(mut s)
         }
         .ToggleWrap => s.wrap = !s.wrap
