@@ -84,8 +84,16 @@ and terminals run there. That machine needs only a shell, `tar` and `base64`, pl
 tools. The files are copied to `~/.cache/ycode/far` and followed both ways:
 
 - What changes there shows here within about 3 seconds, and what you save is there after one round trip.
+- More than 16 KB at once is packed with gzip, where that is quicker: on a 2 MB/s line, 672 Python files (13 MB)
+  arrive in 2.2 s instead of 6.5 s. If the line is so quick that packing would hold it up, files go as they are.
+- When nothing has changed there, a look at it brings back one word, not the whole list.
+- Files travel on an SSH connection of their own, so that they don't hold up typing: on that line a key took
+  81 ms during a copy, against 1.05 s on a shared one. A machine that asks for a password has just the one.
 - A save made while the connection is down is kept, and sent when it is back.
 - A file ignored by git, over 2 MB, or a link isn't copied.
+
+In any terminal whose echo takes more than 12 ms, what you type shows at once, and gives way to what really
+comes back. It starts after a line's first echo, so a password never shows, and a guess that proves wrong goes.
 
 In a terminal on that machine, inside the editor, `ycode FILE:LINE` opens the file in your window. If it
 has `hold` too, its terminals outlive the connection; without it, a dropped connection ends them.
@@ -169,6 +177,8 @@ On a Linux machine with a software renderer: no measurable CPU at rest, and read
 A keystroke costs about 0.5 ms before drawing in a file of 100 lines, and 12 ms in one of 22,000. A file
 whose syntax an edit breaks is parsed on a thread, and its colours follow. A terminal takes in about
 85 MB of text a second.
+
+What reading a project needed goes back to the system 1.5 seconds later: 34 MB of 85 for this repository.
 
 Memory there is 150 MB, of which at least 87 MB is the software renderer's: LLVM, Vulkan and shared
 buffers. It hasn't been measured with a real GPU. A terminal's session takes 1.3 MB, and lives on without the

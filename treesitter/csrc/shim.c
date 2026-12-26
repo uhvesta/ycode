@@ -1,6 +1,11 @@
 // The one piece of C in ycode: loads tree-sitter grammars from shared libraries and runs a
 // highlight query over a buffer. Everything above this file is Blood.
 #include <dlfcn.h>
+#if defined(__APPLE__)
+#include <malloc/malloc.h>
+#elif defined(__GLIBC__)
+#include <malloc.h>
+#endif
 #include <pthread.h>
 #include <regex.h>
 #include <stdatomic.h>
@@ -682,4 +687,20 @@ uint32_t yc_ts_answer(uint32_t owner, uint32_t *size, size_t size_len, uint8_t *
     }
     pthread_mutex_unlock(&g_lock);
     return got;
+}
+
+static void *give_back(void *arg) {
+    (void)arg;
+#if defined(__APPLE__)
+    malloc_zone_pressure_relief(NULL, 0);
+#elif defined(__GLIBC__)
+    malloc_trim(0);
+#endif
+    return NULL;
+}
+
+// Returns memory that is free, but kept by the allocator, to the system. Doesn't wait for it.
+void yc_ts_tidy(void) {
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, give_back, NULL) == 0) pthread_detach(thread);
 }

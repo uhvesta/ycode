@@ -109,13 +109,18 @@ pub fn Driver.hear_terms(mut d: Driver) -> bool needs { std.sys.Net, std.sys.Clo
     any
 }
 
+priv fn Term.due(t: Term, now: u64) -> Option<u64> {
+    let .Some(own) = t.pane.next_tick_deadline_ns(now) else { return t.ahead.until() }
+    .Some(lesser(own, t.ahead.until() ?? own))
+}
+
 /// When the terminals on show next change by themselves: a cursor blinks, a size settles.
 pub fn Driver.terms_due(d: Driver, now: u64) -> Option<u64> {
     let best: Option<u64> = .None
     for side in [false, true] {
         if !d.store.state.shows_terms(side) { continue }
         let .Some(i) = d.store.state.front_term(side) else { continue }
-        if d.store.state.terms[i].pane.next_tick_deadline_ns(now) is .Some(at) { best = .Some(match best { .Some(b) => lesser(b, at), .None => at }) }
+        if d.store.state.terms[i].due(now) is .Some(at) { best = .Some(match best { .Some(b) => lesser(b, at), .None => at }) }
     }
     best
 }
@@ -125,7 +130,7 @@ pub fn Driver.tick_terms(mut d: Driver, now: u64) {
     for side in [false, true] {
         if !d.store.state.shows_terms(side) { continue }
         let .Some(i) = d.store.state.front_term(side) else { continue }
-        if d.store.state.terms[i].pane.next_tick_deadline_ns(now) is .Some(at) && at <= now { d.store.send(.TermTick(side)) }
+        if d.store.state.terms[i].due(now) is .Some(at) && at <= now { d.store.send(.TermTick(side)) }
     }
 }
 

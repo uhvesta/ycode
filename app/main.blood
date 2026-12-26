@@ -1105,6 +1105,9 @@ priv fn Driver.watch_mouse(mut d: Driver, mut m: Mouser, now_ns: u64) -> Option<
 /// Where the pointer was last seen, since when, and whether that was acted on.
 priv struct Mouser { at: (f32, f32) = NOWHERE, since: u64 = 0, told: bool = true }
 
+/// How long after a burst of work its memory goes back.
+priv const SETTLED: u64 = 1_500_000_000
+
 priv const REST: u64 = 450_000_000
 
 /// Sends the lines around a definition, coloured.
@@ -1222,6 +1225,8 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { ui.WindowHost, ts.Sys, std
     let active = now()
     d.store.state.mouse = std.hot.box_new(NOWHERE)
     let mouser = Mouser {}
+    let worked = true
+    let quiet: Option<u64> = .Some(now() + SETTLED)
     let look: Option<u64> = .None
     loop {
         // Servers answer quickly after input, and rarely otherwise.
@@ -1270,6 +1275,7 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { ui.WindowHost, ts.Sys, std
         }
         for msg in inbox {
             if !(msg is .Tick | .TermInput { .. } | .TermWheel { .. }) { active = now() }
+            if msg is .TermInput { .. } { d.store.state.now = now() }
             d.store.send(msg.clone())
         }
         let typed = inbox.any({ m => m is .TermInput { .. } })
@@ -1283,6 +1289,11 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { ui.WindowHost, ts.Sys, std
             }
             return 0
         }
+        // Reading a project frees far more than it keeps.
+        let works = d.has_work()
+        if worked && !works { quiet = .Some(now() + SETTLED) }
+        worked = works
+        if !works && quiet is .Some(at) && now() >= at { quiet = .None; ts.tidy() }
         look = d.watch_mouse(mut mouser, now())
         for i in 0..door.len_linear() { d.greet(door[i], mut guests) }
         d.see_off(mut guests, false)

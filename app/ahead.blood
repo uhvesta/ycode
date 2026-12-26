@@ -1,0 +1,166 @@
+/// Typing into a terminal whose program is far away: what is typed shows at once, and gives way to
+/// what the program makes of it. Only a line that has shown it echoes gets this, so nothing shows
+/// where nothing would, as at a password prompt.
+namespace ycode
+
+/// A key on its way: a character, or 0 for one that erases.
+@derive(Copy)
+priv struct Struck { ch: u32, at: u64 }
+
+pub struct Ahead {
+    priv keys: Vec<Struck> = []
+    /// Where the cursor really is, before those keys.
+    priv row: u64 = 0
+    priv col: u64 = 0
+    /// Where this line's typing began. Nothing before it is erased early.
+    priv floor: u64 = 0
+    /// The line has echoed what was typed.
+    pub trusted: bool = false
+    /// A key was sent whose effect can't be told, such as Return.
+    priv closed: bool = false
+    /// How long an echo takes, on the average.
+    pub trip: u64 = 0
+    /// One row, laid over the terminal's own.
+    pub look: Option<(ui.terminal.Theme, bool)> = .None
+    priv strip: Option<ui.terminal.PaneState> = .None
+}
+
+/// Echoes quicker than this need no help.
+priv const NEAR: u64 = 12_000_000
+
+priv fn Ahead.stop(mut a: Ahead) { a.keys.clear(); a.trusted = false; a.closed = false; a.strip = .None }
+
+pub fn Ahead.is_clear(a: Ahead) -> bool { a.keys.is_empty() }
+pub fn Ahead.shows(a: Ahead) -> bool { a.trusted && a.trip > NEAR && !a.keys.is_empty() }
+
+/// When what is typed is taken back unless it has been echoed.
+pub fn Ahead.until(a: Ahead) -> Option<u64> {
+    if a.keys.is_empty() { return .None }
+    // Until one has come nobody knows how long they take, and nothing shows.
+    let wait = if a.trusted { a.trip * 4 } else { 10_000_000_000 }
+    .Some(a.keys[0].at + (if wait < 1_000_000_000 { 1_000_000_000 } else if a.trusted && wait > 5_000_000_000 { 5_000_000_000 } else { wait }))
+}
+
+pub fn Ahead.tick(mut a: Ahead, now: u64) { if a.until() is .Some(at) && now >= at { a.stop() } }
+
+/// Notes keys as they are sent.
+pub fn Ahead.typed(mut a: Ahead, pane: ui.terminal.PaneState, bytes: [u8], now: u64) {
+    let term = pane.term
+    if a.closed { return }
+    let c = term.cursor()
+    for b in bytes {
+        let at = a.ends()
+        if a.keys.is_empty() {
+            if !a.trusted || c.row != a.row || c.col < a.floor { a.floor = c.col }
+            a.row = c.row
+            a.col = c.col
+            at = c.col
+        }
+        // In the middle of a line the rest moves too. A suggestion after the cursor is only written over.
+        let plain = b >= 32 && b < 127 && at + 1 < term.cols() && (is_bare(term, a.row, at) || at < c.col || is_faint(term, a.row, at))
+        let erases = b == 127 && at > a.floor && is_bare(term, a.row, greater(at, c.col))
+        if !(plain || erases) || bytes.len() > 40 || a.keys.len() >= 200 {
+            // What is on its way still shows until the answer comes.
+            if a.keys.is_empty() { a.stop() } else { a.closed = true }
+            return
+        }
+        a.keys.push(Struck { ch: if erases { 0 } else { b.to_u32() }, at: now })
+    }
+    a.lay(pane)
+}
+
+/// Compares what was typed with what has come of it. Call after every output.
+pub fn Ahead.heard(mut a: Ahead, pane: ui.terminal.PaneState, now: u64) {
+    let term = pane.term
+    if a.keys.is_empty() { return }
+    let c = term.cursor()
+    let line: Vec<u32> = []
+    let col = a.col
+    let met: Option<u64> = if c.row == a.row && c.col == col { .Some(0) } else { .None }
+    let all = false
+    let wrote = false
+    for k in 0..a.keys.len() {
+        let ch = a.keys[k].ch
+        if ch == 0 { col -= 1; let _ = try line.pop() } else { line.push(ch); col += 1 }
+        if c.row != a.row || c.col != col { continue }
+        let same = true
+        for j in 0..line.len() { if term.cell(a.row, col - line.len() + j).codepoint() != line[j] { same = false; break } }
+        if !same { continue }
+        if k + 1 == a.keys.len() { all = true }
+        if met is .None { met = .Some(k + 1) }
+    }
+    let .Some(n) = met else { a.stop(); return }
+    let done = if all { a.keys.len() } else { n }
+    if done == 0 { return }
+    let erased = false
+    for i in 0..done { if a.keys[i].ch == 0 { erased = true } else { wrote = true } }
+    if !erased {
+        let took = now.saturating_sub(a.keys[done - 1].at)
+        // One terminal can be near and then, after `ssh`, far.
+        a.trip = if took > a.trip * 2 { took } else { (a.trip * 3 + took) / 4 }
+    }
+    if wrote { a.trusted = true }
+    a.keys = a.keys.slice(done, a.keys.len())
+    a.col = c.col
+    if a.keys.is_empty() { a.strip = .None; if a.closed { a.stop() } } else { a.lay(pane) }
+}
+
+/// The column that the cursor will be in.
+priv fn Ahead.ends(a: Ahead) -> u64 {
+    let col = a.col
+    for k in a.keys { if k.ch == 0 { col -= 1 } else { col += 1 } }
+    col
+}
+
+/// The columns that the strip covers.
+priv fn Ahead.span(a: Ahead) -> (u64, u64) {
+    let (low, high) = (a.col, a.col)
+    let col = a.col
+    for k in a.keys {
+        if k.ch == 0 { col -= 1 } else { col += 1 }
+        if col < low { low = col }
+        if col > high { high = col }
+    }
+    (low, high + 1)
+}
+
+priv fn Ahead.lay(mut a: Ahead, pane: ui.terminal.PaneState) {
+    let term = pane.term
+    if !a.shows() { a.strip = .None; return }
+    let (low, high) = a.span()
+    let row: Vec<u32> = []
+    for i in low..high { row.push(if i < a.col { term.cell(a.row, i).codepoint() } else { 32 }) }
+    let col = a.col - low
+    for k in a.keys { if k.ch == 0 { col -= 1; row[col] = 32 } else { row[col] = k.ch; col += 1 } }
+    let text = std.bytes.Bytes.new()
+    text.push_str("\x1b[H")
+    for ch in row { text.push_byte(if ch >= 32 && ch < 127 { ch.to_u8() } else { 32 }) }
+    text.push_str("\x1b[1;${col + 1}H")
+    let told: Vec<ui.terminal.PaneAction> = []
+    let p = ui.terminal.PaneState.with_scrollback(1, high - low + 1, .Dark, 0, ui.terminal.HostPlatform.current())
+    p.cursor_blink_enabled = false
+    if a.look is .Some((theme, dark)) { p.set_custom_theme(theme.clone(), if dark { .Dark } else { .Light }) }
+    p.set_metrics(ui.terminal.CellMetrics { pad_x: 0.0, pad_y: 0.0, ..pane.metrics }, pane.font_size_pt)
+    p.feed(text.view_of(), 0, mut told)
+    a.strip = .Some(p)
+}
+
+priv fn is_bare(term: vt.Terminal, row: u64, col: u64) -> bool {
+    if col >= term.cols() { return false }
+    let ch = term.cell(row, col).codepoint()
+    ch == 0 || ch == 32
+}
+
+/// Whether what is there is in another colour than usual, as shells show what they would complete.
+priv fn is_faint(term: vt.Terminal, row: u64, col: u64) -> bool { !term.style_at(row, col).is_default() }
+
+/// Draws what was typed ahead over the terminal, which fills the current view.
+pub fn draw_ahead(a: Ahead, pane: ui.terminal.PaneState, mut v: ui.View<Action>) {
+    if !a.shows() || pane.term.viewport_offset() > 0 { return }
+    let .Some(strip) = a.strip else { return }
+    let m = pane.metrics
+    let (low, high) = a.span()
+    v.stack("ahead", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: m.pad_x + low.to_f32() * m.cell_w, top: m.pad_y + a.row.to_f32() * m.cell_h } }) { mut v =>
+        v.stack("strip", ui.Box { w: fixed((high - low).to_f32() * m.cell_w), h: fixed(m.cell_h), style: v.style(ui.Style { clip_children: true }) }) { mut v => ui.terminal.view_pane(strip, mut v) }
+    }
+}

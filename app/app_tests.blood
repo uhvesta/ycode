@@ -719,3 +719,106 @@ test "a tab that was only looked at gives way to the next file" {
 test "headings and links in documentation" {
     assert plain("### Values") == "Values" && plain("#hash") == "#hash" && plain("see [New](http://x)") == "see New"
 }
+
+priv fn bytes_of(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..text.len() { out.push(text.byte(i)) }
+    out
+}
+
+priv fn far_term() -> tca.Store<State, Action, Request> {
+    let st = opened("")
+    st.state.now = 1_000_000_000
+    add_term(mut st.state, "t", false, "box", "", "")
+    show_term(mut st.state, "t")
+    st.send(.TermSaid { name: "t", bytes: bytes_of("$$ ") })
+    st
+}
+
+priv fn echoed(mut st: tca.Store<State, Action, Request>, text: str) {
+    st.state.now += 80_000_000
+    st.send(.TermSaid { name: "t", bytes: bytes_of(text) })
+}
+
+test "typing far away shows ahead of its echo, once the line has echoed" {
+    let st = far_term()
+    st.send(.Text("l"))
+    assert !st.state.terms[0].ahead.shows()
+    echoed(mut st, "l")
+    assert st.state.terms[0].ahead.trusted
+    st.send(.Text("s"))
+    st.send(.Text(" "))
+    assert st.state.terms[0].ahead.shows()
+    // The terminal itself has only what came.
+    assert st.state.terms[0].pane.term.row_text(0).trim() == "$$ l"
+    echoed(mut st, "s")
+    assert st.state.terms[0].ahead.shows()
+    echoed(mut st, " ")
+    assert !st.state.terms[0].ahead.shows() && st.state.terms[0].ahead.trusted
+}
+
+test "a terminal that was near and is now far still shows typing at once" {
+    let st = far_term()
+    st.send(.Text("l"))
+    st.state.now += 1_000_000
+    st.send(.TermSaid { name: "t", bytes: bytes_of("l") })
+    st.send(.Text("s"))
+    assert !st.state.terms[0].ahead.shows()
+    st.state.now += 2_000_000_000
+    st.send(.TermSaid { name: "t", bytes: bytes_of("s") })
+    st.send(.Text("x"))
+    st.state.now += 2_100_000_000
+    st.send(.TermTick(false))
+    assert st.state.terms[0].ahead.shows()
+}
+
+test "nothing typed at a password prompt shows, and a wrong guess goes" {
+    let st = far_term()
+    st.send(.Text("s"))
+    echoed(mut st, "s")
+    st.send(.Command(.Newline))
+    echoed(mut st, "\r\nPassword: ")
+    for c in ["h", "u", "n"] { st.send(.Text(c.clone())); assert !st.state.terms[0].ahead.shows() }
+    st.send(.Command(.Newline))
+    echoed(mut st, "\r\n$$ ")
+    st.send(.Text("a"))
+    echoed(mut st, "a")
+    st.send(.Text("b"))
+    assert st.state.terms[0].ahead.shows()
+    echoed(mut st, "*")
+    assert !st.state.terms[0].ahead.shows() && !st.state.terms[0].ahead.trusted
+    // One that never comes goes after a while.
+    st.send(.Text("c"))
+    echoed(mut st, "c")
+    st.send(.Text("d"))
+    assert st.state.terms[0].ahead.shows()
+    st.state.now += 6_000_000_000
+    st.send(.TermTick(false))
+    assert !st.state.terms[0].ahead.shows()
+}
+
+test "erasing far away stops where typing began" {
+    let st = far_term()
+    st.send(.Text("a"))
+    echoed(mut st, "a")
+    st.send(.Command(.Delete(.Left)))
+    assert st.state.terms[0].ahead.shows()
+    st.send(.Command(.Delete(.Left)))
+    st.send(.Text("x"))
+    echoed(mut st, "\x08 \x08")
+    assert !st.state.terms[0].ahead.shows()
+}
+
+test "packing is kept to where it pays" {
+    let p = Pace {}
+    assert !p.packs(900) && p.packs(1_000_000)
+    p.took(true, 4_000_000, 1_000_000, 500_000_000)
+    // The line is what is slow.
+    assert p.packs(1_000_000)
+    p.took(true, 4_000_000, 1_000_000, 40_000_000)
+    assert !p.packs(1_000_000)
+    p.took(false, 4_000_000, 4_000_000, 20_000_000)
+    assert !p.packs(1_000_000)
+    p.took(false, 4_000_000, 4_000_000, 400_000_000)
+    assert p.packs(1_000_000)
+}

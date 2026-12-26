@@ -17,9 +17,14 @@ pub struct Term {
     /// What the pane was last laid out for: the font's size, and its advance in pixels.
     priv fitted_size: f32 = 0.0
     priv fitted_cell: f32 = 0.0
+    /// What is typed here before its echo comes.
+    pub ahead: Ahead = Ahead {}
     /// The size asked of it last, which the pane takes on a moment later while an edge is dragged.
     priv asked: Option<vt.GridSize> = .None
 }
+
+priv fn Term.sent(mut t: Term, bytes: [u8], now: u64) { t.ahead.typed(t.pane, bytes, now) }
+priv fn Term.heard(mut t: Term, now: u64) { t.ahead.heard(t.pane, now) }
 
 pub const TERM_BAR: f32 = 28.0
 priv const PAD: f32 = 6.0
@@ -135,6 +140,7 @@ pub fn fit_terms(mut s: State, mut fx: tca.Effect<Action, Request>) {
         let cell = cell_of(s)
         if s.terms[i].fitted_size != s.font_size || s.terms[i].fitted_cell != across { s.terms[i].fitted_size = s.font_size; s.terms[i].fitted_cell = across; s.terms[i].pane.set_metrics(cell, s.font_size) }
         let want = cell.grid_for(w, h)
+        if s.terms[i].ahead.is_clear() { s.terms[i].ahead.look = .Some((colours_for(s.colors()), s.colors().dark)) }
         // Only what has the keys has a blinking cursor.
         let keyed = s.focus == .Terminal(side) && s.palette is .None
         if s.terms[i].pane.focused != keyed { act(mut s, i, .Focus(keyed), mut fx) }
@@ -150,6 +156,7 @@ pub fn fit_terms(mut s: State, mut fx: tca.Effect<Action, Request>) {
 pub fn tick_term(mut s: State, i: u64, now: u64, mut fx: tca.Effect<Action, Request>) {
     let told: Vec<ui.terminal.PaneAction> = []
     s.terms[i].pane.tick(now, mut told)
+    s.terms[i].ahead.tick(now)
     follow(mut s, i, told, mut fx)
 }
 
@@ -164,7 +171,10 @@ pub fn follow(mut s: State, i: u64, told: Vec<ui.terminal.PaneAction>, mut fx: t
     let name = s.terms[i].name.clone()
     for a in told {
         match a {
-            .SendBytes(b) => fx.run(.TermSend { name: name.clone(), bytes: b.view_of().to_vec() })
+            .SendBytes(b) => {
+                s.terms[i].sent(b.view_of(), s.now)
+                fx.run(.TermSend { name: name.clone(), bytes: b.view_of().to_vec() })
+            }
             .ResizePty { size, .. } => fx.run(.TermSize { name: name.clone(), rows: size.rows, cols: size.cols })
             .CopyText(text) => fx.run(.Copy(text.clone()))
             .RequestPaste => fx.run(.Paste)
@@ -187,6 +197,7 @@ pub fn term_said(mut s: State, name: str, bytes: Vec<u8>, mut fx: tca.Effect<Act
     let told: Vec<ui.terminal.PaneAction> = []
     s.terms[i].pane.feed_deferred(bytes.view_of(), s.now, mut told)
     s.terms[i].pane.flush_snapshot()
+    s.terms[i].heard(s.now)
     follow(mut s, i, told, mut fx)
 }
 
@@ -353,7 +364,10 @@ pub fn terminals(s: State, c: Chrome, side: bool, mut v: ui.View<Action>) {
             // The bar's bare part drags the edge.
             match e.kind { .Move if !held => .Pass, .Down { .. } if !side => .Send(.TermEdge { side, press: .Down { clicks: 1, how: .Plain }, x: 0.0, y: e.y }), .Move if !side => .Send(.TermEdge { side, press: .Drag, x: 0.0, y: e.y }), .Up { .. } if !side => .Send(.TermEdge { side, press: .Up, x: 0.0, y: e.y }), _ => .Pass }
         }
-        v.stack("pane", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v => ui.terminal.view_pane(s.terms[front].pane, mut v) }
+        v.stack("pane", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            ui.terminal.view_pane(s.terms[front].pane, mut v)
+            draw_ahead(s.terms[front].ahead, s.terms[front].pane, mut v)
+        }
         let cell = cell_of(s)
         let size = s.terms[front].pane.term.size()
         // Every message draws, so a mouse that only passes over says nothing, unless the program

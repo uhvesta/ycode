@@ -10,6 +10,7 @@ extern service Sys {
     fn hold() -> u32 = "yc_ts_hold";
     fn drop(text: u32) = "yc_ts_drop";
     fn update(h: u32, text: u32, src: [u8], ms: u32, mut out: [u32]) -> u32 = "yc_ts_update";
+    fn tidy() = "yc_ts_tidy";
     fn late(text: u32) -> u32 = "yc_ts_late";
     fn crew() -> u32 = "yc_ts_crew";
     fn dismiss(owner: u32) = "yc_ts_dismiss";
@@ -73,6 +74,9 @@ pub struct Touched { pub from: u32, pub to: u32, pub whole: bool, pub late: bool
 pub fn Held.new() -> Held needs { ts.Sys } { Held { handle: ts.Sys.hold() } }
 
 pub fn Held.drop(t: Held) needs { ts.Sys } { ts.Sys.drop(t.handle) }
+
+/// Gives memory that a burst of work has freed back to the system, on a thread.
+pub fn tidy() needs { ts.Sys } { ts.Sys.tidy() }
 
 /// As long as it takes, for [[Grammar.update]].
 pub const NO_LIMIT: u32 = 0xFFFF_FFFF
