@@ -1,5 +1,6 @@
-# Builds the Mac app on Linux, tries it on a Mac as Homebrew would install it, and keeps the zip. A tag such as v0.1.0
-# also publishes it: the zip goes into a release here, and the cask into uhvesta/homebrew-tap.
+# Builds the Mac app on Linux, tries it on a Mac as Homebrew would install it, and keeps the zip. A push to main also
+# publishes it as 0.1.N, N being this workflow's run: the zip goes into a release here, and the cask into
+# uhvesta/homebrew-tap. A tag such as v0.2.0 publishes that version instead.
 #
 # The tap takes pushes from a deploy key, in the secret HOMEBREW_TAP_DEPLOY_KEY. Without it the
 # release still goes out, and the job `tap` fails and says so; run that job again once it is set.
@@ -14,7 +15,8 @@ permissions:
   contents: read
 concurrency:
   group: mac-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  # A release isn't cut off halfway: the newest push waits for it.
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') && github.ref != 'refs/heads/main' }}
 jobs:
   # Tested and built on Linux, for a tenth of a Mac runner's price.
   app:
@@ -29,7 +31,7 @@ jobs:
       - uses: actions/checkout@v5
       - id: version
         run: |
-          case $GITHUB_REF in refs/tags/v*) version=${GITHUB_REF#refs/tags/v} ;; *) version=0.0.0 ;; esac
+          case $GITHUB_REF in refs/tags/v*) version=${GITHUB_REF#refs/tags/v} ;; refs/heads/main) version=0.1.$GITHUB_RUN_NUMBER ;; *) version=0.0.0 ;; esac
           [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "A tag is v1.2.3, not $GITHUB_REF" >&2; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "BLOOD_CC=$PWD/scripts/cc" >> "$GITHUB_ENV"
@@ -114,7 +116,7 @@ jobs:
           if-no-files-found: ignore
   publish:
     needs: [app, try]
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -133,7 +135,7 @@ jobs:
           if gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "v$VERSION" release/* --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "v$VERSION" release/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "ycode $VERSION" --generate-notes
+            gh release create "v$VERSION" release/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "ycode $VERSION" --generate-notes
           fi
   tap:
     needs: [app, publish]

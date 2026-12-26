@@ -27,9 +27,9 @@ Every image is a frame the app drew itself, with `--snapshot`.
 brew install --cask uhvesta/tap/ycode
 ```
 
-For Apple silicon with macOS 26 or later. It also links two commands, `ycode` and `hold`. Every release
-here updates the cask: push a tag such as `v0.1.0`, or make a release on GitHub's page. The tap takes
-the change from a deploy key in the secret `HOMEBREW_TAP_DEPLOY_KEY`.
+For Apple silicon with macOS 26 or later. It also links two commands, `ycode` and `hold`. Every push
+to `main` that passes its checks is released as `0.1.N` and updates the cask; a tag such as `v0.2.0` releases
+that version instead. The tap takes the change from a deploy key in the secret `HOMEBREW_TAP_DEPLOY_KEY`.
 
 ## Build and run
 
