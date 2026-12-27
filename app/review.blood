@@ -37,6 +37,8 @@ priv fn take_review(mut s: State, move source: Source, move files: Vec<FileDiff>
             if same { r.file = r.files.find_index({ x => x.path == o.files[o.file].path }) ?? 0 }
             if !(r.source is .Pull(_)) { r.notes = o.notes.clone() }
             r.draft = o.draft.clone()
+            r.about = o.about.clone()
+            if same { r.pick = o.pick }
             r.reply = o.reply
             r.follow()
             r.place(lh)
@@ -78,7 +80,7 @@ priv fn show_alone(mut s: State, f: u64, mut fx: tca.Effect<Action, Request>) {
     let n = match s.review { .Some(r) => r.files.len(), .None => 0 }
     if f >= n { regrow(mut s); return }
     drop_cards(mut s)
-    rework(mut s) { mut r => r.draft = .None; r.reply = .None; r.file = f; r.at = 0; r.scroll = 0.0 }
+    rework(mut s) { mut r => r.draft = .None; r.reply = .None; r.pick = .None; r.file = f; r.at = 0; r.scroll = 0.0 }
     rework(mut s) { mut r => first_change(mut r) }
     fx.run(.WholeFile(f))
     regrow(mut s)
@@ -184,7 +186,7 @@ priv fn review_typed(mut s: State, text: str, mut fx: tca.Effect<Action, Request
         show_selected(mut s)
         return
     }
-    if text == "c" { rework(mut s) { mut r => if r.selected() is .Some(_) { r.reply = .None; r.draft = .Some("") } } } else if text == "n" || text == "p" {
+    if text == "c" { rework(mut s) { mut r => r.write() } } else if text == "n" || text == "p" {
         next_change(mut s, text == "n")
         return
     } else if text == "f" {
@@ -192,7 +194,7 @@ priv fn review_typed(mut s: State, text: str, mut fx: tca.Effect<Action, Request
         return
     } else if text == "j" || text == "k" {
         change(mut s.review) { mut r => r.step(text == "j") }
-    } else if text == "s" { rework(mut s) { mut r => r.split = !r.split; r.settle_side() } } else if text == "v" {
+    } else if text == "s" { rework(mut s) { mut r => r.split = !r.split; r.pick = .None; r.settle_side() } } else if text == "v" {
         mark_viewed(mut s, mut fx)
         return
     } else if text == "]" || text == "[" {
@@ -241,7 +243,8 @@ priv fn finish_draft(mut s: State, keep: bool, mut fx: tca.Effect<Action, Reques
         if to is .Some(id) { answer = .Some((id, text)); return }
         let .Some((f, i, old_side)) = r.selected() else { return }
         let row = r.rows(f)[i].clone()
-        made = .Some(Note { path: r.files[f].path.clone(), old_side, line: if old_side { row.old } else { row.new }, quoted: row.text, text })
+        made = .Some(Note { path: r.files[f].path.clone(), old_side, line: if old_side { row.old } else { row.new }, quoted: row.text, text, about: r.about.clone() })
+        r.pick = .None
     }
     if s.pull_number() is .Some(n) {
         if answer is .Some((note, text)) { fx.run(.PullDo { number: n, act: .Reply { note, text }, patch: "" }) }
@@ -256,66 +259,66 @@ priv fn keep_notes(s: State, mut fx: tca.Effect<Action, Request>) {
     if s.review is .Some(r) && !(r.source is .Pull(_)) { fx.run(.KeepLoose { of: r.key(), notes: r.notes.clone() }) }
 }
 
-priv fn press_review(mut s: State, x: f32, y: f32, clicks: u32, how: Click, mut fx: tca.Effect<Action, Request>) {
+priv fn press_review(mut s: State, press: Press, x: f32, y: f32, mut fx: tca.Effect<Action, Request>) {
+    match press {
+        .Drag => if s.dragging { drag_pick(mut s, x, y) }
+        .Up => {
+            let some = match s.review { .Some(r) => r.picked() is .Some(_), .None => false }
+            s.offer = s.dragging && some && !drafting(s)
+            s.dragging = false
+        }
+        .Down { clicks, how } => press_down(mut s, x, y, clicks, how, mut fx)
+    }
+}
+
+priv fn press_down(mut s: State, x: f32, y: f32, clicks: u32, how: Click, mut fx: tca.Effect<Action, Request>) {
     s.focus = .Editor
+    s.offer = false
     drop_cards(mut s)
-    s.about = s.seen_at(x, y)
-    let half = (s.editor_width() - STRIP) * 0.5
-    let writing = drafting(s)
     if x > s.editor_width() - STRIP {
         // The strip stands for the whole length.
         let h = s.editor_height()
         change(mut s.review) { mut r => r.scroll = clamp_scroll(r.height() * y / h - h * 0.5, r.height() + END, h) }
         return
     }
-    let go: Option<(str, u64)> = .None
-    let gutter = s.review_gutter()
-    let on_line = false
-    rework(mut s) { mut r =>
-        if r.placed.is_empty() { return }
-        let i = r.band_at(y + r.scroll)
-        match r.placed[i].what {
-            .Line { file, left, right } => {
-                if writing { return }
-                on_line = true
-                r.at = i
-                r.eyed = false
-                r.left = r.split && x < half
-                r.settle_side()
-                let from = if r.split && !r.left { half } else { 0.0 }
-                if clicks == 2 && how is .Plain {
-                    let line = match right { .Some(k) => r.rows(file)[k].new, .None => match left { .Some(k) => r.rows(file)[k].old, .None => 1 } }
-                    go = .Some((r.files[file].path.clone(), line))
-                } else if how is .Plain && x - from < gutter { r.reply = .None; r.draft = .Some("") }
-            }
-            _ => ()
+    let on_line = match s.review { .Some(r) => !r.placed.is_empty() && r.placed[r.band_at(y + r.scroll)].what is .Line { .. }, .None => false }
+    // A press in the code ends a comment that has nothing in it yet, and the code stays where it is.
+    if on_line && s.review is .Some(r) && r.draft is .Some(d) && d.trim().is_empty() {
+        let at = r.band_at(y + r.scroll)
+        let above = match r.placed.find_index({ p => p.what is .Draft }) { .Some(k) if k < at => r.placed[k].h, _ => 0.0 }
+        rework(mut s) { mut r => r.draft = .None; r.reply = .None; r.scroll = r.scroll - above }
+    }
+    s.about = s.seen_at(x, y)
+    let half = ((s.editor_width() - STRIP) * 0.5).round()
+    let writing = drafting(s)
+    if on_line && !writing {
+        change(mut s.review) { mut r =>
+            r.at = r.band_at(y + r.scroll)
+            r.eyed = false
+            r.left = r.split && x < half
+            r.settle_side()
         }
     }
-    if how is .Context { if on_line { seen_context(mut s, x, y) }; return }
-    if !writing && s.about is .Some(w) {
-        let seen = w.clone()
-        match how {
-            .Menu => { seen_menu(mut s); return }
-            .Help => { fx.run(.AskHere { seen, wish: .Help }); return }
-            .Jump => { fx.run(.AskHere { seen, wish: .Define }); return }
-            _ => ()
+    match how {
+        .Plain | .Extend | .Add => if on_line { begin_pick(mut s, x, y, clicks, how is .Extend) }
+        .Context => if on_line { if s.on_pick(x, y) { pick_context(mut s, x, y) } else { change(mut s.review) { mut r => r.pick = .None }; seen_context(mut s, x, y) } }
+        _ => {
+            if writing { return }
+            let .Some(seen) = s.about else { return }
+            change(mut s.review) { mut r => r.pick = .None }
+            if how is .Menu { seen_menu(mut s) } else { fx.run(.AskHere { seen: seen.clone(), wish: if how is .Help { .Help } else { .Define } }) }
         }
     }
-    if go is .Some((path, line)) {
-        rework(mut s) { mut r => r.draft = .None }
-        remember(mut s)
-        open(mut s, s.in_project(path), .Some(Pos { line: line.saturating_sub(1), col: 0 }), mut fx)
-        return
-    }
-    if drafting(s) { show_selected(mut s) }
 }
 
 /// Runs a command over the review. False if it is one that works the same everywhere.
 priv fn review_command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) -> bool {
     let h = s.editor_height()
     match cmd {
-        .Go { how, .. } => {
+        .Go { how, extend } => {
             if drafting(s) { return true }
+            if extend && how is .Up | .Down { pick_lines(mut s, how is .Down); show_selected(mut s); return true }
+            change(mut s.review) { mut r => r.pick = .None }
             match how {
                 .Up | .Down => change(mut s.review) { mut r => r.step(how is .Down) }
                 .Left | .Right => change(mut s.review) { mut r => r.left = r.split && how is .Left; r.settle_side() }
@@ -329,7 +332,11 @@ priv fn review_command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Reques
         }
         .Newline => {
             if drafting(s) { review_typed(mut s, "\n", mut fx); return true }
-            rework(mut s) { mut r => if r.selected() is .Some(_) { r.reply = .None; r.draft = .Some("") } }
+            rework(mut s) { mut r => r.write() }
+            show_selected(mut s)
+        }
+        .Remark => if !drafting(s) {
+            rework(mut s) { mut r => r.write() }
             show_selected(mut s)
         }
         .Submit => {
@@ -337,15 +344,22 @@ priv fn review_command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Reques
             show_selected(mut s)
         }
         .Delete(how) => if drafting(s) { rework(mut s) { mut r => if r.draft is .Some(d) { r.draft = .Some(cut_back(d, how)) } } }
-        .Escape => if s.help is .Some(_) || s.peek is .Some(_) { drop_cards(mut s) } else if drafting(s) { finish_draft(mut s, false, mut fx) } else if s.show_navigator && s.focus is .Message { s.focus = .Editor }
+        .Escape => if s.help is .Some(_) || s.peek is .Some(_) { drop_cards(mut s) } else if drafting(s) { finish_draft(mut s, false, mut fx) } else if s.review is .Some(r) && r.pick is .Some(_) { change(mut s.review) { mut r => r.pick = .None } } else if s.show_navigator && s.focus is .Message { s.focus = .Editor }
         .NextIssue | .PrevIssue | .FindNext | .FindPrev => {
             next_change(mut s, cmd is .NextIssue | .FindNext)
         }
         .Copy => {
+            if s.review is .Some(r) && r.picked() is .Some(_) { fx.run(.Copy(r.picked_text())); return true }
             let row: Option<str> = match s.review { .Some(r) => match r.selected() { .Some((f, i, _)) => .Some(r.rows(f)[i].text.clone()), .None => .None }, .None => .None }
             if row is .Some(text) { fx.run(.Copy(text)) }
         }
         .Paste => if drafting(s) { fx.run(.Paste) }
+        .SelectAll => if !drafting(s) { pick_file(mut s) }
+        .FindSelected => {
+            let text = match s.review { .Some(r) => r.picked_text(), .None => "" }
+            if text.is_empty() && s.about is .Some(w) { text = w.word() }
+            if !text.is_empty() && !text.contains("\n") { search_for(mut s, text, mut fx) }
+        }
         .QuickHelp => { let _ = ask_here(mut s, .Help, mut fx) }
         .References => { let _ = ask_here(mut s, .Uses, mut fx) }
         .PeekDefinition => if s.peek is .Some(_) { s.peek = .None } else { let _ = ask_here(mut s, .Peek, mut fx) }
@@ -359,7 +373,7 @@ priv fn review_command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Reques
         }
         .CloseTab => close_review(mut s)
         // These act on text, and there is none to edit here.
-        .Tab | .Backtab | .ShiftLeft | .ShiftRight | .Undo | .Redo | .SelectAll | .Cut | .Comment | .MoveUp | .MoveDown | .Duplicate | .DeleteLine
+        .Tab | .Backtab | .ShiftLeft | .ShiftRight | .Undo | .Redo | .Cut | .Comment | .MoveUp | .MoveDown | .Duplicate | .DeleteLine
         | .Fold | .Unfold | .FoldAll | .UnfoldAll | .CaretUp | .CaretDown | .NextOccurrence | .Rename | .Breakpoint | .Bookmark
         | .Find | .FindSelection | .Complete | .GoToLine | .Ask | .Reveal => ()
         _ => return false

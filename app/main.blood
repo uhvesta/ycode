@@ -392,6 +392,18 @@ pub struct Job { child: std.sys.IoChild, out: std.bytes.Bytes, what: JobKind }
 @derive(Eq, Show)
 pub enum JobKind { Diff(Source), Commit, Send(str), Window, Fetch { path: str, at: Option<ycode.Pos> }, Log(u64), Refs, Merge(u64), Show { path: str, of: Source } }
 
+/// The tree with no files in it, which every repository knows.
+priv const NOTHING: str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+/// What git calls the commit of a branch that has none yet.
+priv const UNBORN: str = "(initial)"
+
+/// Compares the working tree, with an empty one before the first commit.
+priv fn Driver.compare_tree(mut d: Driver, source: Source) needs { std.sys.Process } {
+    let args = diff_args(source)
+    if source is .Working && d.head == UNBORN { for a in mut args { if a == "HEAD" { a = NOTHING.clone() } } }
+    d.ask_git(.Diff(source.clone()), args)
+}
+
 /// The arguments with which git writes a review's patch.
 pub fn diff_args(source: Source) -> Vec<str> {
     let args = ["-c", "core.quotepath=off", "diff", "--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "-M"]
@@ -570,6 +582,8 @@ priv fn Driver.hear_jobs(mut d: Driver) -> bool needs { ts.Sys, std.sys.Clock, s
                 d.show_whole(path, whole_rows(rows, said.split("\n")), said.split("\n"))
             }
             .Diff(source) => {
+                // Asked before it was known that there is no commit.
+                if !ok && source is .Working && d.head.is_empty() { d.head = UNBORN.clone(); d.compare_tree(source); continue }
                 if !ok { d.store.state.show_console(); d.store.send(.Printed(said.trim().clone())) }
                 let files = if ok { parse_diff(said) } else { [] }
                 // Git's patch leaves out the files it doesn't know yet.
@@ -793,7 +807,7 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
             if d.server_at(path, at) is .Some(p) { d.servers[p.0].define(path, at.line, p.1) }
         }
         .Status => d.status()
-        .Review(source) => if source is .Pull(n) { d.compare_pull(n) } else { d.ask_git(.Diff(source.clone()), diff_args(source)) }
+        .Review(source) => if source is .Pull(n) { d.compare_pull(n) } else { d.compare_tree(source) }
         .PullDo { number, act, patch } => d.do_pull(number, act, patch)
         .KeepLoose { of, notes } => if !d.pulls_at.is_empty() {
             match try keep_loose(d.pulls_at, of, notes) {
@@ -1772,6 +1786,32 @@ priv fn step(mut d: Driver, text: str) needs { ts.Sys, std.sys.Env, std.sys.Unix
         }
         return
     }
+    if name == "sweep" {
+        // Drags over the review, from a word on one line to the end of a word on another.
+        let parts = rest.split(":")
+        if parts.len() < 4 { say("$text: LINE:WORD:LINE:WORD"); return }
+        let ends: Vec<(f32, f32)> = []
+        if d.store.state.review is .Some(r) {
+            for k in 0..2 {
+                let line = (try std.text.parse_u64(parts[k * 2])).ok() ?? 1
+                for p in r.placed {
+                    if p.what is .Line { file, right: .Some(i), .. } && r.rows(file)[i].new == line {
+                        let row = r.rows(file)[i].text
+                        let at = (try row.find(parts[k * 2 + 1])).ok() ?? 0
+                        let half = if r.split { ((d.store.state.editor_width() - STRIP) * 0.5).round() } else { 0.0 }
+                        // Without a word it is a drag along the line numbers.
+                        if parts[k * 2 + 1].is_empty() { ends.push((half + 20.0, p.y - r.scroll + 2.0)); continue }
+                        ends.push((half + d.store.state.review_gutter() + display_col(row, if k == 0 { at } else { at + parts[3].len() }).to_f32() * d.store.state.cell(), p.y - r.scroll + 2.0))
+                    }
+                }
+            }
+        }
+        if ends.len() < 2 { say("$text: no such line"); return }
+        d.store.send(.ReviewPress { press: .Down { clicks: 1, how: .Plain }, x: ends[0].0, y: ends[0].1 })
+        d.store.send(.ReviewPress { press: .Drag, x: ends[1].0, y: ends[1].1 })
+        d.store.send(.ReviewPress { press: .Up, x: ends[1].0, y: ends[1].1 })
+        return
+    }
     if name == "review_right" || name == "point" || name == "press" || name == "jump" || name == "rest" {
         // At line N of the review's new side, or a line that is gone with -N, over a word.
         let parts = rest.split(":")
@@ -1792,7 +1832,7 @@ priv fn step(mut d: Driver, text: str) needs { ts.Sys, std.sys.Env, std.sys.Unix
             }
         }
         let .Some((x, y)) = where_ else { say("$text: no such line"); return }
-        if name == "rest" { d.store.send(.Rest { x, y }) } else { d.store.send(.ReviewPress { x, y, clicks: 1, how: if name == "review_right" { .Context } else if name == "press" { .Menu } else if name == "jump" { .Jump } else { .Plain } }) }
+        if name == "rest" { d.store.send(.Rest { x, y }) } else { d.store.send(.ReviewPress { x, y, press: .Down { clicks: 1, how: if name == "review_right" { .Context } else if name == "press" { .Menu } else if name == "jump" { .Jump } else { .Plain } } }) }
         return
     }
     let known = commands()

@@ -1451,7 +1451,7 @@ test "a name in a review can be asked about, and its definition is gone to insid
     assert st.state.seen_at(x + 40.0 * st.state.cell(), lh * 2.5 + 6.0) is .None
     assert st.state.seen_at(x, 4.0) is .None
 
-    st.send(.ReviewPress { x, y: lh * 2.5 + 6.0, clicks: 1, how: .Jump })
+    st.send(.ReviewPress { press: .Down { clicks: 1, how: .Jump }, x, y: lh * 2.5 + 6.0 })
     assert st.next_request(0) == .Some(Request.AskHere { seen: new.clone(), wish: .Define })
     st.send(.Defined([Hit { path: "/demo/y.txt", line: 4, text: "call", from: 0, to: 4 }]))
     let place: fn(State) -> Option<(str, bool, u64)> = { s => match s.review { .Some(r) => r.anchor(), .None => .None } }
@@ -1462,13 +1462,13 @@ test "a name in a review can be asked about, and its definition is gone to insid
     assert place(st.state) == .Some(("y.txt", false, 5))
     // One that isn't part of the change opens as a file, and going back returns to the review.
     st.send(.Command(.Back))
-    st.send(.ReviewPress { x, y: lh * 2.5 + 6.0, clicks: 1, how: .Jump })
+    st.send(.ReviewPress { press: .Down { clicks: 1, how: .Jump }, x, y: lh * 2.5 + 6.0 })
     st.send(.Defined([Hit { path: "/demo/a.txt", line: 0, text: "one", from: 0, to: 3 }]))
     assert !st.state.in_review()
     st.send(.Command(.Back))
     assert st.state.in_review() && place(st.state) == .Some(("x.txt", false, 1))
     // A name on its own declaration has only its uses to show.
-    st.send(.ReviewPress { x, y: lh * 2.5 + 6.0, clicks: 1, how: .Jump })
+    st.send(.ReviewPress { press: .Down { clicks: 1, how: .Jump }, x, y: lh * 2.5 + 6.0 })
     while st.next_request(0) is .Some(_) {}
     st.send(.Defined([Hit { path: "/demo/x.txt", line: 0, text: "new call", from: 4, to: 8 }]))
     assert st.next_request(0) == .Some(Request.AskHere { seen: new.clone(), wish: .Uses })
@@ -1563,4 +1563,60 @@ test "places to fill in, paths and directives have colours, and a name keeps to 
         let p = x.read(langs[lang_for(langs, "a.tsx") ?? 0], page, index).0
         assert tok_at(page, p, 0, "div") == T_KEYWORD && tok_at(page, p, 0, "Row") == T_TYPE_SYSTEM && tok_at(page, p, 0, "const") == T_KEYWORD
     }
+}
+
+test "text in a review is selected by dragging, copied and commented on" {
+    let st = opened("one")
+    // The rows: the header, one, old := 1, new := 1, more(), two, an empty line, and another hunk.
+    st.send(.Patch { name: "fix.patch", text: PATCH })
+    while st.next_request(0) is .Some(_) {}
+    let lh = st.state.line_height()
+    let x: fn(State, f32) -> f32 = { s, col => s.review_gutter() + col * s.cell() + 1.0 }
+    let y: fn(State, f32) -> f32 = { s, row => s.line_height() * (row + 0.5) + 6.0 }
+    let text: fn(State) -> str = { s => match s.review { .Some(r) => r.picked_text(), .None => "" } }
+    // From the middle of one line to the middle of a later one. Hovering afterwards changes nothing.
+    st.send(.ReviewPress { press: .Down { clicks: 1, how: .Plain }, x: x(st.state, 4.0), y: y(st.state, 3.0) })
+    assert text(st.state).is_empty() && !st.state.offer
+    st.send(.ReviewPress { press: .Drag, x: x(st.state, 4.0), y: y(st.state, 4.0) })
+    st.send(.ReviewPress { press: .Up, x: x(st.state, 4.0), y: y(st.state, 4.0) })
+    st.send(.ReviewPress { press: .Drag, x: x(st.state, 0.0), y: y(st.state, 5.0) })
+    assert text(st.state) == ":= 1\nmore" && st.state.offer && st.state.pick_place() is .Some(_)
+    st.send(.Command(.Copy))
+    assert st.next_request(0) == .Some(Request.Copy(":= 1\nmore"))
+    // The comment goes under its last line and keeps the text.
+    st.send(.Command(.Remark))
+    st.send(.Text("ok?"))
+    st.send(.Command(.Submit))
+    while st.next_request(0) is .Some(_) {}
+    let .Some(r) = st.state.review else { assert false; return }
+    assert r.notes.len() == 1 && r.notes[0].line == 5 && r.notes[0].about == ":= 1\nmore" && r.pick is .None
+    assert r.marked() == [(4, false, 0, 4), (3, false, 4, 8)]
+    st.send(.Command(.ReviewDone))
+    assert st.next_request(0) == .Some(Request.HandOver("Review of fix.patch\n\n**a.go:5**\n\n```\n:= 1\nmore\n```\n\nok?\n"))
+    // A press alone, beside the text or on it, writes nothing; beside it, it takes the line.
+    st.send(.ReviewPress { press: .Down { clicks: 1, how: .Plain }, x: 20.0, y: y(st.state, 1.0) })
+    st.send(.ReviewPress { press: .Up, x: 20.0, y: y(st.state, 1.0) })
+    assert text(st.state) == "one" && (match st.state.review { .Some(k) => k.draft is .None, .None => false })
+    // A drag along the numbers takes whole lines, down or up, wherever the hand strays to.
+    st.send(.ReviewPress { press: .Down { clicks: 1, how: .Plain }, x: 20.0, y: y(st.state, 2.0) })
+    st.send(.ReviewPress { press: .Drag, x: 20.0, y: y(st.state, 4.0) })
+    assert text(st.state) == "old := 1\nnew := 1\nmore()"
+    st.send(.ReviewPress { press: .Drag, x: x(st.state, 2.0), y: y(st.state, 1.0) })
+    assert text(st.state) == "one\nold := 1"
+    st.send(.ReviewPress { press: .Up, x: 20.0, y: y(st.state, 2.0) })
+    assert st.state.offer
+    st.send(.Command(.Escape))
+    assert text(st.state).is_empty()
+    // Two presses take a word, and it is still a review afterwards.
+    st.send(.ReviewPress { press: .Down { clicks: 2, how: .Plain }, x: x(st.state, 1.0), y: y(st.state, 2.0) })
+    st.send(.ReviewPress { press: .Up, x: x(st.state, 1.0), y: y(st.state, 2.0) })
+    assert text(st.state) == "old" && st.state.in_review()
+    // Side by side, only the column that was pressed is selected in, dragged up as well as down.
+    st.send(.ReviewSplit(true))
+    assert text(st.state).is_empty()
+    st.send(.ReviewPress { press: .Down { clicks: 1, how: .Plain }, x: x(st.state, 3.0), y: y(st.state, 2.0) })
+    st.send(.ReviewPress { press: .Drag, x: x(st.state, 0.0), y: y(st.state, 1.0) })
+    assert text(st.state) == "one\nold"
+    st.send(.ReviewPress { press: .Up, x: 0.0, y: 0.0 })
+    assert !st.state.dragging && lh > 0.0
 }

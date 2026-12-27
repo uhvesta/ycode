@@ -89,7 +89,7 @@ priv fn Embedded.route(move e: Embedded, move input: ui.Input, what: Mouse, mods
         let sent: Action = match a {
             .Editor { press: .Down { .. }, x, y } => .Editor { press: .Down { clicks, how }, x, y }
             .PressPage { press: .Down { .. }, x, y } => .PressPage { press: .Down { clicks, how }, x, y }
-            .ReviewPress { x, y, .. } => .ReviewPress { x, y, clicks, how }
+            .ReviewPress { press: .Down { .. }, x, y } => .ReviewPress { press: .Down { clicks, how }, x, y }
             .PeekPress { x, y, how: .Some(_) } => .PeekPress { x, y, how: .Some(how) }
             // The right button is only for the code.
             _ => if what is .Context { continue } else { a.clone() }

@@ -219,7 +219,15 @@ pub struct Note {
     pub replies: Vec<Answer> = []
     pub done: bool = false
     pub verdict: str = ""
+    /// The text that was selected for it, which ends on its line.
+    pub about: str = ""
 }
+
+/// The code it is about: all its lines, if more than one was selected.
+pub fn Note.code(n: Note) -> str { if n.about.contains("\n") { n.about.clone() } else { n.quoted.clone() } }
+
+/// Which part of its line it is about, if that isn't all of it.
+pub fn Note.lead(n: Note) -> str { if n.about.is_empty() || n.about.contains("\n") || n.about.trim() == n.quoted.trim() { "" } else { "On “${n.about.trim()}”: " } }
 
 /// What a review compares.
 @derive(Eq, Show)
@@ -258,6 +266,10 @@ pub struct Review {
     pub notes: Vec<Note> = []
     /// The comment being written, on the selected line.
     pub draft: Option<str> = .None
+    /// The text that comment is about, if some was selected for it.
+    pub about: str = ""
+    /// What is selected in the file on show.
+    pub pick: Option<Swept> = .None
     pub placed: Vec<Placed> = []
     /// The comment that the one being written answers.
     pub reply: Option<u64> = .None
@@ -571,7 +583,7 @@ pub fn Review.markdown(r: Review) -> str {
         for n in r.notes {
             if n.path != f.path { continue }
             out.push_str("\n**${n.path}:${n.line}**${if n.old_side { " (before)" } else { "" }}\n\n")
-            out.push_str("```\n${n.quoted}\n```\n\n${n.text}\n")
+            out.push_str("```\n${n.code()}\n```\n\n${n.lead()}${n.text}\n")
         }
     }
     out.finish()

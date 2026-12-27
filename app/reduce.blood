@@ -161,14 +161,14 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         }
         .PickScheme => summon(mut s, .Scheme)
         .FocusOn(f) => s.focus = f
-        .ReviewPress { x, y, clicks, how } => press_review(mut s, x, y, clicks, how, mut fx)
+        .ReviewPress { press, x, y } => press_review(mut s, press, x, y, mut fx)
         .ReviewFile(f) => show_file(mut s, f, mut fx)
         .ReviewPath(path) => show_change(mut s, path, mut fx)
         .ReviewHunk { file, row } => show_hunk(mut s, file, row, mut fx)
         .Turn { path, open } => turn(mut s, path, open)
         .Viewed => mark_viewed(mut s, mut fx)
         .ReviewSplit(on) => {
-            rework(mut s) { mut r => r.split = on; r.settle_side() }
+            rework(mut s) { mut r => if r.split != on { r.pick = .None }; r.split = on; r.settle_side() }
             show_selected(mut s)
         }
         .ReviewHunks(on) => show_hunks(mut s, on)
@@ -865,6 +865,7 @@ priv fn pick_row(mut s: State, mut fx: tca.Effect<Action, Request>) {
     match m.rows[m.selected].does.clone() {
         .Run(cmd) => if peek_command(mut s, cmd, mut fx) { return } else if !(s.in_review() && review_command(mut s, cmd, mut fx)) { command(mut s, cmd, mut fx) }
         .Go { path, at } => jump_to(mut s, path, at, mut fx)
+        .Open { path, at } => { remember(mut s); open(mut s, path, .Some(at), mut fx) }
     }
 }
 
@@ -1540,6 +1541,16 @@ priv fn step_rows(mut s: State, how: Move, extend: bool, page: u64) {
     show_caret(mut s)
 }
 
+/// Finds a text in the whole project.
+priv fn search_for(mut s: State, text: str, mut fx: tca.Effect<Action, Request>) {
+    s.search = text.clone()
+    s.calls = .None
+    s.show_navigator = true
+    s.navigator = 3
+    s.list_scroll = 0.0
+    fx.run(.Search(text.clone()))
+}
+
 priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
     let in_editor = s.focus is .Editor
     let has_doc = s.active < s.docs.len()
@@ -1821,12 +1832,7 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
         }
         .FindSelected => if has_doc {
             let d = s.docs[s.active].buffer
-            s.search = if d.has_selection() { d.selected() } else { d.word() }
-            s.calls = .None
-            s.show_navigator = true
-            s.navigator = 3
-            s.list_scroll = 0.0
-            fx.run(.Search(s.search.clone()))
+            search_for(mut s, if d.has_selection() { d.selected() } else { d.word() }, mut fx)
         }
         .FindInProject => {
             s.calls = .None

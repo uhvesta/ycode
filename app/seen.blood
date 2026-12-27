@@ -125,15 +125,36 @@ priv fn ask_here(mut s: State, wish: Inquiry, mut fx: tca.Effect<Action, Request
     true
 }
 
-/// What ⌘-click offers in a review.
 /// What a right click in a review offers: the menu for a name if there is one, and the line.
 priv fn seen_context(mut s: State, x: f32, y: f32) {
     seen_menu(mut s)
     let rows: Vec<MenuRow> = match s.menu { .Some(m) => m.rows.clone(), .None => [MenuRow { title: "Comment on This Line", detail: label_for(s.keymap, .Newline), does: .Run(.Newline) }] }
     rows.push(MenuRow { title: "Copy Line", detail: label_for(s.keymap, .Copy), does: .Run(.Copy) })
+    if s.open_row() is .Some(row) { rows.push(row) }
     s.menu = .Some(CodeMenu { at: Pos {}, rows, by: .Some(s.in_window(x, y)) })
 }
 
+/// What a right click on selected text offers.
+priv fn pick_context(mut s: State, x: f32, y: f32) {
+    let rows: Vec<MenuRow> = []
+    for (title, cmd) in [("Comment on Selection", Cmd.Remark), ("Copy", Cmd.Copy), ("Find in Project", Cmd.FindSelected)] {
+        // Finding goes by lines.
+        if cmd is .FindSelected && s.review is .Some(r) && r.picked_text().contains("\n") { continue }
+        rows.push(MenuRow { title: title.clone(), detail: label_for(s.keymap, cmd), does: .Run(cmd) })
+    }
+    if s.open_row() is .Some(row) { rows.push(row) }
+    s.menu = .Some(CodeMenu { at: Pos {}, rows, by: .Some(s.in_window(x, y)) })
+}
+
+/// Opens the review's file at the selected line, if it is still there to open.
+priv fn State.open_row(s: State) -> Option<MenuRow> {
+    let .Some(r) = s.review else { return .None }
+    let .Some((f, i, _)) = r.selected() else { return .None }
+    if r.files[f].status == "D" { return .None }
+    .Some(MenuRow { title: "Open File Here", detail: "", does: .Open { path: s.in_project(r.files[f].path), at: Pos { line: r.rows(f)[i].new.saturating_sub(1), col: 0 } } })
+}
+
+/// What ⌘-click offers in a review.
 priv fn seen_menu(mut s: State) {
     let .Some(w) = s.about else { return }
     let rows: Vec<MenuRow> = []

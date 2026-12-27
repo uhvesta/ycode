@@ -459,7 +459,7 @@ pub enum Action {
     FocusOn(Focus)
     PickScheme
     /// A press on the review, in points from its top left corner.
-    ReviewPress { x: f32, y: f32, clicks: u32, how: Click }
+    ReviewPress { press: Press, x: f32, y: f32 }
     ReviewFile(u64)
     ReviewPath(str)
     ReviewHunk { file: u64, row: u64 }
@@ -842,7 +842,12 @@ pub struct CodeMenu { pub at: ycode.Pos, pub rows: Vec<MenuRow>, pub selected: u
 pub struct MenuRow { pub title: str, pub detail: str, pub does: Deed }
 
 @derive(Eq, Show)
-pub enum Deed { Run(Cmd), Go { path: str, at: ycode.Pos } }
+pub enum Deed {
+    Run(Cmd)
+    Go { path: str, at: ycode.Pos }
+    /// As a file, though a review that has it is on show.
+    Open { path: str, at: ycode.Pos }
+}
 
 /// The same for either button. Control with a click is a right click on a Mac.
 pub fn click_with(button: ui.Button, mods: ui.Mods) -> Click {

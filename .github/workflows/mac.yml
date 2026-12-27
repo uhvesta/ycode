@@ -128,7 +128,6 @@ jobs:
           ycode "$big/crate7/src/m7.rs" & sleep 1; footprint "$pid" | grep "Footprint:\|IOSurface" || true
           screencapture -x pictures/woken.png || true
           sleep 6; footprint "$pid" | grep "Footprint:\|IOSurface" || true
-          for p in rested woken; do sips -Z 900 -s format jpeg -s formatOptions 45 pictures/$p.png --out $RUNNER_TEMP/$p.jpg >/dev/null; echo "PIC $p $(base64 -i $RUNNER_TEMP/$p.jpg | tr -d '\n')"; done
           bin=$(ps -o comm= -p "$pid"); "$bin" --bench app/view.blood "$PWD" || true
           if ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -i ycode; then exit 1; fi
       - uses: actions/upload-artifact@v4

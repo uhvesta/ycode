@@ -93,7 +93,7 @@ show as a link with their description, and italics as a medium weight.
 ## Comments
 
 Select some text in Markdown, as it is written or as it reads, and press the Comment button that comes up
-beside it, or ⌥⌘M. In a review, comment on any line. ⌥⌘M works in source code too, but nothing offers it there. What you selected stays marked. The comment stays under its lines as the text moves, and
+beside it, or ⌥⌘M. In a review it works the same on code: select some, and Comment comes up beside it. ⌥⌘M works in source code too, but nothing offers it there. What you selected stays marked. The comment stays under its lines as the text moves, and
 is kept outside the project until you delete it. The Comments tab lists them all, and ⌥⇧⌘C copies them with their code, to paste to an LLM. An agent
 can read them, and answer beside the code, with `ycode comments`.
 
@@ -103,7 +103,7 @@ can read them, and answer beside the code, with `ycode comments`.
 
 ⌥⇧⌘↩ compares the working tree with the last commit; `ycode review main` compares it with a branch, and `ycode review fix.patch` reads a patch. The changed files are a tree on the left, each with its changes under it. The right shows one file at a time, from its first line to its last, with what changed marked in it. The tree follows as you scroll, and ↑ and ↓ in the bar step through the file's changes; a click on one in the tree goes to it.
 
-`j` and `k` move by line, `n` and `p` by change, `]` and `[` by file. `c` writes a comment, `v` ticks the file off, `s` puts the sides next to each other, `f` shows only the changes.
+Text is selected as in the editor, in one column when the sides are next to each other. A press on the line numbers takes the whole line, and a drag along them several. `j` and `k` move by line, `n` and `p` by change, `]` and `[` by file. `c` comments on what is selected, or on the line, `v` ticks the file off, `s` puts the sides next to each other, `f` shows only the changes.
 
 ![A change under review](docs/review.png)
 

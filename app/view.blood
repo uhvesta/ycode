@@ -32,7 +32,7 @@ pub fn draw(s: State, mut v: ui.View<Action>) {
         if s.peek is .Some(p) && (s.in_review() || s.graph is .None) { peek_card(s, c, p, mut v) }
         if s.help is .Some(help) { quick_help(s, c, help, mut v) }
         if s.menu is .Some(m) && (s.in_review() || s.graph is .None) { code_menu_card(s, c, m, mut v) }
-        if s.offer && !s.in_review() && s.graph is .None { offer_chip(s, c, mut v) }
+        if s.offer && (s.in_review() || s.graph is .None) { offer_chip(s, c, mut v) }
         if s.crumbs is .Some(m) { crumbs_card(s, c, m, mut v) }
         if !s.notice.is_empty() { notice(s, c, mut v) }
         if s.sheet is .Some(p) { sheet_card(s, c, p, mut v) }
@@ -61,7 +61,7 @@ pub fn State.pointer_at(s: State, x: f32, y: f32) -> ui.PointerCursor {
         return if tab is .Terminal && y >= panel + TERM_BAR && x < right - s.list_room() { term_pointer(s, false, x - left, y - panel - TERM_BAR) } else { .Default }
     }
     if y >= panel { return .Default }
-    if s.in_review() { return if s.aim is .Some(_) { .Pointer } else { .Default } }
+    if s.in_review() { return if s.aim is .Some(_) { .Pointer } else if s.on_diff_text(x - left, y - s.toolbar() - TABS - JUMP) { .Text } else { .Default } }
     if s.graph is .Some(_) { return .Default }
     let code = panel - s.editor_height()
     if s.find is .Some(_) && y >= code - FIND && y < code { return if x >= left + 54.0 && x < right - 206.0 { .Text } else { .Default } }

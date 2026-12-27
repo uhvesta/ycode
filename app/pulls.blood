@@ -129,7 +129,7 @@ priv fn notes_json(list: Vec<Note>) -> str {
     for n in list {
         let more: Vec<str> = []
         for r in n.replies { more.push("{\"id\":${r.id},\"by\":${by_json(r.by)},\"at\":${r.at},\"text\":${quote(r.text)}}") }
-        let place = if n.path.is_empty() { "" } else { ",\"file\":${quote(n.path)},\"line\":${n.line},\"side\":\"${if n.old_side { "before" } else { "after" }}\",\"quoted\":${quote(n.quoted)}" }
+        let place = if n.path.is_empty() { "" } else { ",\"file\":${quote(n.path)},\"line\":${n.line},\"side\":\"${if n.old_side { "before" } else { "after" }}\",\"quoted\":${quote(n.quoted)}${if n.about.is_empty() { "" } else { ",\"selected\":${quote(n.about)}" }}" }
         out.push("{\"id\":${n.id},\"by\":${by_json(n.by)},\"at\":${n.at}$place,\"text\":${quote(n.text)}${if n.verdict.is_empty() { "" } else { ",\"verdict\":${quote(n.verdict)}" }}${if n.done { ",\"resolved\":true" } else { "" }},\"replies\":[${std.text.join(more, ",")}]}")
     }
     "[${std.text.join(out, ",")}]"
@@ -160,7 +160,7 @@ priv fn notes_from(v: std.json.Value) -> Vec<Note> {
         let .Some(x) = list.at_view(i) else { continue }
         let replies: Vec<Answer> = []
         if x.get_view("replies") is .Some(more) { for k in 0..more.len() { if more.at_view(k) is .Some(r) { replies.push(Answer { id: field_u64(r, "id"), by: field_str(r, "by"), at: field_u64(r, "at"), text: field_str(r, "text") }) } } }
-        out.push(Note { path: field_str(x, "file"), old_side: field_str(x, "side") == "before", line: field_u64(x, "line"), quoted: field_str(x, "quoted"), text: field_str(x, "text"),
+        out.push(Note { path: field_str(x, "file"), old_side: field_str(x, "side") == "before", line: field_u64(x, "line"), quoted: field_str(x, "quoted"), about: field_str(x, "selected"), text: field_str(x, "text"),
             id: field_u64(x, "id"), by: field_str(x, "by"), at: field_u64(x, "at"), verdict: field_str(x, "verdict"), done: yes(x, "resolved"), replies })
     }
     out
@@ -295,7 +295,7 @@ pub fn pull_text(p: Pull, all: bool) -> str {
             if !n.text.is_empty() { out.push_str("\n${n.text}\n") }
         } else {
             left += 1
-            out.push_str("\n## [${n.id}] ${n.path}:${n.line}${if n.old_side { " (a line that was removed)" } else { "" }}${if n.done { " (resolved)" } else { "" }}\n\n```\n${n.quoted}\n```\n\n**${name(n.by)}:** ${n.text}\n")
+            out.push_str("\n## [${n.id}] ${n.path}:${n.line}${if n.old_side { " (a line that was removed)" } else { "" }}${if n.done { " (resolved)" } else { "" }}\n\n```\n${n.code()}\n```\n\n**${name(n.by)}:** ${n.lead()}${n.text}\n")
         }
         for r in n.replies { out.push_str("\n**${name(r.by)}:** ${r.text}\n") }
     }

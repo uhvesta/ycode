@@ -23,6 +23,7 @@ pub fn review(s: State, c: Chrome, r: Review, mut v: ui.View<Action>) {
             write_center(mut v, 0.0, h * 0.5 - 24.0, w, 24.0, if r.waiting { "Comparing…" } else { "No Changes" }, c.faint, 20.0, 0)
         }
         let issues: Vec<Diagnostic> = if r.file < r.files.len() && s.is_live() { match s.diagnostics.get_view(s.in_project(r.files[r.file].path)) { .Some(list) => list.to_owned(), .None => [] } } else { [] }
+        let lit = Lit { picked: r.picked(), marks: r.marked() }
         let i = r.band_at(r.scroll)
         while i < r.placed.len() && r.placed[i].y < r.scroll + h {
             let y = r.placed[i].y - r.scroll
@@ -33,7 +34,7 @@ pub fn review(s: State, c: Chrome, r: Review, mut v: ui.View<Action>) {
                     write(mut v, 14.0, y, w - 20.0, r.placed[i].h, r.rows(file)[row].text, tint(c.dim, c.accent, 0.35), ink(s.font_size - 1.5, ui.FACE_MONO))
                 }
                 .Line { file, left, right } => {
-                    line_band(s, c, r, tints, r.rows(file), left, right, y, w, on, mut v)
+                    line_band(s, c, r, tints, lit, r.rows(file), left, right, y, w, on, mut v)
                     over_line(s, c, r, issues, r.rows(file), left, right, y, w, mut v)
                 }
                 .Blank(f) => write(mut v, 16.0, y, w - 30.0, 30.0, if r.files[f].binary { "Binary file, not shown" } else { "No changes to its text" }, c.dim, ink(12.0, 0))
@@ -47,6 +48,7 @@ pub fn review(s: State, c: Chrome, r: Review, mut v: ui.View<Action>) {
         buttons(s, r, mut v)
     }
     let aiming = s.aim is .Some(_)
+    let dragging = s.dragging
     let mouse = s.mouse
     v.on_input { move e =>
         if mouse != 0 {
@@ -54,8 +56,9 @@ pub fn review(s: State, c: Chrome, r: Review, mut v: ui.View<Action>) {
             std.hot.box_put(mouse, if e.kind is .Move { (e.x, e.y) } else if e.kind is .Mods | .Focus { at } else { NOWHERE })
         }
         match e.kind {
-            .Down { button, clicks } => .Send(.ReviewPress { x: e.x, y: e.y, clicks, how: click_with(button, e.mods) })
-            .Move => if e.mods.cmd && !e.mods.opt && !e.mods.shift { .Send(.Aim { x: e.x, y: e.y, jump: e.mods.ctrl }) } else if aiming { .Send(.AimOff) } else { .Pass }
+            .Down { button, clicks } => .Send(.ReviewPress { press: .Down { clicks, how: click_with(button, e.mods) }, x: e.x, y: e.y })
+            .Up { .. } => if dragging { .Send(.ReviewPress { press: .Up, x: e.x, y: e.y }) } else { .Pass }
+            .Move => if dragging { .Send(.ReviewPress { press: .Drag, x: e.x, y: e.y }) } else if e.mods.cmd && !e.mods.opt && !e.mods.shift { .Send(.Aim { x: e.x, y: e.y, jump: e.mods.ctrl }) } else if aiming { .Send(.AimOff) } else { .Pass }
             .Leave => if aiming { .Send(.AimOff) } else { .Pass }
             .Mods => if aiming && !e.mods.cmd { .Send(.AimOff) } else { .Pass }
             .Wheel { dx, dy, .. } => if dx.abs() > dy.abs() { .Send(.ScrollAcross(dx)) } else if e.mods.shift { .Send(.ScrollAcross(dy)) } else { .Send(.Scroll(dy)) }
@@ -91,29 +94,36 @@ priv fn strip(s: State, c: Chrome, r: Review, x: f32, h: f32, mut v: ui.View<Act
     if all > h { fill(mut v, x + 0.5, r.scroll * k, STRIP - 0.5, h * k, c.dim.with_alpha(0.22), 0.0) }
 }
 
-priv fn line_band(s: State, c: Chrome, r: Review, tints: Tints, rows: Vec<DiffRow>, left: Option<u64>, right: Option<u64>, y: f32, w: f32, on: bool, mut v: ui.View<Action>) {
+/// What is marked in the code: the selection, and what comments are about.
+priv struct Lit { picked: Option<Picked>, marks: Vec<(u64, bool, u64, u64)> }
+
+priv fn line_band(s: State, c: Chrome, r: Review, tints: Tints, lit: Lit, rows: Vec<DiffRow>, left: Option<u64>, right: Option<u64>, y: f32, w: f32, on: bool, mut v: ui.View<Action>) {
     let gutter = s.review_gutter()
     if !r.split {
         let i = match right { .Some(k) => k, .None => left ?? 0 }
-        side(s, c, r, tints, rows, .Some(i), true, true, 0.0, y, w, gutter, on, mut v)
+        side(s, c, r, tints, lit, rows, .Some(i), true, true, 0.0, y, w, gutter, on, mut v)
         return
     }
     let half = (w * 0.5).round()
-    side(s, c, r, tints, rows, left, true, false, 0.0, y, half, gutter, on && r.left, mut v)
-    side(s, c, r, tints, rows, right, false, true, half, y, w - half, gutter, on && !r.left, mut v)
+    side(s, c, r, tints, lit, rows, left, true, false, 0.0, y, half, gutter, on && r.left, mut v)
+    side(s, c, r, tints, lit, rows, right, false, true, half, y, w - half, gutter, on && !r.left, mut v)
     rule(mut v, s, half - 0.5, y, 0.5, s.line_height(), c.line)
 }
 
 /// One line on one side, or over the whole width with both its numbers.
-priv fn side(s: State, c: Chrome, r: Review, tints: Tints, rows: Vec<DiffRow>, row: Option<u64>, old: bool, new: bool, x: f32, y: f32, w: f32, gutter: f32, on: bool, mut v: ui.View<Action>) {
+priv fn side(s: State, c: Chrome, r: Review, tints: Tints, lit: Lit, rows: Vec<DiffRow>, row: Option<u64>, old: bool, new: bool, x: f32, y: f32, w: f32, gutter: f32, on: bool, mut v: ui.View<Action>) {
     let t = s.colors()
     let lh = s.line_height()
     let .Some(i) = row else { fill(mut v, x, y, w, lh, tints.blank, 0.0); return }
     let line = rows[i]
     let cell = s.cell()
     if line.kind is .Gone { fill(mut v, x, y, w, lh, tints.gone, 0.0) } else if line.kind is .New { fill(mut v, x, y, w, lh, tints.new, 0.0) }
+    // Whole lines are selected with their numbers.
+    let taken: Option<(u64, u64, bool)> = match lit.picked { .Some(p) => r.picked_in(p, i, old), .None => .None }
+    let lines = lit.picked is .Some(p) && p.whole
+    if lines && taken is .Some(_) { fill(mut v, x, y, w, lh, t.selection, 0.0) }
     let small = ui.Font { size_pt: s.font_size - 2.0, face: ui.FACE_MONO, explicit_face: true, align: .Right }
-    let faint = t.colors[T_COMMENT].with_alpha(0.8)
+    let faint = if lines && taken is .Some(_) { t.colors[T_PLAIN] } else { t.colors[T_COMMENT].with_alpha(0.8) }
     if old && line.old > 0 { write(mut v, x, y, 38.0, lh, "${line.old}", faint, small) }
     if new && line.new > 0 { write(mut v, x + (if old { 42.0 } else { 0.0 }), y, 38.0, lh, "${line.new}", faint, small) }
     let from = x + gutter
@@ -127,6 +137,9 @@ priv fn side(s: State, c: Chrome, r: Review, tints: Tints, rows: Vec<DiffRow>, r
         let b = lesser(display_col(line.text, line.to), shown.to)
         if b > a { fill(mut v, from + (a - shown.from).to_f32() * cell - 0.5, y + 1.0, (b - a).to_f32() * cell + 1.0, lh - 2.0, if line.kind is .Gone { tints.gone_word } else { tints.new_word }, 2.5) }
     }
+    for (k, before, a, b) in lit.marks { if k == i && (!r.split || before == old) { swathe(mut v, from, y, lh, cell, shown, line.text, a, b, 0.0, ui.Color.srgb(255, 214, 10, 0.26), 1.0) } }
+    // A line that the selection goes on from shows its end as selected too.
+    if !lines && taken is .Some((a, b, on)) { swathe(mut v, from, y, lh, cell, shown, line.text, a, b, if on { cell * 0.6 } else { 0.0 }, t.selection, 0.0) }
     if line.spans.is_empty() || line.spans[line.spans.len() - 1].end.to_u64() != line.text.len() {
         run(mut v, from, y, lh, cell, shown, 0, line.text, t.colors[T_PLAIN], code)
     } else {
@@ -137,12 +150,15 @@ priv fn side(s: State, c: Chrome, r: Review, tints: Tints, rows: Vec<DiffRow>, r
             at = display_col(line.text, sp.end.to_u64())
         }
     }
-    if on {
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + 1.0, y, w - 2.0, lh), fill: ui.Color.clear(), radius: 3.0, border_w: 1.0, border_color: c.accent.with_alpha(0.75) })
-        // A press here starts a comment.
-        fill(mut v, from - 18.0, y + (lh - 16.0) * 0.5, 16.0, 16.0, c.accent, 4.0)
-        write_center(mut v, from - 23.0, y + (lh - 16.0) * 0.5 - 0.5, 26.0, 16.0, "+", WHITE, 13.0, 2)
-    }
+    // The line that the keys act on.
+    if on && lit.picked is .None { fill(mut v, x, y, 2.5, lh, c.accent, 0.0) }
+}
+
+/// Fills behind the bytes `a` to `b` of a line, and `more` after them.
+priv fn swathe(mut v: ui.View<Action>, x: f32, y: f32, lh: f32, cell: f32, shown: Window, text: str, a: u64, b: u64, more: f32, color: ui.Color, inset: f32) {
+    let from = greater(display_col(text, a), shown.from)
+    let to = greater(display_col(text, b), shown.from)
+    fill(mut v, x + (from - shown.from).to_f32() * cell, y + inset, to.saturating_sub(from).to_f32() * cell + more, lh - 2.0 * inset, color, inset * 2.0)
 }
 
 /// Where a comment's card lies: across, or under its own side.
