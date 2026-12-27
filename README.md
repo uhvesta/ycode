@@ -270,6 +270,9 @@ With 6,300 files and 300,000 symbols, all but 61 MB does, and a letter in Open Q
 
 On an Apple silicon Mac, GitHub's runner with macOS 26, a small project takes 35 MB (`footprint`), and 10 ms of CPU in
 10 seconds at rest. A key is on its way to the screen in 11 ms, of which drawing is 9.
+On a Retina screen of 1728×1117 with a project of 4,500 files it rests at 59 MB: 20 of that is the picture in the window,
+20 its own data, and the rest the system's. While it draws it has one or two pictures more, 20 MB each,
+which it lets go of a few seconds after things stop moving. A larger window has larger ones.
 
 Memory on that Linux machine is 150 MB, of which at least 87 MB is the software renderer's: LLVM, Vulkan and shared
 buffers. A terminal's session takes 1.3 MB, and lives on without the
