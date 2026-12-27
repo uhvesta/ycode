@@ -23,9 +23,10 @@ jobs:
           pid=$(pgrep -x ycode-bin | head -1)
           see() { echo "== $1"; footprint "$pid" | sed -n 2,24p; }
           see "at rest"
-          for i in 1 2 3; do ycode "$big/crate$i/src/m$i.rs"; sleep 1; done; see "just opened files"
-          sleep 6; see "at rest again"
-          screencapture -x -D 1 one.png; screencapture -x -D 2 two.png || true; sips -g pixelWidth -g pixelHeight *.png
-          vmmap --summary "$pid" | tail -60
-          heap -s "$pid" | head -60
-          vmmap "$pid" | grep -i "IOSurface\|IOAccel\|graphics" | head -40
+          for i in 1 2 3; do ycode "$big/crate$i/src/m$i.rs"; sleep 0.3; done
+          t0=$(python3 -c 'import time;print(time.time())')
+          for i in $(seq 24); do printf '%s ' "$(python3 -c "import time;print(round(time.time()-$t0,1))")"; footprint "$pid" | grep -E "Footprint:|IOSurface|unmapped\)$" | tr -s ' \n' ' '; echo; sleep 0.4; done
+          kill "$pid"; sleep 1
+          MallocStackLogging=1 /Applications/ycode.app/Contents/MacOS/ycode-bin --foreground --size 1728x1080 "$big" 2>/dev/null & sleep 20
+          pid=$(pgrep -x ycode-bin | head -1)
+          malloc_history "$pid" -allBySize -q 2>&1 | cut -c1-900 | head -150 || true
