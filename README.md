@@ -107,7 +107,7 @@ can read them, and answer beside the code, with `ycode comments`.
 
 ![A change under review](docs/review.png)
 
-The code there can be asked about as in the editor. Rest the pointer on a name for Quick Help, ⌘-click it for a menu, ⌃⌘-click to jump. A definition that is part of the change opens in the review, and a peek at it is marked as new; ⌃⌘← goes back. Errors and warnings show on their lines. A removed line, or a branch that isn't checked out, isn't what the language server sees, so names there are looked up in the project's symbols instead.
+The code there can be asked about as in the editor. Rest the pointer on a name for Quick Help, right-click or ⌘-click it for a menu, ⌃⌘-click to jump. A definition that is part of the change opens in the review, and a peek at it is marked as new; ⌃⌘← goes back. Errors and warnings show on their lines. A removed line, or a branch that isn't checked out, isn't what the language server sees, so names there are looked up in the project's symbols instead.
 
 ![Peeking from a change at a method it adds](docs/review-peek.png)
 
@@ -172,10 +172,10 @@ are menus: a folder lists what is in it, and typing narrows the list.
 | ⌘0, ⌥⌘0, ⇧⌘Y | Show or hide the navigator, inspector, debug area |
 | ⌘F, ⌘G, ⇧⌘F | Find in the file, next match, find in the project |
 | ⌘L, ⌃⌘J, ⌃⌘←, ⌃⌘→ | Go to line, definition, back, forward |
-| ⌘-click, ⌃⌘-click | A menu for a name (definition, callers, references…), or straight to its definition; where it is declared, its uses |
+| Right-click, ⌘-click, ⌃⌘-click | A menu for a name (definition, callers, references…), or straight to its definition; where it is declared, its uses |
 | Resting on a name | Its declaration, its documentation and where it is defined |
 | ⌃⇧⌘J, ⌃6 | Peek at a definition in place, jump to a symbol in the file |
-| In a peek | ⌘-click a name, or click it and press ⌃⇧⌘J, to peek further; ⎋ goes back one, ⇧⎋ closes them all |
+| In a peek | Right-click or ⌘-click a name, or click it and press ⌃⇧⌘J, to peek further; ⎋ goes back one, ⇧⎋ closes them all |
 | ⌃⇧⌘H, ⌃⇧⌘G | Who calls this and what it calls, as a list or a graph |
 | ⌥⇧⌘↩ | Review changes: the working tree, a commit or a patch |
 | ⌥⌘N | New pull request, on this machine |

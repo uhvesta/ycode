@@ -80,7 +80,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         .ToRemark => if s.draft is .Some(_) { s.focus = .Remark }
         .Remarked(r) => { s.remarks.push(r); fx.run(.KeepRemarks) }
         .Resolved { path, line } => { s.remarks.retain { r => !(r.path == path && r.line == line) }; fx.run(.KeepRemarks) }
-        .ScrollPage { from, dy, most } => if s.on_page() { change(mut s.docs[s.active].page) { mut p =>
+        .ScrollPage { from, dy, most } => if s.on_page() { s.menu = .None; change(mut s.docs[s.active].page) { mut p =>
             // Several turns of the wheel can come between two frames.
             if p.seek is .Some(_) || p.scroll > most { p.scroll = from }
             p.seek = .None
@@ -103,6 +103,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         }
         .Editor { press, x, y } => pointer(mut s, press, x, y, mut fx)
         .Scroll(dy) => {
+            s.menu = .None
             if s.in_review() { scroll_review(mut s, dy); return }
             scroll_by(mut s, dy)
             s.completion = .None
@@ -808,6 +809,28 @@ priv fn defines_itself(s: State, hits: Vec<Hit>) -> bool {
 
 /// What ⌘-click offers for the word at the caret. Where the name is declared there is no definition
 /// to go to, so its uses come first; and only a function has callers.
+/// A point of the code, from the window's corner.
+pub fn State.in_window(s: State, x: f32, y: f32) -> (f32, f32) {
+    ((if s.show_navigator { NAVIGATOR } else { 0.0 }) + x, s.toolbar() + TABS + JUMP + (if s.find is .Some(_) { FIND } else { 0.0 }) + y)
+}
+
+/// What a right click in the code offers: the menu for a name if there is one, and the clipboard.
+/// Inside a selection it is about that, and leaves it as it is.
+priv fn context_menu(mut s: State, at: Pos, x: f32, y: f32) {
+    let i = s.active
+    let (from, to) = s.docs[i].buffer.range()
+    let picked = from != to && from <= at && at <= to
+    if !picked { s.docs[i].buffer.place(at, false) }
+    s.menu = .None
+    if !picked || s.docs[i].buffer.word_at(from) == (from, to) { code_menu(mut s) }
+    let rows: Vec<MenuRow> = match s.menu { .Some(m) => m.rows.clone(), .None => [] }
+    let more: Vec<(str, Cmd)> = if rows.is_empty() { [("Comment on This…", .Remark)] } else { [] }
+    if picked { more.push(("Cut", .Cut)); more.push(("Copy", .Copy)) }
+    more.push(("Paste", .Paste))
+    for (title, cmd) in more { rows.push(MenuRow { title: title.clone(), detail: label_for(s.keymap, cmd), does: .Run(cmd) }) }
+    s.menu = .Some(CodeMenu { at, rows, by: .Some(s.in_window(x, y)) })
+}
+
 priv fn code_menu(mut s: State) {
     let i = s.active
     if s.docs[i].buffer.word().is_empty() { return }
@@ -968,6 +991,9 @@ priv fn pointer(mut s: State, press: Press, x: f32, y: f32, mut fx: tca.Effect<A
     let row = (if y + s.docs[i].scroll < 0.0 { 0.0 } else { y + s.docs[i].scroll }) / s.line_height()
     let line = lesser(s.docs[i].line_at(row.to_u64()), s.docs[i].buffer.lines.len() - 1)
     let gutter = s.gutter()
+    let context = press is .Down { how, .. } && how is .Context
+    // The right button leaves breakpoints, folds and the minimap alone.
+    if context && (x < gutter - 8.0 || x > s.editor_width() - MINIMAP && s.show_minimap) { return }
     if press is .Down { .. } && x > s.editor_width() - MINIMAP && s.show_minimap {
         // The minimap draws two points a line.
         let at = minimap_line(s, y).to_f32() * s.line_height() - s.editor_height() * 0.5
@@ -979,7 +1005,7 @@ priv fn pointer(mut s: State, press: Press, x: f32, y: f32, mut fx: tca.Effect<A
         s.docs[i].placed.retain { p => p.0 != line }
         return
     }
-    if press is .Down { .. } && s.docs[i].folds.find_index({ f => f.0 == line }) is .Some(k) {
+    if press is .Down { .. } && !context && s.docs[i].folds.find_index({ f => f.0 == line }) is .Some(k) {
         // A click on the … after a folded line opens it.
         let (last, col) = s.docs[i].spot(line, display_col(s.docs[i].buffer.lines[line], s.docs[i].buffer.lines[line].len()))
         let end = gutter + col.saturating_sub(s.docs[i].across).to_f32() * s.cell()
@@ -989,6 +1015,7 @@ priv fn pointer(mut s: State, press: Press, x: f32, y: f32, mut fx: tca.Effect<A
     let at = s.docs[i].place_at(row.to_u64(), cell)
     match press {
         .Down { clicks, how } => {
+            if how is .Context { context_menu(mut s, at, x, y); return }
             if how is .Add { s.docs[i].buffer.add_caret(at, at) } else { s.docs[i].buffer.place(at, how is .Extend) }
             if how is .Help { fx.run(.Hover { path: s.docs[i].path.clone(), at }); return }
             if how is .Jump { fx.run(.Define { path: s.docs[i].path.clone(), at }); return }

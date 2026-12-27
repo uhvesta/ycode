@@ -47,6 +47,8 @@ pub enum Mouse {
     /// Two clicks select a word, three a line.
     Pressed { clicks: u32 },
     Released,
+    /// The right button, which opens the menu for what is there.
+    RightClicked,
 }
 
 /// The keys held during a click.
@@ -112,6 +114,7 @@ impl Editor {
             Mouse::Moved => (0, 0),
             Mouse::Pressed { clicks } => (1, clicks),
             Mouse::Released => (2, 0),
+            Mouse::RightClicked => (3, 1),
         };
         sys::ycode_mouse(self.handle, kind, x, y, clicks, mods.bits());
     }

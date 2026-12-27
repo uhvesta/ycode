@@ -240,7 +240,7 @@ pub fn peek_card(s: State, c: Chrome, p: Peek, mut v: ui.View<Action>) {
             }
             v.on_input { move e =>
                 match e.kind {
-                    .Down { .. } => .Send(.PeekPress { x: e.x, y: e.y, how: .Some(click_of(e.mods)) })
+                    .Down { button, .. } => .Send(.PeekPress { x: e.x, y: e.y, how: .Some(click_with(button, e.mods)) })
                     .Move if e.mods.cmd && !e.mods.opt && !e.mods.shift => .Send(.PeekPress { x: e.x, y: e.y, how: .None })
                     .Wheel { dy, .. } => .Send(.ScrollPeek(dy))
                     _ => .Pass
@@ -354,7 +354,8 @@ pub fn anchor_of(s: State, d: Doc, at: Pos) -> (f32, f32, f32) {
 
 /// The menu of ⌘-click, or of a name's several definitions.
 pub fn code_menu_card(s: State, c: Chrome, m: CodeMenu, mut v: ui.View<Action>) {
-    let .Some((x, over, under)) = s.card_at(m.at) else { return }
+    let near: Option<(f32, f32, f32)> = match m.by { .Some(b) => .Some((b.0 + 12.0, b.1, b.1 - 2.0)), .None => s.card_at(m.at) }
+    let .Some((x, over, under)) = near else { return }
     let places = !m.rows.is_empty() && m.rows[0].does is .Go { .. }
     let row: f32 = if places { 40.0 } else { 24.0 }
     let w: f32 = if places { 440.0 } else { 250.0 }
@@ -363,6 +364,9 @@ pub fn code_menu_card(s: State, c: Chrome, m: CodeMenu, mut v: ui.View<Action>) 
     let h = shown.to_f32() * row + 10.0
     if x + w > s.width - 8.0 { x = s.width - 8.0 - w }
     let y = if under + 4.0 + h > s.height - STATUS && over > h { over - 4.0 - h } else { under + 4.0 }
+    // However little room there is, all of it stays in the window.
+    if y + h > s.height - 8.0 { y = s.height - 8.0 - h }
+    if y < 8.0 { y = 8.0 }
     v.col("menu", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x - 10.0, top: y } }) { mut v =>
         let style = v.style(popup_style(c, 10.0))
         v.col("card", ui.Box { w: fixed(w), h: fixed(h), style, pad: ui.Insets { top: 5.0 } }) { mut v =>

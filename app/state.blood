@@ -389,9 +389,9 @@ pub struct State {
     pub talk_box: u64 = 0
 }
 
-/// What a click does besides putting the caret there.
+/// What a click does besides putting the caret there. `Context` is the right button.
 @derive(Copy, Eq, Show)
-pub enum Click { Plain, Extend, Help, Jump, Menu, Add }
+pub enum Click { Plain, Extend, Help, Jump, Menu, Add, Context }
 
 @derive(Copy, Eq, Show)
 pub enum Press { Down { clicks: u32, how: Click }, Drag, Up }
@@ -834,13 +834,20 @@ pub struct Aim { pub from: ycode.Pos, pub to: ycode.Pos, pub jump: bool }
 
 /// A menu at a place in the code: what ⌘-click offers, or a name's several definitions.
 @derive(Eq, Show)
-pub struct CodeMenu { pub at: ycode.Pos, pub rows: Vec<MenuRow>, pub selected: u64 = 0 }
+pub struct CodeMenu { pub at: ycode.Pos, pub rows: Vec<MenuRow>, pub selected: u64 = 0,
+    /// Where in the window a right click opened it, instead of under a name.
+    pub by: Option<(f32, f32)> = .None }
 
 @derive(Eq, Show)
 pub struct MenuRow { pub title: str, pub detail: str, pub does: Deed }
 
 @derive(Eq, Show)
 pub enum Deed { Run(Cmd), Go { path: str, at: ycode.Pos } }
+
+/// The same for either button. Control with a click is a right click on a Mac.
+pub fn click_with(button: ui.Button, mods: ui.Mods) -> Click {
+    if button is .Right || mods == (ui.Mods { ctrl: true }) { .Context } else { click_of(mods) }
+}
 
 pub fn click_of(mods: ui.Mods) -> Click {
     if mods.ctrl && mods.shift { .Add } else if mods.opt { .Help } else if mods.cmd && mods.ctrl { .Jump } else if mods.cmd { .Menu } else if mods.shift { .Extend } else { .Plain }

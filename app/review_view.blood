@@ -54,7 +54,7 @@ pub fn review(s: State, c: Chrome, r: Review, mut v: ui.View<Action>) {
             std.hot.box_put(mouse, if e.kind is .Move { (e.x, e.y) } else if e.kind is .Mods | .Focus { at } else { NOWHERE })
         }
         match e.kind {
-            .Down { clicks, .. } => .Send(.ReviewPress { x: e.x, y: e.y, clicks, how: click_of(e.mods) })
+            .Down { button, clicks } => .Send(.ReviewPress { x: e.x, y: e.y, clicks, how: click_with(button, e.mods) })
             .Move => if e.mods.cmd && !e.mods.opt && !e.mods.shift { .Send(.Aim { x: e.x, y: e.y, jump: e.mods.ctrl }) } else if aiming { .Send(.AimOff) } else { .Pass }
             .Leave => if aiming { .Send(.AimOff) } else { .Pass }
             .Mods => if aiming && !e.mods.cmd { .Send(.AimOff) } else { .Pass }

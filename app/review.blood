@@ -270,12 +270,14 @@ priv fn press_review(mut s: State, x: f32, y: f32, clicks: u32, how: Click, mut 
     }
     let go: Option<(str, u64)> = .None
     let gutter = s.review_gutter()
+    let on_line = false
     rework(mut s) { mut r =>
         if r.placed.is_empty() { return }
         let i = r.band_at(y + r.scroll)
         match r.placed[i].what {
             .Line { file, left, right } => {
                 if writing { return }
+                on_line = true
                 r.at = i
                 r.eyed = false
                 r.left = r.split && x < half
@@ -289,6 +291,7 @@ priv fn press_review(mut s: State, x: f32, y: f32, clicks: u32, how: Click, mut 
             _ => ()
         }
     }
+    if how is .Context { if on_line { seen_context(mut s, x, y) }; return }
     if !writing && s.about is .Some(w) {
         let seen = w.clone()
         match how {

@@ -1508,3 +1508,33 @@ test "a peek from a peek goes on top, and they close one at a time or all at onc
     st.send(.Command(.Escape))
     assert depth(st.state) is .None
 }
+
+test "a right click offers what a command-click does and the clipboard, and keeps a selection" {
+    assert click_with(.Right, ui.Mods {}) is .Context && click_with(.Right, ui.Mods { shift: true }) is .Context
+    assert click_with(.Left, ui.Mods { ctrl: true }) is .Context && click_with(.Left, ui.Mods { cmd: true }) is .Menu && click_with(.Left, ui.Mods {}) is .Plain
+    let titles: fn(State) -> str = { s =>
+        let all = ""
+        if s.menu is .Some(m) { for row in m.rows { all = if all.is_empty() { row.title.clone() } else { "$all|${row.title}" } } }
+        all
+    }
+    let st = opened("alpha beta\n\nlast")
+    let x = st.state.gutter() + 7.0 * st.state.cell()
+    let low = 1.5 * st.state.line_height()
+    st.send(.Editor { press: .Down { clicks: 1, how: .Context }, x, y: 5.0 })
+    st.send(.Editor { press: .Up, x, y: 5.0 })
+    assert titles(st.state) == "Jump to Definition|Peek Definition|Show Quick Help|Find References|Rename…|Fold|Comment on This…|Paste"
+    assert st.state.docs[0].buffer.cursor == (Pos { line: 0, col: 7 }) && !st.state.dragging
+    // Where there is no name.
+    st.send(.Editor { press: .Down { clicks: 1, how: .Context }, x, y: low })
+    assert titles(st.state) == "Comment on This…|Paste"
+    // In a selection it stays, and outside it goes.
+    st.state.docs[0].buffer.anchor = Pos { line: 0, col: 2 }
+    st.state.docs[0].buffer.cursor = Pos { line: 0, col: 9 }
+    st.send(.Editor { press: .Down { clicks: 1, how: .Context }, x, y: 5.0 })
+    assert titles(st.state) == "Comment on This…|Cut|Copy|Paste" && st.state.docs[0].buffer.selected() == "pha bet"
+    st.send(.Editor { press: .Down { clicks: 1, how: .Context }, x, y: low })
+    assert !st.state.docs[0].buffer.has_selection()
+    // The gutter's breakpoints are for the left button.
+    st.send(.Editor { press: .Down { clicks: 1, how: .Context }, x: 2.0, y: 5.0 })
+    assert st.state.menu is .None && st.state.docs[0].breakpoints.is_empty()
+}

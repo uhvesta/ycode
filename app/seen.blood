@@ -126,6 +126,14 @@ priv fn ask_here(mut s: State, wish: Inquiry, mut fx: tca.Effect<Action, Request
 }
 
 /// What ⌘-click offers in a review.
+/// What a right click in a review offers: the menu for a name if there is one, and the line.
+priv fn seen_context(mut s: State, x: f32, y: f32) {
+    seen_menu(mut s)
+    let rows: Vec<MenuRow> = match s.menu { .Some(m) => m.rows.clone(), .None => [MenuRow { title: "Comment on This Line", detail: label_for(s.keymap, .Newline), does: .Run(.Newline) }] }
+    rows.push(MenuRow { title: "Copy Line", detail: label_for(s.keymap, .Copy), does: .Run(.Copy) })
+    s.menu = .Some(CodeMenu { at: Pos {}, rows, by: .Some(s.in_window(x, y)) })
+}
+
 priv fn seen_menu(mut s: State) {
     let .Some(w) = s.about else { return }
     let rows: Vec<MenuRow> = []

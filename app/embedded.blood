@@ -20,7 +20,7 @@ pub struct Embedded {
 
 /// What a host says about the pointer.
 @derive(Copy, Eq)
-pub enum Mouse { Move, Down { clicks: u32 }, Up }
+pub enum Mouse { Move, Down { clicks: u32 }, Up, Context }
 
 pub fn Embedded.open(o: Options) -> Embedded needs { std.sys.Clock, ui.WindowHost, ts.Sys, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Unix, std.sys.Net } fails { NotReady } {
     let d = prepare(o)?
@@ -65,7 +65,7 @@ pub fn Embedded.resize(move e: Embedded, w: f32, h: f32) -> Embedded needs { ui.
 
 /// Routes the pointer through the last frame, as a window would, and sends what it hit.
 pub fn Embedded.mouse(move e: Embedded, what: Mouse, x: f32, y: f32, mods: ui.Mods) -> Embedded {
-    let input: ui.Input = match what { .Move => .Move { x, y }, .Down { .. } => .Down { x, y }, .Up => .Up { x, y } }
+    let input: ui.Input = match what { .Move => .Move { x, y }, .Down { .. } | .Context => .Down { x, y }, .Up => .Up { x, y } }
     e.route(move input, what, mods)
 }
 
@@ -82,11 +82,17 @@ priv fn Embedded.route(move e: Embedded, move input: ui.Input, what: Mouse, mods
     let Embedded { driver, window, scene, events, drawn, told_path, told_dirty, told_at, .. } = move e
     let d = driver.wake()
     let got = hits(mut scene, d.store.state, move input)
+    let how = click_with(if what is .Context { .Right } else { .Left }, mods)
+    let clicks: u32 = if what is .Down { clicks } { clicks } else { 1 }
     for a in got {
         // Only the host knows the click count and the keys held.
         let sent: Action = match a {
-            .Editor { press: .Down { .. }, x, y } => match what { .Down { clicks } => .Editor { press: .Down { clicks, how: click_of(mods) }, x, y }, _ => a.clone() }
-            _ => a.clone()
+            .Editor { press: .Down { .. }, x, y } => .Editor { press: .Down { clicks, how }, x, y }
+            .PressPage { press: .Down { .. }, x, y } => .PressPage { press: .Down { clicks, how }, x, y }
+            .ReviewPress { x, y, .. } => .ReviewPress { x, y, clicks, how }
+            .PeekPress { x, y, how: .Some(_) } => .PeekPress { x, y, how: .Some(how) }
+            // The right button is only for the code.
+            _ => if what is .Context { continue } else { a.clone() }
         }
         d.store.send(move sent)
     }

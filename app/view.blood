@@ -373,7 +373,7 @@ priv fn editor(s: State, c: Chrome, mut v: ui.View<Action>) {
             std.hot.box_put(mouse, if e.kind is .Move { (e.x, e.y) } else if e.kind is .Mods | .Focus { at } else { NOWHERE })
         }
         match e.kind {
-            .Down { clicks, .. } => .Send(.Editor { press: .Down { clicks, how: click_of(e.mods) }, x: e.x, y: e.y })
+            .Down { button, clicks } => .Send(.Editor { press: .Down { clicks, how: click_with(button, e.mods) }, x: e.x, y: e.y })
             .Move => if dragging { .Send(.Editor { press: .Drag, x: e.x, y: e.y }) } else if e.mods.cmd && !e.mods.opt && !e.mods.shift { .Send(.Aim { x: e.x, y: e.y, jump: e.mods.ctrl }) } else if aiming { .Send(.AimOff) } else { .Pass }
             .Leave => if aiming { .Send(.AimOff) } else { .Pass }
             .Mods => if aiming && !e.mods.cmd { .Send(.AimOff) } else { .Pass }

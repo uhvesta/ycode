@@ -37,12 +37,14 @@ priv fn press_peek(mut s: State, x: f32, y: f32, how: Option<Click>, mut fx: tca
     s.menu = .None
     let .Some(seen) = word else { return }
     match click {
-        .Menu => {
+        .Menu | .Context => {
             let rows: Vec<MenuRow> = []
             for (title, cmd) in [("Peek Definition", Cmd.PeekDefinition), ("Jump to Definition", Cmd.Definition), ("Show Quick Help", Cmd.QuickHelp), ("Find References", Cmd.References)] {
                 rows.push(MenuRow { title: title.clone(), detail: label_for(s.keymap, cmd), does: .Run(cmd) })
             }
-            s.menu = .Some(CodeMenu { at: seen.at, rows })
+            let by: Option<(f32, f32)> = .None
+            if click is .Context && s.peek is .Some(p) && s.peek_box(p) is .Some(b) { by = .Some((b.0 + x, b.1 + PEEK_HEAD + y)) }
+            s.menu = .Some(CodeMenu { at: seen.at, rows, by })
         }
         .Jump => fx.run(.AskHere { seen, wish: .Define })
         .Help => fx.run(.AskHere { seen, wish: .Help })

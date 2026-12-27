@@ -670,6 +670,16 @@ pub fn press_page(mut s: State, press: Press, x: f32, y: f32, mut fx: tca.Effect
             s.focus = .Editor
             s.offer = false
             s.crumbs = .None
+            s.menu = .None
+            if how is .Context {
+                let picked = s.docs[i].page is .Some(p) && p.picked() is .Some(_)
+                // With nothing selected, the word there is what it's about.
+                if !picked { press_page(mut s, .Down { clicks: 2, how: .Plain }, x, y, mut fx); s.dragging = false }
+                let rows: Vec<MenuRow> = []
+                for (title, cmd) in [("Copy", Cmd.Copy), ("Comment on This…", Cmd.Remark)] { rows.push(MenuRow { title: title.clone(), detail: label_for(s.keymap, cmd), does: .Run(cmd) }) }
+                s.menu = .Some(CodeMenu { at: Pos {}, rows, by: .Some(s.in_window(x, y)) })
+                return
+            }
             s.dragging = true
             let (from, to) = (spot.1, spot.1)
             if clicks == 2 {
@@ -692,6 +702,7 @@ pub fn press_page(mut s: State, press: Press, x: f32, y: f32, mut fx: tca.Effect
             if y < 0.0 { p.scroll = clamp_scroll(p.scroll + y * 0.5, most, 0.0) } else if y > h { p.scroll = clamp_scroll(p.scroll + (y - h) * 0.5, most, 0.0) }
         }
         .Up => {
+            if !s.dragging { return }
             s.dragging = false
             s.offer = s.docs[i].page is .Some(p) && p.picked() is .Some(_)
             if !s.offer && !link.is_empty() { follow_link(mut s, link, mut fx) }
@@ -926,7 +937,7 @@ pub fn page_view(s: State, c: Chrome, d: Doc, p: Page, mut v: ui.View<Action>) {
     let dragging = s.dragging
     v.on_input { move e => match e.kind {
         .Wheel { dy, .. } => .Send(.ScrollPage { from: scroll, dy, most })
-        .Down { clicks, .. } => .Send(.PressPage { press: .Down { clicks, how: click_of(e.mods) }, x: e.x, y: e.y })
+        .Down { button, clicks } => .Send(.PressPage { press: .Down { clicks, how: click_with(button, e.mods) }, x: e.x, y: e.y })
         .Move => if dragging { .Send(.PressPage { press: .Drag, x: e.x, y: e.y }) } else { .Pass }
         .Up { .. } => .Send(.PressPage { press: .Up, x: e.x, y: e.y })
         .Text { text } => .Send(.Text(text.clone()))
