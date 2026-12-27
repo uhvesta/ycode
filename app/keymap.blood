@@ -100,6 +100,17 @@ pub enum Cmd {
     /// Markdown as it reads, or as it is written.
     Page
     SplitTerminal
+    SplitDown
+    /// Waits for h, j, k or l: which part of the window to go to.
+    Parts
+    Part(Way)
+    /// Moves an edge of the part that has the keys.
+    Grow(Way)
+    /// A tab for a file, or a terminal if one has the keys.
+    NewTab
+    /// Another project's window.
+    NextWindow
+    PrevWindow
     NameTerminal
     /// The panel at the bottom: terminals, output and problems.
     TogglePanel
@@ -179,7 +190,8 @@ pub fn commands() -> Vec<Command> {
         ("review", "Show or Hide Code Review", .Review), ("review_patch", "Review the Patch in This Tab", .ReviewPatch), ("review_paste", "Review a Patch from the Clipboard", .ReviewPaste),
         ("review_mode", "Review Side by Side or in One Column", .ReviewMode), ("review_hunks", "Review the Full File or Only Its Changes", .ReviewHunks), ("new_pull", "New Pull Request…", .NewPull), ("review_done", "Copy Review Comments", .ReviewDone), ("submit", "", .Submit),
         ("terminal", "Show or Hide Terminals", .Terminal), ("terminal_beside", "Show or Hide Terminals Beside the Code", .TerminalBeside), ("new_terminal", "New Terminal", .NewTerminal),
-        ("split_terminal", "Split Terminal", .SplitTerminal), ("name_terminal", "Rename Terminal…", .NameTerminal), ("toggle_panel", "Show or Hide Panel", .TogglePanel),
+        ("split_terminal", "Split Terminal", .SplitTerminal), ("split_down", "Split Terminal Down", .SplitDown), ("new_tab", "New Tab", .NewTab), ("panes", "", .Parts), ("grow_left", "Move the Pane's Edge Left", .Grow(.Left)), ("grow_down", "Move the Pane's Edge Down", .Grow(.Down)), ("grow_up", "Move the Pane's Edge Up", .Grow(.Up)), ("grow_right", "Move the Pane's Edge Right", .Grow(.Right)), ("pane_left", "Go to the Left: Code or Terminal", .Part(.Left)), ("pane_down", "Go Down: Code or Terminal", .Part(.Down)), ("pane_up", "Go Up: Code or Terminal", .Part(.Up)), ("pane_right", "Go to the Right: Code or Terminal", .Part(.Right)),
+        ("next_window", "Go to Next Project Window", .NextWindow), ("prev_window", "Go to Previous Project Window", .PrevWindow), ("name_terminal", "Rename Terminal…", .NameTerminal), ("toggle_panel", "Show or Hide Panel", .TogglePanel),
         ("maximize_panel", "Maximize or Restore Panel", .FullPanel), ("problems", "Show or Hide Problems", .Problems),
         ("remark", "Comment on Line…", .Remark), ("copy_remarks", "Copy All Comments", .CopyRemarks), ("drop_remarks", "Delete All Comments", .DropRemarks), ("comments", "Show or Hide Comments", .Comments),
         ("page", "Preview Markdown or Go Back to Its Source", .Page), ("output", "Show or Hide Output", .Output),

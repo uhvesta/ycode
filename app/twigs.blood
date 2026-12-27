@@ -273,7 +273,7 @@ pub fn twig_list(s: State, c: Chrome, mut v: ui.View<Action>) {
                     .Commits => page_row(s, c, t.name, .Commits, mut v)
                     .Folder => {
                         folder_icon(mut v, x + 14.0, 5.0, 12.0, c.folder)
-                        write(mut v, x + 33.0, 0.0, NAVIGATOR, TWIG, fit(mut v, t.name, NAVIGATOR - x - 46.0, font), c.text, font)
+                        write(mut v, x + 33.0, 0.0, s.nav_width, TWIG, fit(mut v, t.name, s.nav_width - x - 46.0, font), c.text, font)
                     }
                     .File(f) => file_row(s, c, f, t, x, at == .Some(f), working, mut v)
                     .Hunk { file, row } => hunk_row(s, c, file, row, t, x, hunk == .Some((file, row)), mut v)
@@ -331,9 +331,9 @@ priv fn pull_row(s: State, c: Chrome, n: u64, name: str, x: f32, mut v: ui.View<
     let on = s.pull_number() == .Some(n)
     fill(mut v, x + 7.0, 7.5, 8.0, 8.0, state_color(c, s.pulls[i].state), 4.0)
     let left = s.pulls[i].waiting()
-    if left > 0 { bubble(mut v, c, NAVIGATOR - 18.0, left, false) }
+    if left > 0 { bubble(mut v, c, s.nav_width - 18.0, left, false) }
     let font = ink(12.0, if on { 2 } else { 0 })
-    write(mut v, x + 24.0, 0.0, NAVIGATOR, TWIG, fit(mut v, name, NAVIGATOR - x - 66.0, font), if s.pulls[i].state.is_live() || on { c.text } else { c.dim }, font)
+    write(mut v, x + 24.0, 0.0, s.nav_width, TWIG, fit(mut v, name, s.nav_width - x - 66.0, font), if s.pulls[i].state.is_live() || on { c.text } else { c.dim }, font)
 }
 
 /// A count of comments in a small rounded box that ends at `right`. Returns where it starts.
@@ -346,10 +346,10 @@ priv fn bubble(mut v: ui.View<Action>, c: Chrome, right: f32, n: u64, white: boo
 
 priv fn page_row(s: State, c: Chrome, name: str, page: Leafed, mut v: ui.View<Action>) {
     let on = s.leafed() == page
-    if on { fill(mut v, 8.0, 0.0, NAVIGATOR - 17.0, TWIG, c.row, 5.0) }
+    if on { fill(mut v, 8.0, 0.0, s.nav_width - 17.0, TWIG, c.row, 5.0) }
     write(mut v, 34.0, 0.0, 150.0, TWIG, name, if on { WHITE } else { c.text }, ink(12.0, 0))
     let n: u64 = if page is .Commits { match s.review { .Some(r) => r.commits.len(), .None => 0 } } else { match s.pull() { .Some(p) => p.notes.len(), .None => 0 } }
-    if n > 0 { write_right(mut v, NAVIGATOR - 78.0, 0.0, 60.0, TWIG, "$n", if on { WHITE } else { c.dim }, 11.0) }
+    if n > 0 { write_right(mut v, s.nav_width - 78.0, 0.0, 60.0, TWIG, "$n", if on { WHITE } else { c.dim }, 11.0) }
 }
 
 /// Paints how many lines came and went up to `right`, and returns where that starts.
@@ -376,17 +376,17 @@ priv fn title_row(s: State, c: Chrome, name: str, mut v: ui.View<Action>) {
     let added: u64 = 0
     let removed: u64 = 0
     if s.review is .Some(r) { for f in r.files { added += f.added; removed += f.removed } }
-    let right = tally(mut v, c, NAVIGATOR - 18.0, added, removed, false)
+    let right = tally(mut v, c, s.nav_width - 18.0, added, removed, false)
     let font = ink(11.0, 2)
-    write(mut v, 16.0, 0.0, NAVIGATOR, TWIG, fit(mut v, name, right - 24.0, font), c.dim, font)
+    write(mut v, 16.0, 0.0, s.nav_width, TWIG, fit(mut v, name, right - 24.0, font), c.dim, font)
 }
 
 priv fn file_row(s: State, c: Chrome, f: u64, t: Twig, x: f32, on: bool, working: bool, mut v: ui.View<Action>) {
-    if on { fill(mut v, 8.0, 0.0, NAVIGATOR - 17.0, TWIG, c.row, 5.0) }
+    if on { fill(mut v, 8.0, 0.0, s.nav_width - 17.0, TWIG, c.row, 5.0) }
     let white = on
     file_icon(mut v, x + 14.0, 5.0, 13.0, s.langs, lang_for(s.langs, t.path))
     let status = match s.review { .Some(r) => r.files[f].status.clone(), .None => s.changes[f].status.clone() }
-    let right = NAVIGATOR - (if working { 32.0 } else { 18.0 })
+    let right = s.nav_width - (if working { 32.0 } else { 18.0 })
     let viewed = false
     if s.review is .Some(r) {
         right = tally(mut v, c, right, r.files[f].added, r.files[f].removed, white) - 6.0
@@ -404,7 +404,7 @@ priv fn file_row(s: State, c: Chrome, f: u64, t: Twig, x: f32, on: bool, working
     let font = ink(12.0, 0)
     let name = fit(mut v, t.name, right - x - 35.0, font)
     let color = if white { WHITE } else if status == "D" { c.error } else if viewed { c.dim } else { c.text }
-    write(mut v, x + 33.0, 0.0, NAVIGATOR, TWIG, name, color, font)
+    write(mut v, x + 33.0, 0.0, s.nav_width, TWIG, name, color, font)
     // What is gone is struck out.
     if status == "D" { fill(mut v, x + 33.0, TWIG * 0.5, v.measure_text(name, font), 1.0, color, 0.0) }
 }
@@ -412,12 +412,12 @@ priv fn file_row(s: State, c: Chrome, f: u64, t: Twig, x: f32, on: bool, working
 priv fn hunk_row(s: State, c: Chrome, f: u64, row: u64, t: Twig, x: f32, on: bool, mut v: ui.View<Action>) {
     let .Some(r) = s.review else { return }
     let (_, line, gone, new) = hunk_start(r.files[f].rows, row)
-    if on { fill(mut v, 8.0, 0.0, NAVIGATOR - 17.0, TWIG, c.hover, 5.0) }
+    if on { fill(mut v, 8.0, 0.0, s.nav_width - 17.0, TWIG, c.hover, 5.0) }
     fill(mut v, x + 8.0, 6.0, 3.0, TWIG - 12.0, if gone && new { c.accent } else if gone { c.error } else { c.ok }, 1.5)
     let num = ink(10.5, ui.FACE_MONO)
     let no = "$line"
     let w = v.measure_text(no, num)
     write(mut v, x + 17.0, 0.0, w + 4.0, TWIG, no, if on { c.text } else { c.faint }, num)
     let from = x + 17.0 + (if w < 21.0 { 21.0 } else { w }) + 7.0
-    write(mut v, from, 0.0, NAVIGATOR, TWIG, fit(mut v, t.name, NAVIGATOR - from - 14.0, num), if on { c.text } else { c.dim }, num)
+    write(mut v, from, 0.0, s.nav_width, TWIG, fit(mut v, t.name, s.nav_width - from - 14.0, num), if on { c.text } else { c.dim }, num)
 }

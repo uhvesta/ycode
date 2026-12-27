@@ -1,0 +1,337 @@
+/// The edges between the parts of the window, which a drag moves, and dragging a terminal or a tab to
+/// another place.
+namespace ycode
+
+/// An edge that can be moved. Those of terminals name the one before it and the one after it.
+@derive(Eq, Show)
+pub enum Edge { Navigator, Inspector, Side, Low, Column { a: str, b: str }, Row { a: str, b: str } }
+
+/// An edge, and where it is in the window: as long as what it parts, and no width.
+priv struct Seam { edge: Edge, x: f32, y: f32, long: f32 }
+
+priv fn Edge.is_flat(e: Edge) -> bool { e is .Low | .Row { .. } }
+
+/// How far to each side of an edge it can be taken.
+priv const REACH: f32 = 3.0
+/// The least that a terminal can be made.
+priv const NARROWEST: f32 = 90.0
+priv const LOWEST: f32 = 60.0
+
+/// The corner of the terminals' room at the side or at the bottom.
+pub fn State.term_corner(s: State, side: bool) -> (f32, f32) {
+    let left = if s.show_navigator { s.nav_width } else { 0.0 }
+    if side { (left + s.editor_width() + 1.0, TERM_BAR) } else { (left, s.height - STATUS - s.low_room() + TERM_BAR) }
+}
+
+priv fn State.seams(s: State) -> Vec<Seam> {
+    let out: Vec<Seam> = []
+    let left = if s.show_navigator { s.nav_width } else { 0.0 }
+    let right = left + s.editor_width()
+    if s.show_navigator { out.push(Seam { edge: .Navigator, x: left, y: 0.0, long: s.height }) }
+    if s.show_inspector { out.push(Seam { edge: .Inspector, x: s.width - s.inspector_width, y: 0.0, long: s.height }) }
+    if s.shows_terms(true) { out.push(Seam { edge: .Side, x: right, y: 0.0, long: s.height }) }
+    if !(s.low_tab() is .None) { out.push(Seam { edge: .Low, x: left, y: s.height - STATUS - s.low_room(), long: s.editor_width() }) }
+    for side in [false, true] {
+        let (x, y) = s.term_corner(side)
+        let places = s.term_places(side)
+        for i in 1..places.len() {
+            let (a, b) = (places[i - 1], places[i])
+            if a.x == b.x { out.push(Seam { edge: .Row { a: s.terms[a.term].name.clone(), b: s.terms[b.term].name.clone() }, x: x + b.x, y: y + b.y, long: b.w }); continue }
+            // The first of the column before it.
+            let k = places.find_index({ p => p.x == a.x }) ?? 0
+            out.push(Seam { edge: .Column { a: s.terms[places[k].term].name.clone(), b: s.terms[b.term].name.clone() }, x: x + b.x, y, long: s.term_room(side).1 })
+        }
+    }
+    out
+}
+
+/// The pointer over an edge, or while one is dragged.
+pub fn State.edge_pointer(s: State, x: f32, y: f32) -> Option<ui.PointerCursor> {
+    let shape: fn(Edge) -> ui.PointerCursor = { e => if e.is_flat() { .ResizeNS } else { .ResizeEW } }
+    if s.held is .Some(e) { return .Some(shape(e)) }
+    for m in s.seams() {
+        let (dx, dy) = (x - m.x, y - m.y)
+        if if m.edge.is_flat() { dy.abs() <= REACH && dx >= 0.0 && dx <= m.long } else { dx.abs() <= REACH && dy >= 0.0 && dy <= m.long } { return .Some(shape(m.edge)) }
+    }
+    .None
+}
+
+priv fn within(x: f32, least: f32, most: f32) -> f32 { if x > most && most > least { most } else if x < least { least } else { x } }
+
+/// Moves an edge to `x`, or `y` if it lies flat.
+pub fn move_edge(mut s: State, edge: Edge, x: f32, y: f32) {
+    match edge {
+        .Navigator => s.nav_width = within(x, 170.0, lesser_f(s.width * 0.5, s.width - s.side_room() - (if s.show_inspector { s.inspector_width } else { 0.0 }) - 320.0))
+        .Inspector => s.inspector_width = within(s.width - x, 180.0, 480.0)
+        .Side => s.side_width = within(s.width - (if s.show_inspector { s.inspector_width } else { 0.0 }) - x, 200.0, s.width - (if s.show_navigator { s.nav_width } else { 0.0 }) - 320.0)
+        .Low => { s.low_height = within(s.height - STATUS - y, 90.0, s.height - 190.0); s.low_full = false }
+        .Column { a, b } | .Row { a, b } => {
+            let flat = edge.is_flat()
+            let (i, j) = (s.term(a) ?? s.terms.len(), s.term(b) ?? s.terms.len())
+            if i >= s.terms.len() || j >= s.terms.len() { return }
+            let side = s.terms[i].side
+            let places = s.term_places(side)
+            let p = places.find({ p => p.term == i })
+            let q = places.find({ p => p.term == j })
+            if p is .Some(p) && q is .Some(q) {
+                let (cx, cy) = s.term_corner(side)
+                // The two share what they had between them.
+                let all = if flat { p.h + q.h } else { p.w + q.w }
+                let least = if flat { LOWEST } else { NARROWEST }
+                if all <= least * 2.0 { return }
+                let first = within(if flat { y - cy - p.y } else { x - cx - p.x }, least, all - least)
+                if flat {
+                    let sum = s.terms[i].tall + s.terms[j].tall
+                    s.terms[i].tall = sum * first / all
+                    s.terms[j].tall = sum - s.terms[i].tall
+                } else {
+                    let sum = s.terms[i].wide + s.terms[j].wide
+                    s.terms[i].wide = sum * first / all
+                    s.terms[j].wide = sum - s.terms[i].wide
+                }
+            }
+        }
+    }
+}
+
+/// Puts an edge where it would be if nobody had moved it.
+pub fn reset_edge(mut s: State, edge: Edge) {
+    match edge {
+        .Navigator => s.nav_width = NAVIGATOR
+        .Inspector => s.inspector_width = INSPECTOR
+        .Side => s.side_width = 520.0
+        .Low => { s.low_height = 280.0; s.low_full = false }
+        .Column { a, .. } | .Row { a, .. } => if s.term(a) is .Some(i) { for k in s.group_of(i) { s.terms[k].wide = 1.0; s.terms[k].tall = 1.0 } }
+    }
+}
+
+/// Moves the edge of the part with the keys that way: the one at its right or bottom, or else the other.
+pub fn grow_part(mut s: State, way: Way) {
+    let here = s.keyed_term()
+    let .Some(p) = s.parts().find({ p => p.term == here }) else { return }
+    let flat = way is .Up | .Down
+    let step: f32 = if way is .Left | .Up { -30.0 } else { 30.0 }
+    for far in [true, false] {
+        for m in s.seams() {
+            if m.edge.is_flat() != flat || m.edge is .Navigator && here is .Some(_) { continue }
+            let at = if flat { m.y } else { m.x }
+            let want = if flat { if far { p.y + p.h } else { p.y } } else if far { p.x + p.w } else { p.x }
+            let (from, to) = if flat { (p.x, p.x + p.w) } else { (p.y, p.y + p.h) }
+            let start = if flat { m.x } else { m.y }
+            // The bar over the terminals at the bottom is between them and their edge.
+            if (at - want).abs() > (if flat { TERM_BAR + 3.0 } else { 3.0 }) || start > to - 4.0 || start + m.long < from + 4.0 { continue }
+            move_edge(mut s, m.edge, m.x + step, m.y + step)
+            return
+        }
+    }
+}
+
+// ---- Dragging something to another place
+
+/// What is being dragged, since where, and where it is now. It isn't until it has moved a little.
+@derive(Eq, Show)
+pub struct Haul { pub what: Hauled, from: (f32, f32), pub x: f32, pub y: f32, pub on: bool = false }
+
+@derive(Eq, Show)
+pub enum Hauled { Term(str), Tab(u64) }
+
+/// Where a terminal would go: next to another, in its place, or a tab of its own.
+@derive(Eq, Show)
+pub enum Landing { Beside { term: str, way: Way }, Swap(str), Own(bool) }
+
+/// Where a terminal let go of at `x`, `y` would go, and the part of the window to light up for it.
+pub fn State.spot_at(s: State, name: str, x: f32, y: f32) -> Option<(Landing, ui.Rect)> {
+    for side in [false, true] {
+        let (cx, cy) = s.term_corner(side)
+        for p in s.term_places(side) {
+            let (px, py) = (x - cx - p.x, y - cy - p.y)
+            if px < 0.0 || py < 0.0 || px >= p.w || py >= p.h { continue }
+            let other = s.terms[p.term].name.clone()
+            if other == name { return .None }
+            let (fx, fy) = (px / p.w, py / p.h)
+            let (l, t) = (cx + p.x, cy + p.y)
+            if fx > 0.3 && fx < 0.7 && fy > 0.3 && fy < 0.7 { return .Some((.Swap(other), ui.Rect.new(l, t, p.w, p.h))) }
+            // The nearest edge.
+            let near = lesser_f(lesser_f(fx, 1.0 - fx), lesser_f(fy, 1.0 - fy))
+            let (way, box): (Way, ui.Rect) = if near == fx { (.Left, ui.Rect.new(l, t, p.w * 0.5, p.h)) } else if near == 1.0 - fx { (.Right, ui.Rect.new(l + p.w * 0.5, t, p.w * 0.5, p.h)) } else if near == fy { (.Up, ui.Rect.new(l, t, p.w, p.h * 0.5)) } else { (.Down, ui.Rect.new(l, t + p.h * 0.5, p.w, p.h * 0.5)) }
+            return .Some((.Beside { term: other, way }, box))
+        }
+        // The bar, or the list, for a tab of its own.
+        let (w, h) = s.term_room(side)
+        if s.shows_terms(side) && x >= cx && x < cx + w + (if side { 0.0 } else { s.list_room() }) && y >= cy - TERM_BAR && y < cy + h { return .Some((.Own(side), ui.Rect.new(cx, cy - TERM_BAR, w + (if side { 0.0 } else { s.list_room() }), TERM_BAR))) }
+    }
+    // Over the code, beside it or below it.
+    let left = if s.show_navigator { s.nav_width } else { 0.0 }
+    let (w, top) = (s.editor_width(), s.toolbar())
+    let h = s.height - STATUS - s.low_room() - top
+    if x < left || x >= left + w || y < top || y >= top + h { return .None }
+    let (right, low) = (1.0 - (x - left) / w, 1.0 - (y - top) / h)
+    if right < 0.35 && right <= low { return .Some((.Own(true), ui.Rect.new(left + w * 0.6, top, w * 0.4, h))) }
+    if low < 0.35 { return .Some((.Own(false), ui.Rect.new(left, top + h * 0.6, w, h * 0.4))) }
+    .None
+}
+
+/// Takes, moves or lets go of a tab or a terminal.
+pub fn haul(mut s: State, what: Hauled, press: Press, x: f32, y: f32, mut fx: tca.Effect<Action, Request>) {
+    match press {
+        .Down { .. } => {
+            match what { .Term(name) => show_term(mut s, name), .Tab(i) => fx.send(.SelectTab(i)) }
+            s.haul = .Some(Haul { what: what.clone(), from: (x, y), x, y })
+        }
+        .Drag => {
+            let .Some(h) = s.haul else { return }
+            let on = h.on || (x - h.from.0).abs() + (y - h.from.1).abs() > 7.0
+            let now = Haul { x, y, on, ..h.clone() }
+            if on && now.what is .Tab(i) {
+                // A tab moves as it goes over the others.
+                let each = s.tab_width()
+                let to = lesser((within(x - (if s.show_navigator { s.nav_width } else { 0.0 }), 0.0, s.width) / each).to_u64(), s.docs.len().saturating_sub(1))
+                let at = i
+                while at != to && at < s.docs.len() {
+                    let next = if to > at { at + 1 } else { at - 1 }
+                    s.docs.swap(at, next)
+                    s.active = if s.active == at { next } else if s.active == next { at } else { s.active }
+                    at = next
+                }
+                now.what = .Tab(at)
+            }
+            s.haul = .Some(now)
+        }
+        .Up => {
+            let had = std.mem.replace(mut s.haul, .None)
+            if had is .Some(h) && h.on && h.what is .Term(name) && s.spot_at(name, x, y) is .Some((spot, _)) { put_term(mut s, name, spot, mut fx) }
+        }
+    }
+}
+
+/// How wide the tab of a file is.
+pub fn State.tab_width(s: State) -> f32 {
+    // The review has a tab of its own, after the files'.
+    let n = (s.docs.len() + (if s.review is .Some(_) { 1 } else { 0 })).to_f32()
+    let w = s.editor_width()
+    if n > 0.0 && w / n < 200.0 { w / n } else { 200.0 }
+}
+
+/// Moves terminal `name` to another place in the window.
+pub fn put_term(mut s: State, name: str, spot: Landing, mut fx: tca.Effect<Action, Request>) {
+    let .Some(i) = s.term(name) else { return }
+    if spot is .Swap(other) {
+        let .Some(k) = s.term(other) else { return }
+        s.terms.swap(i, k)
+        let (a, b) = (dock_of(s.terms[i]), dock_of(s.terms[k]))
+        let (shape_a, shape_b) = ((s.terms[i].wide, s.terms[i].tall), (s.terms[k].wide, s.terms[k].tall))
+        for (at, d, shape) in [(i, b, shape_b), (k, a, shape_a)] {
+            s.terms[at].side = d.side
+            s.terms[at].group = d.group.clone()
+            s.terms[at].down = d.down
+            s.terms[at].wide = shape.0
+            s.terms[at].tall = shape.1
+        }
+        // The one that made room shows where it went.
+        show_term(mut s, other)
+        show_term(mut s, name)
+        note_places(mut s, mut fx)
+        return
+    }
+    if spot is .Beside { term, .. } && (term == name || s.term(term) is .None) { return }
+    leave_column(mut s, i)
+    if move (try s.terms.remove(i)).ok() is .Some(t) {
+        t.wide = 1.0
+        t.tall = 1.0
+        t.down = false
+        let at = s.terms.len()
+        match spot {
+            .Beside { term, way } => {
+                let k = s.term(term) ?? 0
+                t.side = s.terms[k].side
+                t.group = s.terms[k].group.clone()
+                let mates = s.group_of(k)
+                let top = k
+                while s.terms[top].down && top > mates[0] { top -= 1 }
+                let end = k + 1
+                while mates.contains(end) && s.terms[end].down { end += 1 }
+                match way {
+                    .Left => at = top
+                    .Right => at = end
+                    .Up => { at = k; t.down = k != top; t.wide = s.terms[top].wide; s.terms[k].down = true }
+                    .Down => { at = k + 1; t.down = true }
+                }
+            }
+            .Own(to) => { t.side = to; t.group = s.new_group(name) }
+            .Swap(_) => ()
+        }
+        let _ = try s.terms.insert(at, move t)
+    }
+    show_term(mut s, name)
+    note_places(mut s, mut fx)
+}
+
+/// Has every terminal's session remember its place.
+pub fn note_places(mut s: State, mut fx: tca.Effect<Action, Request>) {
+    for i in 0..s.terms.len() {
+        let spot = i + 1
+        if s.terms[i].spot != spot { s.terms[i].spot = spot }
+        fx.run(.TermPlace { name: s.terms[i].name.clone(), place: dock_of(s.terms[i]) })
+    }
+}
+
+// ---- Drawing
+
+/// Over everything else in the window: the edges that can be taken, and what is being dragged.
+pub fn seams_view(s: State, c: Chrome, mut v: ui.View<Action>) {
+    if s.palette is .Some(_) || s.sheet is .Some(_) || s.menu is .Some(_) || s.crumbs is .Some(_) || s.peek is .Some(_) { return }
+    let k: u64 = 0
+    for m in s.seams() {
+        let flat = m.edge.is_flat()
+        let (x, y) = (if flat { m.x } else { m.x - REACH }, if flat { m.y - REACH } else { m.y })
+        let held = s.held == .Some(m.edge.clone())
+        v.col("seam$k", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y } }) { mut v =>
+            v.row("line", ui.Box { w: fixed(if flat { m.long } else { REACH * 2.0 }), h: fixed(if flat { REACH * 2.0 } else { m.long }) }) { mut v =>
+                if held { fill(mut v, if flat { 0.0 } else { REACH - 1.0 }, if flat { REACH - 1.0 } else { 0.0 }, if flat { m.long } else { 2.0 }, if flat { 2.0 } else { m.long }, c.accent, 0.0) }
+                v.spacer("pad", fixed(1.0), .Fill)
+            }
+            let edge = m.edge.clone()
+            v.on_input { move e =>
+                match e.kind {
+                    .Down { clicks, button } => if button is .Left { .Send(.MoveEdge { edge: edge.clone(), press: .Down { clicks, how: .Plain }, x: x + e.x, y: y + e.y }) } else { .Pass }
+                    .Move if held => .Send(.MoveEdge { edge: edge.clone(), press: .Drag, x: x + e.x, y: y + e.y })
+                    .Up { .. } => .Send(.MoveEdge { edge: edge.clone(), press: .Up, x: x + e.x, y: y + e.y })
+                    _ => .Pass
+                }
+            }
+        }
+        k += 1
+    }
+    let .Some(h) = s.haul else { return }
+    if !h.on { return }
+    let .Term(name) = h.what else { return }
+    let .Some(i) = s.term(name) else { return }
+    if s.spot_at(name, h.x, h.y) is .Some((_, r)) {
+        v.col("spot", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: r.x, top: r.y } }) { mut v =>
+            let a = c.accent
+            v.row("light", ui.Box { w: fixed(r.w), h: fixed(r.h), style: v.style(ui.Style { bg: .Some(ui.Color { a: 0.22, ..a }), border: .Some(a), border_w: 1.5, radius: 4.0, blocks_input: false }) }) { mut v => v.spacer("pad", fixed(1.0), .Fill) }
+        }
+    }
+    let label = term_label(s, i)
+    let w = v.measure_text(label, ink(12.0, 1)) + 40.0
+    v.col("hauled", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: within(h.x + 10.0, 0.0, s.width - w), top: within(h.y + 12.0, 0.0, s.height - 30.0) } }) { mut v =>
+        v.row("card", ui.Box { w: fixed(w), h: fixed(26.0), style: v.style(ui.Style { blocks_input: false, ..popup_style(c, 6.0) }) }) { mut v =>
+            write(mut v, 10.0, 0.0, 16.0, 26.0, "›_", c.accent, ink(9.0, 4))
+            write(mut v, 27.0, 0.0, w - 30.0, 26.0, label, c.text, ink(12.0, 1))
+            v.spacer("pad", fixed(1.0), .Fill)
+        }
+    }
+}
+
+/// Lets what was just drawn be dragged, or picked with a click. Its corner is at `x`, `y` in the window.
+pub fn can_haul(mut v: ui.View<Action>, s: State, what: Hauled, x: f32, y: f32) {
+    let held = s.haul is .Some(_)
+    v.on_input { move e =>
+        match e.kind {
+            .Down { button, .. } => if button is .Left { .Send(.Haul { what: what.clone(), press: .Down { clicks: 1, how: .Plain }, x: x + e.x, y: y + e.y }) } else { .Pass }
+            .Move if held => .Send(.Haul { what: what.clone(), press: .Drag, x: x + e.x, y: y + e.y })
+            .Up { .. } => .Send(.Haul { what: what.clone(), press: .Up, x: x + e.x, y: y + e.y })
+            _ => .Pass
+        }
+    }
+}

@@ -75,12 +75,16 @@ program they debug stopped: `ycode break add FILE:LINE --by claude`, or JSON ove
 
 ## Terminals
 
-⌃` opens one at the bottom, ⌥⌃` beside the code, and ⇧⌘T another. The bottom panel has tabs for
-Problems, Output, Terminal and Comments; ⌘J hides or shows it as it was. ⌘\ in a terminal splits it, ⌥⌘← and
-⌥⌘→ go from one split to the next, and the list at the right has them all. They keep running when the window
+⌃` opens one at the bottom, ⌥⌃` beside the code, and ⌘T in a terminal another. The bottom panel has tabs for
+Problems, Output, Terminal and Comments; ⌘J hides or shows it as it was. ⌘D in a terminal splits it to the
+right and ⇧⌘D down, ⌃W and then h, j, k or l goes to the terminal or the code that way, and the list at the right has them all. They keep running when the window
 closes and come back with it, splits and names too. If they are killed or the machine restarts, their text, folder and
 command are read back from disk and the shell starts again. Each is a separate process of about
 1.3 MB: see [`hold/`](hold/README.md), which works without the editor too.
+
+Drag a terminal by its title, or from the list, to put it next to another, in its place, beside the code or
+below it; what lights up is where it goes. In a shell ⌃W still deletes a word: it only means a direction when
+h, j, k or l follows at once and something is that way. `["ctrl+w", "none"]` in `keymap.json` turns it off.
 
 ## Markdown
 
@@ -160,12 +164,18 @@ are menus: a folder lists what is in it, and typing narrows the list.
 
 | Keys | |
 |---|---|
-| ⇧⌘O, ⌘T | Open Quickly: files and symbols |
+| ⇧⌘O | Open Quickly: files and symbols |
+| ⌘T | New tab: a file in the code, a terminal in a terminal |
+| ⌃⇥, ⌃⇧⇥ | Next tab, previous tab |
+| ⌃W then h, j, k, l | Go left, down, up or right, between the code and the terminals. With ⇧ the terminal trades places |
+| ⌃⇧H, ⌃⇧J, ⌃⇧K, ⌃⇧L | Move the edge of what has the keys. Or drag any edge; two clicks put it back |
+| ⌃⌘], ⌃⌘[ | Next, previous project window |
 | ⇧⌘A | Quick Actions: every command by name |
 | ⌘B, ⌘R, ⌘U, ⌘. | Build, run, test, stop |
 | ⌃\` or ⌘\`, ⌥⌘\` | Terminals below the code, or beside it |
 | ⌘⇧T, ⌥⇧⌘M, ⌥⇧⌘T | New terminal, move it below or beside, open one over SSH or resume one |
-| ⌘J, ⌘\ in a terminal | Show or hide the bottom panel, split a terminal |
+| ⌘J | Show or hide the bottom panel |
+| ⌘D, ⇧⌘D in a terminal | Split it to the right, or down |
 | ⇧⌘M, ⇧⌘U | Problems, output |
 | ⌥⌘M, ⌥⇧⌘C, ⇧⌘V | Comment on what is selected, copy all comments, show Markdown as it reads |
 | ⌘1 to ⌘9 | Navigators: project, source control, bookmarks, find, issues, tests, debug, breakpoints, reports |

@@ -5,7 +5,14 @@ pub fn draw(s: State, mut v: ui.View<Action>) {
     let c = Chrome.of(s.colors().dark)
     let root = v.style(ui.Style { bg: .Some(c.toolbar) })
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
-        for b in s.keymap { v.key(b.key, b.mods, .Command(b.cmd)) }
+        // After ⌃W these say which way to go, with Control still held or not.
+        let ways: [(u32, Way); 4] = [(104, .Left), (106, .Down), (107, .Up), (108, .Right)]
+        let going = !(s.chord is .None)
+        if going { for (ch, way) in ways { v.key(.Char { ch }, ui.Mods { ctrl: true }, .Command(.Part(way))) } }
+        for b in s.keymap {
+            if going && b.mods == (ui.Mods { ctrl: true }) && ways.find_index({ w => b.key == ui.KeyIn.Char { ch: w.0 } }) is .Some(_) { continue }
+            v.key(b.key, b.mods, .Command(b.cmd))
+        }
         v.row("window", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             if s.show_navigator { navigator(s, c, mut v) }
             v.col("middle", ui.Box { w: fixed(s.editor_width()), h: .Fill }) { mut v =>
@@ -28,6 +35,7 @@ pub fn draw(s: State, mut v: ui.View<Action>) {
             if s.shows_terms(true) { terminals_beside(s, c, mut v) }
             if s.show_inspector { inspector(s, c, mut v) }
         }
+        seams_view(s, c, mut v)
         if s.completion is .Some(done) { completion_list(s, c, done, mut v) }
         if s.peek is .Some(p) && (s.in_review() || s.graph is .None) { peek_card(s, c, p, mut v) }
         if s.help is .Some(help) { quick_help(s, c, help, mut v) }
@@ -44,10 +52,11 @@ pub fn draw(s: State, mut v: ui.View<Action>) {
 /// The shape of the pointer at a place in the window.
 pub fn State.pointer_at(s: State, x: f32, y: f32) -> ui.PointerCursor {
     if s.palette is .Some(_) || s.sheet is .Some(_) || s.completion is .Some(_) || s.menu is .Some(_) || s.peek is .Some(_) || s.crumbs is .Some(_) { return .Default }
-    let left = if s.show_navigator { NAVIGATOR } else { 0.0 }
+    let left = if s.show_navigator { s.nav_width } else { 0.0 }
     let right = left + s.editor_width()
     // What is being dragged keeps its shape wherever the hand goes.
     if s.dragging { return .Text }
+    if s.edge_pointer(x, y) is .Some(shape) { return shape }
     if x < left || x < 0.0 || y < 0.0 { return .Default }
     if x >= right {
         if !s.shows_terms(true) || x >= right + s.side_room() { return .Default }
@@ -74,11 +83,8 @@ pub fn State.pointer_at(s: State, x: f32, y: f32) -> ui.PointerCursor {
 
 /// Text, unless the program there takes the mouse itself.
 priv fn term_pointer(s: State, side: bool, x: f32, y: f32) -> ui.PointerCursor {
-    let seen = s.seen_terms(side)
-    if seen.is_empty() { return .Default }
-    let (w, h) = s.term_box(side, seen.len())
-    let at = lesser(if side { (y / (h + 1.0)).to_u64() } else { (x / (w + 1.0)).to_u64() }, seen.len() - 1)
-    if s.terms[seen[at]].pane.term.modes().mouse_tracking is .None { .Text } else { .Default }
+    let .Some(at) = s.term_places(side).find({ p => x >= p.x && x < p.x + p.w && y >= p.y && y < p.y + p.h }) else { return .Default }
+    if s.terms[at.term].pane.term.modes().mouse_tracking is .None { .Text } else { .Default }
 }
 
 // ---- Toolbar
@@ -194,10 +200,8 @@ priv fn window_button(mut v: ui.View<Action>, key: str, rgb: u32, name: str, cmd
 
 priv fn tab_bar(s: State, c: Chrome, mut v: ui.View<Action>) {
     let bg = v.style(ui.Style { bg: .Some(c.bar), clip_children: true })
-    // The review has a tab of its own, after the files'.
-    let n = (s.docs.len() + (if s.review is .Some(_) { 1 } else { 0 })).to_f32()
     let w = s.editor_width()
-    let each = if n > 0.0 && w / n < 200.0 { w / n } else { 200.0 }
+    let each = s.tab_width()
     let editor_bg = s.colors().bg
     v.row("tabs", ui.Box { w: .Fill, h: fixed(TABS), style: bg }) { mut v =>
         rule(mut v, s, 0.0, 0.0, w, 0.5, c.line)
@@ -215,7 +219,7 @@ priv fn tab_bar(s: State, c: Chrome, mut v: ui.View<Action>) {
                 if s.docs[i].buffer.is_dirty() { fill(mut v, each - 18.0, 12.0, 6.0, 6.0, c.dim, 3.0) }
                 if on { icon_button(mut v, "x", .Close, 9.0, 16.0, 16.0, c.dim, c.hover, tip(s, "Close Tab", .CloseTab), .CloseTab(i)) }
             }
-            v.on_click(.SelectTab(i))
+            can_haul(mut v, s, .Tab(i), (if s.show_navigator { s.nav_width } else { 0.0 }) + i.to_f32() * each, s.toolbar())
             v.describe(0, s.docs[i].name)
         }
         if s.review is .Some(r) {
@@ -716,7 +720,7 @@ priv fn minimap(s: State, c: Chrome, d: Doc, x: f32, h: f32, mut v: ui.View<Acti
 /// Where text goes in: the caret's left, top and height in the window. An input method shows its
 /// choices there.
 pub fn State.typing_at(s: State) -> (f32, f32, f32) {
-    let left = if s.show_navigator { NAVIGATOR } else { 0.0 }
+    let left = if s.show_navigator { s.nav_width } else { 0.0 }
     let lh = s.line_height()
     if s.focus is .Editor && s.palette is .None && s.doc() is .Some(d) {
         let at = d.buffer.cursor

@@ -5,10 +5,12 @@ namespace ycode
 pub struct Wire { client: hold.Client, held: std.bytes.Bytes }
 
 /// A session's note holds where its terminal shows: `side` or nothing, the group and the name.
-pub fn note_of(p: Dock) -> str { "${if p.side { "side" } else { "" }}/${p.group}/${p.named}" }
+pub fn note_of(p: Dock) -> str { "${if p.side { "side" } else { "" }}/${p.group}/${p.named}/${if p.down { "down" } else { "" }}/${p.next}/${p.spot}" }
 pub fn place_in(note: str) -> Dock {
     let parts = note.split("/")
-    Dock { side: parts[0] == "side", group: if parts.len() > 1 { parts[1].clone() } else { "" }, named: if parts.len() > 2 { parts[2].clone() } else { "" } }
+    Dock { side: parts[0] == "side", group: if parts.len() > 1 { parts[1].clone() } else { "" }, named: if parts.len() > 2 { parts[2].clone() } else { "" }, next: if parts.len() > 4 { parts[4].clone() } else { "" }, spot: if parts.len() > 5 { (try std.text.parse_u64(parts[5])).ok() ?? 0 } else { 0 }
+        // Before notes said so, those at the side were one above the other.
+        down: if parts.len() > 3 { parts[3] == "down" } else { parts.len() == 3 && parts[0] == "side" } }
 }
 
 /// Saved sessions that were ended on purpose are kept this many deep.
@@ -162,7 +164,11 @@ pub fn Driver.to_term(mut d: Driver, name: str, bytes: [u8]) needs { std.sys.Net
 pub fn Driver.size_term(mut d: Driver, name: str, rows: u64, cols: u64) needs { std.sys.Env, std.sys.Unix, std.sys.Net } {
     if d.wire(name) is .Some(i) { d.wires[i].client.resize(rows, cols); return }
     match try hold.Client.attach(name, rows, cols) {
-        .Ok(client) => d.wires.push_linear(Wire { client, held: std.bytes.Bytes.new() })
+        .Ok(client) => {
+            // Its place may have changed while it had no line.
+            if d.store.state.term(name) is .Some(i) { client.note(note_of(dock_of(d.store.state.terms[i]))) }
+            d.wires.push_linear(Wire { client, held: std.bytes.Bytes.new() })
+        }
         .Err(hold.Failed.Because(why)) => { d.store.send(.TermOver(name.clone())); d.store.send(.Printed("terminal: $why")) }
     }
 }

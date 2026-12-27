@@ -708,6 +708,7 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
             if !is_host(host) && !host.is_empty() || "$path/".contains("/../") { return }
             d.store.send(.Keep(whole.clone())); d.store.send(.OpenAt { path: whole, at })
         }
+        .OtherWindow(on) => d.other_window(on)
         .Window { host, path } => {
             let target = if host.is_empty() { path.clone() } else { "$host:$path" }
             let cmd = std.sys.Command { args: [target], ..std.sys.command(d.launcher[0]) }
@@ -801,6 +802,7 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
         .Rename { path, at, to } => if d.server_at(path, at) is .Some(p) { d.servers[p.0].rename(path, at.line, p.1, to) }
         .Compare(path) => d.compare(path)
         .NoticeOver => d.store.send(.NoticeOver)
+        .ChordOver => d.store.send(.ChordOver)
         .Define { path, at } => {
             // Without a server, a name that the project declares is still found.
             if d.server_of(path) is .None { d.store.send(.Defined(d.named_hits(d.all_by_name(path, at)))); return }
@@ -1519,7 +1521,9 @@ priv fn keyed_view(s: State) -> ui.Id {
     let window = ui.key("root").child("window")
     if s.keyed_term() is .Some(i) {
         let place = if s.terms[i].side { window.child("beside") } else { window.child("middle").child("panel").child("terms") }
-        return place.child("panes").child(s.terms[i].name)
+        let columns = s.term_columns(s.terms[i].side)
+        let at = columns.find_index({ c => c.contains(i) }) ?? 0
+        return place.child("panes").child(s.terms[columns[at][0]].name).child("p-${s.terms[i].name}").child(s.terms[i].name)
     }
     window.child("middle").child("editor")
 }
@@ -1741,6 +1745,17 @@ priv fn step(mut d: Driver, text: str) needs { ts.Sys, std.sys.Env, std.sys.Unix
         return
     }
     if name == "bring_back" { d.bring_back(); return }
+    if name == "drag" {
+        // Takes a terminal by its title and holds it over a place in the window.
+        let parts = rest.split(":")
+        let to: Vec<f32> = []
+        for p in parts { to.push(((try std.text.parse_u64(p)).ok() ?? 0).to_f32()) }
+        if to.len() != 3 || to[0].to_u64() >= d.store.state.terms.len() { say("$text: TERMINAL:X:Y"); return }
+        let what: Hauled = .Term(d.store.state.terms[to[0].to_u64()].name.clone())
+        d.store.send(.Haul { what: what.clone(), press: .Down { clicks: 1, how: .Plain }, x: 0.0, y: 0.0 })
+        d.store.send(.Haul { what, press: .Drag, x: to[1], y: to[2] })
+        return
+    }
     if name == "type" { for c in rest.chars() { d.store.send(.Text(std.text.from_scalar(c))) }; return }
     if name == "compose" { d.store.send(.Compose { text: rest.clone(), caret: rest.len() }); return }
     if name == "stage" { d.store.send(.StageFile("${d.store.state.root}/$rest")); return }

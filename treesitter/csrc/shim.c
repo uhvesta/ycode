@@ -962,3 +962,23 @@ void yc_ts_frames(uint32_t most, uint32_t drop) {
     ((Send)g_send)(move, g_sel("commit"));
 #endif
 }
+
+// Brings the program `pid` in front, as clicking its window would. For the main thread of the one in front.
+uint32_t yc_ts_front(uint64_t pid) {
+    (void)pid;
+#if defined(__APPLE__)
+    void *(*sel)(const char *) = (void *(*)(const char *))dlsym(RTLD_DEFAULT, "sel_registerName");
+    void *(*class_of)(const char *) = (void *(*)(const char *))dlsym(RTLD_DEFAULT, "objc_getClass");
+    void *send = dlsym(RTLD_DEFAULT, "objc_msgSend");
+    if (!sel || !class_of || !send) return 0;
+    void *running = class_of("NSRunningApplication"), *app = class_of("NSApplication");
+    if (!running || !app) return 0;
+    void *other = ((void *(*)(void *, void *, int))send)(running, sel("runningApplicationWithProcessIdentifier:"), (int)pid);
+    if (!other) return 0;
+    // From macOS 14 on, the one in front has to let another take over.
+    ((void (*)(void *, void *, void *))send)(((Send)send)(app, sel("sharedApplication")), sel("yieldActivationToApplication:"), other);
+    return ((signed char (*)(void *, void *, unsigned long))send)(other, sel("activateWithOptions:"), 1) ? 1 : 0;
+#else
+    return 0;
+#endif
+}

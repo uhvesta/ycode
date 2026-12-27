@@ -874,7 +874,129 @@ test "terminals share a place, and leave it one by one" {
     st.send(.Command(.Problems))
     assert st.state.low_tab() is .Some(.Problems) && st.state.focus is .Editor
     assert place_in(note_of(Dock { side: true, group: "a", named: "web server" })) == (Dock { side: true, group: "a", named: "web server" })
+    assert place_in(note_of(Dock { group: "a", down: true, spot: 2 })) == (Dock { group: "a", down: true, spot: 2 })
     assert place_in("side").side && place_in("") == (Dock {})
+}
+
+priv fn open_term(name: str, place: Dock) -> Action { .TermOpened { name: name.clone(), place: place.clone(), host: "", title: "", cwd: "/demo", front: true } }
+
+priv fn drag(name: str, press: Press, at: (f32, f32)) -> Action { .Haul { what: .Term(name.clone()), press: press.clone(), x: at.0, y: at.1 } }
+
+/// Terminals a, b under it, and c to their right at the bottom, with d at the side.
+priv fn four() -> tca.Store<State, Action, Request> {
+    let st = opened("one\ntwo")
+    st.state.keymap.push(Binding { key: .Char { ch: 119 }, mods: ui.Mods { ctrl: true }, cmd: .Parts, label: "⌃W" })
+    st.send(.Resize { w: 1600.0, h: 1000.0, scale: 2.0 })
+    st.send(open_term("a", Dock {}))
+    st.send(open_term("b", Dock { group: "a", down: true, next: "a" }))
+    st.send(open_term("c", Dock { group: "a", next: "a" }))
+    st.send(open_term("d", Dock { side: true }))
+    while st.next_request(0) is .Some(_) {}
+    st
+}
+
+priv fn keyed(st: tca.Store<State, Action, Request>) -> str { match st.state.keyed_term() { .Some(i) => st.state.terms[i].name.clone(), .None => "code" } }
+
+priv fn ctrl_key(name: str, ch: u32) -> Action { .TermInput { name: name.clone(), input: .Key(vt.KeyEvent { key: .Char(ch), mods: vt.KeyMods { shift: false, alt: false, ctrl: true, super_key: false } }) } }
+
+test "control W and a direction goes to what is that way" {
+    let st = four()
+    assert st.state.term_columns(false) == [[0, 1], [2]] && st.state.term_columns(true) == [[3]]
+    st.send(.Command(.Parts)); st.send(.Command(.Part(.Left)))
+    assert keyed(st) == "code"
+    // The letter alone does too, and isn't typed.
+    st.send(.Command(.Parts)); st.send(.Text("j"))
+    assert keyed(st) == "c" && st.state.docs[0].buffer.text() == "one\ntwo"
+    st.send(.Command(.Parts)); st.send(.Command(.Part(.Left)))
+    assert keyed(st) == "a"
+    st.send(ctrl_key("a", 119)); st.send(.TermInput { name: "a", input: .Commit { text: "j", composed: false } })
+    assert keyed(st) == "b"
+    st.send(ctrl_key("b", 119)); st.send(ctrl_key("b", 108))
+    assert keyed(st) == "c"
+    st.send(ctrl_key("c", 119)); st.send(.Command(.Part(.Right)))
+    assert keyed(st) == "d" && st.state.chord is .None
+    // With nothing that way, the terminal gets both keys.
+    while st.next_request(0) is .Some(_) {}
+    st.send(ctrl_key("d", 119))
+    assert !(st.state.chord is .None)
+    st.send(.TermInput { name: "d", input: .Commit { text: "l", composed: false } })
+    assert st.state.chord is .None && keyed(st) == "d"
+    let sent = ""
+    while st.next_request(0) is .Some(r) { if r is .TermSend { bytes, .. } { sent.push(std.text.from_utf8_lossy(bytes)) } }
+    assert sent == "\u{17}l"
+    // And it gets the first alone when nothing follows.
+    st.send(ctrl_key("d", 119)); st.send(.ChordOver)
+    sent = ""
+    while st.next_request(0) is .Some(r) { if r is .TermSend { bytes, .. } { sent.push(std.text.from_utf8_lossy(bytes)) } }
+    assert sent == "\u{17}" && st.state.chord is .None
+}
+
+test "command T makes a tab of what has the keys" {
+    let st = four()
+    st.send(.Command(.NewTab))
+    let side: Option<bool> = .None
+    while st.next_request(0) is .Some(r) { if r is .TermNew { place, .. } { side = .Some(place.side) } }
+    assert side == .Some(true) && st.state.palette is .None
+    st.send(.Command(.Parts)); st.send(.Command(.Part(.Left))); st.send(.Command(.Parts)); st.send(.Command(.Part(.Up)))
+    assert keyed(st) == "code"
+    st.send(.Command(.NewTab))
+    assert st.state.palette is .Some(p) && p.mode is .Files && p.keep
+}
+
+test "edges move, and go back with two clicks" {
+    let st = four()
+    let was = st.state.term_places(false)
+    st.send(.MoveEdge { edge: .Column { a: "a", b: "c" }, press: .Down { clicks: 1, how: .Plain }, x: 0.0, y: 0.0 })
+    st.send(.MoveEdge { edge: .Column { a: "a", b: "c" }, press: .Drag, x: st.state.nav_width + 200.0, y: 0.0 })
+    let now = st.state.term_places(false)
+    assert (now[0].w - 200.0).abs() < 3.0 && now[1].w == now[0].w && now[2].w > was[2].w
+    st.send(.MoveEdge { edge: .Column { a: "a", b: "c" }, press: .Up, x: 0.0, y: 0.0 })
+    assert st.state.held is .None
+    st.send(.MoveEdge { edge: .Column { a: "a", b: "c" }, press: .Down { clicks: 2, how: .Plain }, x: 0.0, y: 0.0 })
+    assert st.state.term_places(false) == was
+    st.send(.MoveEdge { edge: .Navigator, press: .Down { clicks: 1, how: .Plain }, x: 268.0, y: 9.0 })
+    st.send(.MoveEdge { edge: .Navigator, press: .Drag, x: 330.0, y: 9.0 })
+    assert st.state.nav_width == 330.0
+    // By key, the edge of what has the keys.
+    let d = st.state.side_room()
+    st.send(.Command(.Grow(.Left)))
+    assert st.state.side_room() == d + 30.0
+}
+
+test "a terminal is dragged next to another, into its place, or out on its own" {
+    let st = four()
+    let spot: fn(State, str, f32, f32) -> (f32, f32) = { s, name, fx, fy =>
+        let i = s.term(name) ?? 0
+        let side = s.terms[i].side
+        let p = s.term_places(side).find({ p => p.term == i }) ?? s.term_places(side)[0]
+        let c = s.term_corner(side)
+        (c.0 + p.x + p.w * fx, c.1 + p.y + p.h * fy)
+    }
+    let names: fn(State, bool) -> Vec<Vec<str>> = { s, side =>
+        let out: Vec<Vec<str>> = []
+        for col in s.term_columns(side) { let one: Vec<str> = []; for i in col { one.push(s.terms[i].name.clone()) }; out.push(one) }
+        out
+    }
+    let to = spot(st.state, "c", 0.5, 0.9)
+    st.send(drag("d", .Down { clicks: 1, how: .Plain }, (1500.0, 10.0)))
+    st.send(drag("d", .Drag, to))
+    assert st.state.haul is .Some(h) && h.on
+    st.send(drag("d", .Up, to))
+    assert names(st.state, false) == [["a", "b"], ["c", "d"]] && !st.state.shows_terms(true) && keyed(st) == "d" && st.state.haul is .None
+    // The first of a column leaves it to the next.
+    let left = spot(st.state, "c", 0.1, 0.5)
+    st.send(drag("a", .Down { clicks: 1, how: .Plain }, (0.0, 0.0))); st.send(drag("a", .Drag, left)); st.send(drag("a", .Up, left))
+    assert names(st.state, false) == [["b"], ["a"], ["c", "d"]]
+    let middle = spot(st.state, "b", 0.5, 0.5)
+    st.send(drag("d", .Down { clicks: 1, how: .Plain }, (0.0, 0.0))); st.send(drag("d", .Drag, middle)); st.send(drag("d", .Up, middle))
+    assert names(st.state, false) == [["d"], ["a"], ["c", "b"]]
+    // Out of the group that has its name, to the right of the code.
+    let out: (f32, f32) = (st.state.nav_width + st.state.editor_width() - 20.0, 200.0)
+    st.send(drag("a", .Down { clicks: 1, how: .Plain }, (0.0, 0.0))); st.send(drag("a", .Drag, out)); st.send(drag("a", .Up, out))
+    assert names(st.state, false) == [["d"], ["c", "b"]] && names(st.state, true) == [["a"]]
+    // A click only picks it.
+    st.send(drag("c", .Down { clicks: 1, how: .Plain }, (0.0, 0.0))); st.send(drag("c", .Up, (1.0, 1.0)))
+    assert names(st.state, false) == [["d"], ["c", "b"]] && keyed(st) == "c"
 }
 
 test "a line and column come off a path, and nothing else does" {

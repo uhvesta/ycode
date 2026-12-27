@@ -29,7 +29,7 @@ pub fn palette(s: State, c: Chrome, p: Palette, mut v: ui.View<Action>) {
     // A file's symbols keep the selected one in the middle, among its neighbours.
     let first = if p.mode is .Symbols { lesser(p.selected.saturating_sub(shown / 2), p.picks.len() - shown) } else if p.selected >= shown { p.selected - shown + 1 } else { 0 }
     let h = 56.0 + (if shown > 0 { shown.to_f32() * row + 10.0 } else { 0.0 })
-    let hint = match p.mode { .Files => "Open Quickly", .Symbols => "Jump to Symbol", .Actions => "Quick Actions", .Themes => "Change Theme", .Line => "Jump to Line", .Scheme => "Scheme", .Rename => "New name", .Terminals => "Host, user@host, or a terminal to resume", .TermName => "Name of the terminal", .Refs(head) => if head { "What to merge" } else { "Merge into" } }
+    let hint = match p.mode { .Files => if p.keep { "New Tab: Which File?" } else { "Open Quickly" }, .Symbols => "Jump to Symbol", .Actions => "Quick Actions", .Themes => "Change Theme", .Line => "Jump to Line", .Scheme => "Scheme", .Rename => "New name", .Terminals => "Host, user@host, or a terminal to resume", .TermName => "Name of the terminal", .Refs(head) => if head { "What to merge" } else { "Merge into" } }
     v.col("palette", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: (s.width - w) * 0.5, top: s.height * 0.17 } }) { mut v =>
         let style = v.style(popup_style(c, 14.0))
         v.col("card", ui.Box { w: fixed(w), h: fixed(h), style }) { mut v =>
@@ -85,7 +85,7 @@ pub fn completion_list(s: State, c: Chrome, done: Completion, mut v: ui.View<Act
     let h = shown.to_f32() * row + 8.0 + foot
     let top = s.toolbar() + TABS + JUMP + (if s.find is .Some(_) { FIND } else { 0.0 })
     let at = d.spot(done.from.line, display_col(d.buffer.lines[done.from.line], done.from.col))
-    let x = (if s.show_navigator { NAVIGATOR } else { 0.0 }) + s.gutter() + at.1.saturating_sub(d.across).to_f32() * s.cell() - 34.0
+    let x = (if s.show_navigator { s.nav_width } else { 0.0 }) + s.gutter() + at.1.saturating_sub(d.across).to_f32() * s.cell() - 34.0
     let y = top + (at.0.to_f32() + 1.0) * lh - d.scroll + 3.0
     if y + h > s.height - STATUS { y = y - h - lh - 6.0 }
     let word = if d.buffer.cursor.col >= done.from.col { d.buffer.lines[done.from.line][done.from.col..d.buffer.cursor.col].clone() } else { "" }
@@ -151,7 +151,7 @@ pub fn State.peek_box(s: State, p: Peek) -> Option<(f32, f32, f32, f32)> {
     }
     let .Some((over, under)) = line else { return .None }
     let h = PEEK_HEAD + lesser(p.lines.len(), PEEK_ROWS).to_f32() * s.line_height() + 12.0
-    let left = (if s.show_navigator { NAVIGATOR } else { 0.0 }) + 14.0
+    let left = (if s.show_navigator { s.nav_width } else { 0.0 }) + 14.0
     let w = s.editor_width() - 28.0 - (if s.in_review() { STRIP } else if s.show_minimap { MINIMAP } else { 0.0 })
     let top = s.toolbar() + TABS + JUMP + (if s.find is .Some(_) { FIND } else { 0.0 })
     let y = under + 4.0
@@ -349,7 +349,7 @@ pub fn anchor_of(s: State, d: Doc, at: Pos) -> (f32, f32, f32) {
     let spot = d.spot(at.line, display_col(d.buffer.lines[at.line], at.col))
     let top = s.toolbar() + TABS + JUMP + (if s.find is .Some(_) { FIND } else { 0.0 })
     let y = top + spot.0.to_f32() * s.line_height() - d.scroll
-    ((if s.show_navigator { NAVIGATOR } else { 0.0 }) + s.gutter() + spot.1.saturating_sub(d.across).to_f32() * s.cell(), y, y + s.line_height())
+    ((if s.show_navigator { s.nav_width } else { 0.0 }) + s.gutter() + spot.1.saturating_sub(d.across).to_f32() * s.cell(), y, y + s.line_height())
 }
 
 /// The menu of ⌘-click, or of a name's several definitions.
@@ -422,7 +422,7 @@ pub fn tip_card(s: State, c: Chrome, t: Tip, mut v: ui.View<Action>) {
 pub fn notice(s: State, c: Chrome, mut v: ui.View<Action>) {
     let w: f32 = 200.0
     let h: f32 = 130.0
-    let left = (if s.show_navigator { NAVIGATOR } else { 0.0 }) + (s.editor_width() - w) * 0.5
+    let left = (if s.show_navigator { s.nav_width } else { 0.0 }) + (s.editor_width() - w) * 0.5
     v.col("notice", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top: (s.height - h) * 0.5 } }) { mut v =>
         let style = v.style(popup_style(c, 18.0))
         v.col("card", ui.Box { w: fixed(w), h: fixed(h), style }) { mut v =>

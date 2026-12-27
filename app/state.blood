@@ -200,7 +200,7 @@ pub struct Pick {
 @derive(Eq, Show)
 pub enum PickAction { Open { path: str, at: Option<ycode.Pos> }, Do(ycode.Cmd), Theme(u64), Line { line: u64, col: u64 }, Rename(str), Terminal(str), Resume(str), TermName(str), Ref { name: str, head: bool } }
 
-pub struct Palette { pub mode: PaletteMode, pub query: str = "", pub selected: u64 = 0, pub picks: Vec<Pick> = [] }
+pub struct Palette { pub mode: PaletteMode, pub keep: bool = false, pub query: str = "", pub selected: u64 = 0, pub picks: Vec<Pick> = [] }
 
 @derive(Eq, Show)
 pub struct Item { pub label: str, pub detail: str, pub kind: Kind, pub insert: str, pub sort: str }
@@ -354,9 +354,16 @@ pub struct State {
     pub show_side: bool = false
     pub low_height: f32 = 280.0
     pub side_width: f32 = 520.0
+    pub nav_width: f32 = NAVIGATOR
+    pub inspector_width: f32 = INSPECTOR
     /// Part of a line scrolled in a terminal, and where the hand took the edge.
     pub term_wheel: f32 = 0.0
     pub term_grip: Option<f32> = .None
+    /// After ⌃W, until it is clear where to: the terminal it was pressed in, or "".
+    pub chord: Option<str> = .None
+    /// The edge being moved, and the terminal or tab being dragged.
+    pub held: Option<Edge> = .None
+    pub haul: Option<Haul> = .None
     /// The machines in the user's SSH configuration.
     pub hosts: Vec<str> = []
     /// The machine this project is on, and its folder there. Empty for one that is here.
@@ -403,6 +410,9 @@ pub enum Action {
     TermSaid { name: str, bytes: Vec<u8> }
     TermOver(str)
     TermsSaved(Vec<(str, str)>)
+    ChordOver
+    MoveEdge { edge: Edge, press: Press, x: f32, y: f32 }
+    Haul { what: Hauled, press: Press, x: f32, y: f32 }
     /// A program in a terminal asked for a file.
     TermWish { host: str, wish: Wish }
     TermInput { name: str, input: ui.terminal.PaneInput }
@@ -596,6 +606,7 @@ pub struct Tip { pub text: str, pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
 pub enum Request {
     /// Takes back what [[State.notice]] says.
     NoticeOver
+    ChordOver
     KeepRemarks
     HandRemarks
     TermNew { place: Dock, host: str, cwd: str }
@@ -610,6 +621,8 @@ pub enum Request {
     TermFile { host: str, path: str, at: ycode.Pos }
     /// A project to open in a window of its own.
     Window { host: str, path: str }
+    /// Goes to the project window opened after this one, or before it.
+    OtherWindow(bool)
     Browse(str)
     Load(str)
     Save { path: str, text: str, rev: u64 }
@@ -770,7 +783,7 @@ pub fn State.gutter(s: State) -> f32 {
 }
 
 pub fn State.editor_width(s: State) -> f32 {
-    s.width - (if s.show_navigator { NAVIGATOR } else { 0.0 }) - (if s.show_inspector { INSPECTOR } else { 0.0 }) - s.side_room()
+    s.width - (if s.show_navigator { s.nav_width } else { 0.0 }) - (if s.show_inspector { s.inspector_width } else { 0.0 }) - s.side_room()
 }
 
 /// Brings the console up, in the terminals' place if they are there.

@@ -22,6 +22,7 @@ priv fn fit_review(mut s: State) {
 }
 
 priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Action, Request>) {
+    if chord(mut s, action, mut fx) { return }
     match move action {
         .Command(cmd) => { s.offer = false; if s.crumbs is .Some(_) && crumb_command(mut s, cmd, mut fx) { return }; if peek_command(mut s, cmd, mut fx) { return }; if !pull_command_in(mut s, cmd, mut fx) && !(s.in_review() && s.focus is .Editor && s.palette is .None && s.menu is .None && review_command(mut s, cmd, mut fx)) && !remark_command(mut s, cmd, mut fx) && !term_command(mut s, cmd, mut fx) { command(mut s, cmd, mut fx) } }
         .Text(text) => { s.composing = .None; s.offer = false; if s.crumbs is .Some(_) { sift_crumbs(mut s, .Some(text)); return }; typed(mut s, text, mut fx) }
@@ -33,7 +34,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         }
         .TermOpened { name, place, host, title, cwd, front } => {
             add_term(mut s, name, place, host, title, cwd)
-            if front { show_term(mut s, name) } else if place.side { s.show_side = true } else { s.show_low = true }
+            if front { show_term(mut s, name); note_places(mut s, mut fx) } else if place.side { s.show_side = true } else { s.show_low = true }
         }
         .TermSaid { name, bytes } => term_said(mut s, name, bytes, mut fx)
         .TermOver(name) => drop_term(mut s, name)
@@ -63,9 +64,15 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         }
         .TermTick(side) => for i in s.seen_terms(side) { tick_term(mut s, i, s.now, mut fx) }
         .PickTerm(name) => show_term(mut s, name)
+        .MoveEdge { edge, press, x, y } => match press {
+            .Down { clicks, .. } => if clicks == 2 { s.held = .None; reset_edge(mut s, edge) } else { s.held = .Some(edge.clone()) }
+            .Drag => if s.held is .Some(held) { move_edge(mut s, held.clone(), x, y) }
+            .Up => s.held = .None
+        }
+        .Haul { what, press, x, y } => haul(mut s, what, press, x, y, mut fx)
         .CloseTerm(name) => fx.run(.TermEnd(name))
         .NewTerm(side) => fx.run(.TermNew { place: Dock { side }, host: "", cwd: "" })
-        .SplitTerm(side) => split_term(mut s, side, mut fx)
+        .SplitTerm(side) => split_term(mut s, side, side, mut fx)
         .ShowTab(tab) => show_tab(mut s, tab, mut fx)
         .FullPanel => s.low_full = !s.low_full
         .ClearOutput => s.console.clear()
@@ -314,6 +321,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         .Tipped(t) => s.tip = t
         .Unrest => { s.rested = .None; s.help = .None }
         .NoticeOver => s.notice = ""
+        .ChordOver => ()
         .Aim { x, y, jump } => aim(mut s, x, y, jump)
         .AimOff => s.aim = .None
         .PickRow(i) => {
@@ -811,7 +819,7 @@ priv fn defines_itself(s: State, hits: Vec<Hit>) -> bool {
 /// to go to, so its uses come first; and only a function has callers.
 /// A point of the code, from the window's corner.
 pub fn State.in_window(s: State, x: f32, y: f32) -> (f32, f32) {
-    ((if s.show_navigator { NAVIGATOR } else { 0.0 }) + x, s.toolbar() + TABS + JUMP + (if s.find is .Some(_) { FIND } else { 0.0 }) + y)
+    ((if s.show_navigator { s.nav_width } else { 0.0 }) + x, s.toolbar() + TABS + JUMP + (if s.find is .Some(_) { FIND } else { 0.0 }) + y)
 }
 
 /// What a right click in the code offers: the menu for a name if there is one, and the clipboard.
@@ -1252,19 +1260,22 @@ priv fn refill(mut s: State) {
     let held = std.mem.replace(mut s.palette, .None)
     if move held is .Some(p) {
         let selected = if p.selected >= picks.len() { 0 } else { p.selected }
-        s.palette = .Some(Palette { mode, query, selected, picks: move picks })
+        s.palette = .Some(Palette { mode, keep: p.keep, query, selected, picks: move picks })
     }
 }
 
 priv fn pick(mut s: State, mut fx: tca.Effect<Action, Request>) {
+    let keep = false
     let does = match s.palette {
         .Some(p) => {
             if p.selected >= p.picks.len() { return }
+            keep = p.keep
             p.picks[p.selected].does.clone()
         }
         .None => return
     }
     s.palette = .None
+    if keep && does is .Open { path, .. } { fx.send(.Keep(path.clone())) }
     s.focus = .Editor
     match move does {
         .Open { path, at } => {
@@ -1692,7 +1703,17 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
         .Terminal => toggle_terms(mut s, false, mut fx)
         .TerminalBeside => toggle_terms(mut s, true, mut fx)
         .NewTerminal => fx.run(.TermNew { place: Dock { side: s.focus == .Terminal(true) }, host: "", cwd: "" })
-        .SplitTerminal => split_term(mut s, s.shows_terms(true) && !s.shows_terms(false), mut fx)
+        .SplitTerminal => { let side = s.shows_terms(true) && !s.shows_terms(false); split_term(mut s, side, side, mut fx) }
+        .SplitDown => split_term(mut s, s.focus == .Terminal(true), true, mut fx)
+        .Grow(way) => grow_part(mut s, way)
+        .NewTab => if s.focus is .Terminal(side) { fx.run(.TermNew { place: Dock { side }, host: "", cwd: "" }) } else {
+            summon(mut s, .Files)
+            change(mut s.palette) { mut p => p.keep = true }
+        }
+        .Parts => ()
+        .Part(way) => { let _ = go_part(mut s, way) }
+        .NextWindow => fx.run(.OtherWindow(true))
+        .PrevWindow => fx.run(.OtherWindow(false))
         .TogglePanel => toggle_panel(mut s, mut fx)
         .FullPanel => if s.low_tab() is .None { toggle_panel(mut s, mut fx); s.low_full = true } else { s.low_full = !s.low_full }
         .Problems => if s.low_tab() is .Some(.Problems) { hide_panel(mut s) } else { show_tab(mut s, .Problems, mut fx) }

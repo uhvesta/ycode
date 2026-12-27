@@ -291,7 +291,7 @@ pub fn card_buttons(s: State, c: Chrome, which: Option<u64>, x: f32, y: f32, w: 
 /// What to do with the prose that the pointer selected, at its end.
 pub fn offer_chip(s: State, c: Chrome, mut v: ui.View<Action>) {
     if !s.in_review() && s.draft is .Some(_) || drafting(s) && s.in_review() { return }
-    let left = if s.show_navigator { NAVIGATOR } else { 0.0 }
+    let left = if s.show_navigator { s.nav_width } else { 0.0 }
     let head = s.toolbar() + TABS + JUMP
     let spot: Option<(f32, f32, f32)> = if s.in_review() { s.pick_place() } else { let .Some(d) = s.doc() else { return }; if d.page is .Some(_) { match s.page_end() { .Some(e) => .Some((left + e.0, head + e.1, head + e.2)), .None => .None } } else if d.buffer.has_selection() { .Some(anchor_of(s, d, d.buffer.cursor)) } else { .None } }
     let .Some((x, over, under)) = spot else { return }

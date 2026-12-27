@@ -11,6 +11,7 @@ extern service Sys {
     fn drop(text: u32) = "yc_ts_drop";
     fn update(h: u32, text: u32, src: [u8], ms: u32, mut out: [u32]) -> u32 = "yc_ts_update";
     fn tidy() = "yc_ts_tidy";
+    fn front(pid: u64) -> u32 = "yc_ts_front";
     fn frames(most: u32, drop: u32) = "yc_ts_frames";
     fn late(text: u32) -> u32 = "yc_ts_late";
     fn crew() -> u32 = "yc_ts_crew";
@@ -75,6 +76,9 @@ pub struct Touched { pub from: u32, pub to: u32, pub whole: bool, pub late: bool
 pub fn Held.new() -> Held needs { ts.Sys } { Held { handle: ts.Sys.hold() } }
 
 pub fn Held.drop(t: Held) needs { ts.Sys } { ts.Sys.drop(t.handle) }
+
+/// Brings another program's windows in front of this one's. False if it isn't running, or off a Mac.
+pub fn bring_front(pid: u64) -> bool needs { ts.Sys } { ts.Sys.front(pid) != 0 }
 
 /// How many frames as large as itself a Mac window may keep, 2 or 3, and whether to let go at once of
 /// those that aren't on the screen. Only for an app whose windows are its own.

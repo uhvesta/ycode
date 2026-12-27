@@ -4,7 +4,16 @@ namespace ycode
 
 /// Where a terminal shows, and what it is called there. Its session keeps this.
 @derive(Eq, Show)
-pub struct Dock { pub side: bool = false, pub group: str = "", pub named: str = "" }
+pub struct Dock {
+    pub side: bool = false
+    pub group: str = ""
+    pub named: str = ""
+    /// Under terminal `next` instead of to its right.
+    pub down: bool = false
+    pub next: str = ""
+    /// Its place among the terminals of its group, from 1.
+    pub spot: u64 = 0
+}
 
 /// What the panel at the bottom can show.
 @derive(Copy, Eq, Show)
@@ -21,6 +30,12 @@ pub struct Term {
     pub group: str
     /// What the user calls it, if anything.
     pub named: str = ""
+    /// Under the one before it in its group, instead of starting a column to the right.
+    pub down: bool = false
+    pub spot: u64 = 0
+    /// Its share of its place: a column has that of its first.
+    pub wide: f32 = 1.0
+    pub tall: f32 = 1.0
     /// The machine it was opened on, or "" for this one.
     pub host: str = ""
     pub cwd: str = ""
@@ -129,7 +144,7 @@ pub fn State.shows_terms(s: State, side: bool) -> bool { if side { s.show_side &
 /// The room beside the code, and below it.
 pub fn State.side_room(s: State) -> f32 {
     if !s.shows_terms(true) { return 0.0 }
-    let most = s.width - (if s.show_navigator { NAVIGATOR } else { 0.0 }) - (if s.show_inspector { INSPECTOR } else { 0.0 }) - 320.0
+    let most = s.width - (if s.show_navigator { s.nav_width } else { 0.0 }) - (if s.show_inspector { s.inspector_width } else { 0.0 }) - 320.0
     if s.side_width < most { s.side_width } else if most > 200.0 { most } else { 200.0 }
 }
 
@@ -157,11 +172,157 @@ pub fn State.list_room(s: State) -> f32 {
     if n > 1 && s.editor_width() > 460.0 { TERM_LIST } else { 0.0 }
 }
 
-/// The room of one of `n` terminals that share a place: beside each other at the bottom, and one
-/// above the other at the side.
-pub fn State.term_box(s: State, side: bool, n: u64) -> (f32, f32) {
-    if side { return (s.side_room() - 1.0, ((s.height - TERM_BAR) / n.to_f32()).floor() - (if n > 1 { 1.0 } else { 0.0 })) }
-    (((s.editor_width() - s.list_room()) / n.to_f32()).floor() - (if n > 1 { 1.0 } else { 0.0 }), s.low_room() - TERM_BAR)
+/// What to call a group that starts with terminal `name`. One it was in before can still have its name.
+pub fn State.new_group(s: State, name: str) -> str {
+    let out = name.clone()
+    while s.terms.find_index({ t => t.group == out }) is .Some(_) { out = "$out+" }
+    out
+}
+
+/// The terminals on show at the side or at the bottom, in columns from the left, each from its top.
+pub fn State.term_columns(s: State, side: bool) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = []
+    for i in s.seen_terms(side) {
+        if s.terms[i].down && !out.is_empty() { let at = out.len() - 1; out[at].push(i) } else { out.push([i]) }
+    }
+    out
+}
+
+/// All the room for them, under the bar.
+pub fn State.term_room(s: State, side: bool) -> (f32, f32) { if side { (s.side_room() - 1.0, s.height - TERM_BAR) } else { (s.editor_width() - s.list_room(), s.low_room() - TERM_BAR) } }
+
+/// Where one of the terminals on show is, from the corner of their room.
+@derive(Copy, Eq, Show)
+pub struct TermPlace { pub term: u64, pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+
+pub fn State.term_places(s: State, side: bool) -> Vec<TermPlace> {
+    let out: Vec<TermPlace> = []
+    let (w, h) = s.term_room(side)
+    // A line parts those that share a place.
+    let part: fn(f32, f32, f32) -> f32 = { room, share, all => (room * share / all).floor() - 1.0 }
+    let columns = s.term_columns(side)
+    let all_wide: f32 = 0.0
+    for col in columns { all_wide += s.terms[col[0]].wide }
+    let x: f32 = 0.0
+    for col in columns {
+        // The last has what is left.
+        let cw = if col == columns[columns.len() - 1] { w.floor() - x } else { part(w, s.terms[col[0]].wide, all_wide) }
+        let all_tall: f32 = 0.0
+        for i in col { all_tall += s.terms[i].tall }
+        let y: f32 = 0.0
+        for i in col {
+            let ch = if i == col[col.len() - 1] { h.floor() - y } else { part(h, s.terms[i].tall, all_tall) }
+            out.push(TermPlace { term: i, x, y, w: cw, h: ch })
+            y += ch + 1.0
+        }
+        x += cw + 1.0
+    }
+    out
+}
+
+// ---- Going from one part of the window to the next
+
+@derive(Copy, Eq, Show)
+pub enum Way { Left, Down, Up, Right }
+
+/// The code, or terminal `term`, and where it is in the window.
+pub struct Part { term: Option<u64>, x: f32, y: f32, w: f32, h: f32 }
+
+pub fn State.parts(s: State) -> Vec<Part> {
+    let left = if s.show_navigator { s.nav_width } else { 0.0 }
+    let bar = s.toolbar()
+    let low = s.height - STATUS - s.low_room()
+    let out: Vec<Part> = []
+    if low - bar - TABS - JUMP > 1.0 { out.push(Part { term: .None, x: left, y: bar, w: s.editor_width(), h: low - bar }) }
+    for p in s.term_places(false) { out.push(Part { term: .Some(p.term), x: left + p.x, y: low + TERM_BAR + p.y, w: p.w, h: p.h }) }
+    for p in s.term_places(true) { out.push(Part { term: .Some(p.term), x: left + s.editor_width() + p.x, y: TERM_BAR + p.y, w: p.w, h: p.h }) }
+    out
+}
+
+/// The part next to the one with the keys that way: the nearest, and of those that are as near, the
+/// one that shares the longest edge with it.
+priv fn State.part_toward(s: State, way: Way) -> Option<Option<u64>> {
+    let all = s.parts()
+    let here = s.keyed_term()
+    let .Some(k) = all.find_index({ p => p.term == here }) else { return .None }
+    let a = all[k]
+    let best: Option<u64> = .None
+    let score: (f32, f32) = (0.0, 0.0)
+    for i in 0..all.len() {
+        let b = all[i]
+        if i == k { continue }
+        let gap = match way { .Left => a.x - (b.x + b.w), .Right => b.x - (a.x + a.w), .Up => a.y - (b.y + b.h), .Down => b.y - (a.y + a.h) }
+        let shared = if way is .Left | .Right { lesser_f(a.y + a.h, b.y + b.h) - (if a.y > b.y { a.y } else { b.y }) } else { lesser_f(a.x + a.w, b.x + b.w) - (if a.x > b.x { a.x } else { b.x }) }
+        if gap < -2.0 || shared <= 0.0 { continue }
+        // From the code, back to the terminal that had the keys last.
+        if here is .None && b.term is .Some(t) && gap <= TERM_BAR + 2.0 && s.front_term(s.terms[t].side) == b.term { return .Some(b.term) }
+        if best is .None || gap < score.0 - 2.0 || (gap < score.0 + 2.0 && shared > score.1 + 4.0) { best = .Some(i); score = (gap, shared) }
+    }
+    match best { .Some(i) => .Some(all[i].term), .None => .None }
+}
+
+/// Gives the keys to the part next to this one. False if there is none that way.
+pub fn go_part(mut s: State, way: Way) -> bool {
+    let .Some(to) = s.part_toward(way) else { return false }
+    if to is .Some(i) { show_term(mut s, s.terms[i].name.clone()) } else { s.focus = .Editor; s.palette = .None }
+    true
+}
+
+/// How long the key before a direction waits for it.
+priv const CHORD: u64 = 400_000_000
+
+pub fn way_of(c: str) -> Option<Way> { match c { "h" => .Some(.Left), "j" => .Some(.Down), "k" => .Some(.Up), "l" => .Some(.Right), _ => .None } }
+
+/// The letter that terminal input types, and whether Control is held.
+priv fn typed_by(input: ui.terminal.PaneInput) -> Option<(str, bool)> {
+    match input {
+        .Commit { text, .. } => .Some((text.clone(), false))
+        .Key(e) => match e.key { .Char(c) => .Some((std.text.from_scalar(c), e.mods.ctrl)), _ => .Some(("", false)) }
+        _ => .None
+    }
+}
+
+/// ⌃W and then h, j, k or l goes to the part of the window that way. A shell deletes a word with ⌃W, and
+/// programs there have uses of their own for it, so a terminal still gets it when nothing is that way or
+/// something else comes next. True when that was all there was to `action`.
+pub fn chord(mut s: State, action: Action, mut fx: tca.Effect<Action, Request>) -> bool {
+    let input: Option<(str, bool)> = match action { .TermInput { input, .. } => typed_by(input), _ => .None }
+    let starts = action is .Command(.Parts) || (input == .Some(("w", true)) && s.keymap.find_index({ b => b.cmd is .Parts && b.mods.ctrl && b.key == ui.KeyIn.Char { ch: 119 } }) is .Some(_))
+    if starts {
+        if s.palette is .Some(_) { return true }
+        let_through(mut s, mut fx)
+        s.chord = .Some(match s.keyed_term() { .Some(i) => s.terms[i].name.clone(), .None => "" })
+        fx.debounce("chord", CHORD, .ChordOver)
+        return true
+    }
+    if s.chord is .None { return action is .ChordOver }
+    let way: Option<Way> = match action {
+        .ChordOver => { let_through(mut s, mut fx); return true }
+        .Command(.Part(w)) => .Some(w)
+        .Command(_) => .None
+        .Text(t) => way_of(t)
+        .TermInput { .. } => match input { .Some(i) => way_of(i.0), .None => { return false } }
+        _ => { return false }
+    }
+    if way is .Some(w) && !(s.part_toward(w) is .None) { s.chord = .None; return go_part(mut s, w) }
+    // With Shift the terminal goes there itself.
+    let big = match action { .Text(t) => t.clone(), _ => match input { .Some(i) => i.0.clone(), .None => "" } }
+    if big != std.text.lower(big) && way_of(std.text.lower(big)) is .Some(w) && s.keyed_term() is .Some(i) && s.part_toward(w) is .Some(.Some(k)) {
+        s.chord = .None
+        put_term(mut s, s.terms[i].name.clone(), .Swap(s.terms[k].name.clone()), mut fx)
+        return true
+    }
+    let had = s.chord != .Some("")
+    let_through(mut s, mut fx)
+    // In the code there is nobody else to have the letter.
+    !had && way is .Some(_)
+}
+
+/// Gives the terminal the ⌃W that was kept from it.
+priv fn let_through(mut s: State, mut fx: tca.Effect<Action, Request>) {
+    let .Some(name) = std.mem.replace(mut s.chord, .None) else { return }
+    let .Some(i) = s.term(name) else { return }
+    act(mut s, i, .Key(vt.KeyEvent { key: .Char(119), mods: vt.KeyMods { shift: false, alt: false, ctrl: true, super_key: false } }), mut fx)
 }
 
 // ---- Reducing
@@ -194,10 +355,12 @@ priv fn new_pane(s: State) -> ui.terminal.PaneState {
 /// Gives every terminal on show the size of its place. Cheap when nothing changed.
 pub fn fit_terms(mut s: State, mut fx: tca.Effect<Action, Request>) {
     if s.focus is .Terminal(side) && !s.shows_terms(side) { s.focus = .Editor }
+    // A shell writes its prompt again at every size, so it gets the new one when the hand lets go.
+    if s.held is .Some(_) { return }
     for side in [false, true] {
-        let seen = s.seen_terms(side)
-        for i in seen {
-        let (w, h) = s.term_box(side, seen.len())
+        let places = s.term_places(side)
+        for at in places {
+        let (i, w, h) = (at.term, at.w, at.h - (if places.len() > 1 { HEAD } else { 0.0 }))
         let across = s.advance * s.scale
         let cell = cell_of(s)
         if s.terms[i].fitted_size != s.font_size || s.terms[i].fitted_cell != across { s.terms[i].fitted_size = s.font_size; s.terms[i].fitted_cell = across; s.terms[i].pane.set_metrics(cell, s.font_size) }
@@ -276,17 +439,32 @@ pub fn show_term(mut s: State, name: str) {
 pub fn add_term(mut s: State, name: str, place: Dock, host: str, title: str, cwd: str) {
     if !(s.term(name) is .None) { return }
     let pane = new_pane(s)
-    let Dock { side, group, named } = place.clone()
-    if group.is_empty() { group = name.clone() }
-    // Beside the others of its group.
+    let Dock { side, group, named, down, next, spot } = place.clone()
+    if group.is_empty() { group = s.new_group(name) }
+    // Under or beside the one it was split from, or else beside the others of its group.
     let at = s.terms.len()
+    let (wide, tall): (f32, f32) = (1.0, 1.0)
     for k in 0..s.terms.len() { if s.terms[k].side == side && s.terms[k].group == group { at = k + 1 } }
-    s.terms.push(Term { name: name.clone(), title: title.clone(), side, group, named, host: host.clone(), cwd: cwd.clone(), pane })
+    if spot > 0 { if s.terms.find_index({ t => t.side == side && t.group == group && t.spot > spot }) is .Some(k) { at = k } }
+    if s.term(next) is .Some(k) && s.terms[k].side == side && s.terms[k].group == group {
+        at = k + 1
+        // As large as the one it was split from.
+        if down { tall = s.terms[k].tall } else { wide = s.terms[k].wide }
+        if !down { while at < s.terms.len() && s.terms[at].group == group && s.terms[at].side == side && s.terms[at].down { at += 1 } }
+    }
+    s.terms.push(Term { name: name.clone(), title: title.clone(), side, group, named, down, spot, wide, tall, host: host.clone(), cwd: cwd.clone(), pane })
     let k = s.terms.len() - 1
     while k > at { s.terms.swap(k, k - 1); k -= 1 }
 }
 
 /// Takes terminal `name` off the window. Its session is the driver's to end.
+/// Has the one under terminal `i` start their column, if `i` does, for when it goes.
+pub fn leave_column(mut s: State, i: u64) {
+    if s.terms[i].down || i + 1 >= s.terms.len() || s.terms[i + 1].side != s.terms[i].side || s.terms[i + 1].group != s.terms[i].group || !s.terms[i + 1].down { return }
+    s.terms[i + 1].down = false
+    s.terms[i + 1].wide = s.terms[i].wide
+}
+
 pub fn drop_term(mut s: State, name: str) {
     let .Some(i) = s.term(name) else { return }
     let side = s.terms[i].side
@@ -299,6 +477,8 @@ pub fn drop_term(mut s: State, name: str) {
         let next = if at > 0 { near[at - 1] } else if near.len() > 1 { near[1] } else { i }
         if side { s.front_side = s.terms[next].name.clone() } else { s.front_low = s.terms[next].name.clone() }
     }
+    // The one under it takes its place at the top of the column.
+    leave_column(mut s, i)
     let _ = try s.terms.remove(i)
     if had { s.focus = if s.front_term(side) is .None { .Editor } else { .Terminal(side) } }
 }
@@ -315,11 +495,11 @@ pub fn toggle_terms(mut s: State, side: bool, mut fx: tca.Effect<Action, Request
     if s.front_term(side) is .Some(i) { show_term(mut s, s.terms[i].name.clone()) }
 }
 
-/// Opens another terminal next to the one on show, on the same machine and in the same folder.
-pub fn split_term(mut s: State, side: bool, mut fx: tca.Effect<Action, Request>) {
+/// Opens another terminal under the one on show or to its right, on the same machine and in the same folder.
+pub fn split_term(mut s: State, side: bool, down: bool, mut fx: tca.Effect<Action, Request>) {
     let .Some(i) = s.front_term(side) else { fx.run(.TermNew { place: Dock { side }, host: "", cwd: "" }); return }
     let host = if s.terms[i].host.is_empty() && !s.far_host.is_empty() { HERE } else { s.terms[i].host.clone() }
-    fx.run(.TermNew { place: Dock { side, group: s.terms[i].group.clone() }, host, cwd: if s.terms[i].host.is_empty() { s.terms[i].cwd.clone() } else { "" } })
+    fx.run(.TermNew { place: Dock { side, group: s.terms[i].group.clone(), down, next: s.terms[i].name.clone() }, host, cwd: if s.terms[i].host.is_empty() { s.terms[i].cwd.clone() } else { "" } })
 }
 
 /// Opens or closes the panel at the bottom, with what it showed last.
@@ -350,19 +530,17 @@ pub fn show_tab(mut s: State, tab: Tab, mut fx: tca.Effect<Action, Request>) {
 pub fn name_term(mut s: State, to: str, mut fx: tca.Effect<Action, Request>) {
     let .Some(i) = s.term(s.naming) else { return }
     s.terms[i].named = std.text.replace(to.trim(), "/", " ")
-    fx.run(.TermPlace { name: s.terms[i].name.clone(), place: dock_of(s.terms[i]) })
+    note_places(mut s, mut fx)
     show_term(mut s, s.terms[i].name.clone())
 }
 
-pub fn dock_of(t: Term) -> Dock { Dock { side: t.side, group: t.group.clone(), named: t.named.clone() } }
+pub fn dock_of(t: Term) -> Dock { Dock { side: t.side, group: t.group.clone(), named: t.named.clone(), down: t.down, spot: t.spot } }
 
 /// Moves the terminal that has the keys, and those it shares its place with, to the other place.
 pub fn move_term(mut s: State, mut fx: tca.Effect<Action, Request>) {
     let .Some(i) = s.keyed_term() else { return }
-    for k in s.group_of(i) {
-        s.terms[k].side = !s.terms[k].side
-        fx.run(.TermPlace { name: s.terms[k].name.clone(), place: dock_of(s.terms[k]) })
-    }
+    for k in s.group_of(i) { s.terms[k].side = !s.terms[k].side }
+    note_places(mut s, mut fx)
     show_term(mut s, s.terms[i].name.clone())
 }
 
@@ -387,14 +565,11 @@ pub fn term_command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>)
             let to = if cmd is .NextTab { (at + 1) % here.len() } else { (at + here.len() - 1) % here.len() }
             show_term(mut s, s.terms[here[to]].name.clone())
         }
-        // The keys that fold code go from one to the next here, and the one for breakpoints splits.
-        .Fold | .Unfold => {
-            let here = s.group_of(i)
-            let at = here.find_index({ k => k == i }) ?? 0
-            let to = if cmd is .Unfold { (at + 1) % here.len() } else { (at + here.len() - 1) % here.len() }
-            show_term(mut s, s.terms[here[to]].name.clone())
-        }
-        .Breakpoint | .SplitTerminal => split_term(mut s, side, mut fx)
+        // The keys that fold code go to what is next to it here, and the ones for breakpoints and copies of a line split.
+        .Fold => { let _ = go_part(mut s, .Left) }
+        .Unfold => { let _ = go_part(mut s, .Right) }
+        .Duplicate => split_term(mut s, side, false, mut fx)
+        .Breakpoint | .SplitTerminal => split_term(mut s, side, side, mut fx)
         // A host that embeds the editor sends keys as commands.
         .Newline => press(mut s, i, .Enter, mut fx)
         .Tab => press(mut s, i, .Tab, mut fx)
@@ -405,7 +580,7 @@ pub fn term_command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>)
         .Go { how: .Left, .. } => press(mut s, i, .Left, mut fx)
         .Go { how: .Right, .. } => press(mut s, i, .Right, mut fx)
         // These belong to the code, which isn't where the keys go now.
-        .Go { .. } | .Delete(_) | .Undo | .Redo | .Cut | .SelectAll | .Backtab | .Comment | .ShiftLeft | .ShiftRight | .MoveUp | .MoveDown | .Duplicate | .DeleteLine | .Complete | .FindNext | .FindPrev => ()
+        .Go { .. } | .Delete(_) | .Undo | .Redo | .Cut | .SelectAll | .Backtab | .Comment | .ShiftLeft | .ShiftRight | .MoveUp | .MoveDown | .DeleteLine | .Complete | .FindNext | .FindPrev => ()
         _ => return false
     }
     true
@@ -432,6 +607,10 @@ pub fn term_input(e: ui.InputEvent, cell: ui.terminal.CellMetrics, size: vt.Grid
             if mods.super_key || (!mac && mods.ctrl && (mods.shift || mods.alt)) { return .None }
             if !mac && mods.ctrl && key is .Char { ch } && ch == 96 { return .None }
             if mac && mods.ctrl && key is .Char { ch } && ch == 96 { return .None }
+            // ⌃⇥ goes to the next tab.
+            if key is .Tab && mods.ctrl { return .None }
+            // ⌃⇧ and h, j, k or l moves an edge.
+            if mods.ctrl && mods.shift && key is .Char { ch } && way_of(std.text.lower(std.text.from_scalar(ch))) is .Some(_) { return .None }
             let named: Option<vt.Key> = match key {
                 .Tab => .Some(.Tab), .Enter => .Some(.Enter), .Escape => .Some(.Escape), .Backspace => .Some(.Backspace), .Insert => .Some(.Insert), .Delete => .Some(.Delete)
                 .Home => .Some(.Home), .End => .Some(.End), .PageUp => .Some(.PageUp), .PageDown => .Some(.PageDown), .Left => .Some(.Left), .Right => .Some(.Right), .Up => .Some(.Up), .Down => .Some(.Down)
@@ -519,22 +698,51 @@ priv fn term_tools(s: State, c: Chrome, side: bool, mut v: ui.View<Action>) {
     if s.front_term(side) is .Some(i) { icon_button(mut v, "end", .Trash, 13.0, 26.0, 22.0, c.dim, c.hover, tip(s, "Kill Terminal", .CloseTab), .CloseTerm(s.terms[i].name.clone())) }
 }
 
-/// The terminals that share the place on show.
+/// The terminals that share the place on show, a column at a time.
 priv fn panes(s: State, c: Chrome, side: bool, mut v: ui.View<Action>) {
-    let seen = s.seen_terms(side)
-    let (w, h) = s.term_box(side, seen.len())
-    let lines: Option<ui.Color> = if seen.len() > 1 { .Some(c.line) } else { .None }
-    let room = ui.Box { w: fixed(if side { w } else { s.editor_width() - s.list_room() }), h: .Fill, style: v.style(ui.Style { bg: lines, clip_children: true }), gap: 1.0 }
-    if side { v.col("panes", room) { mut v => for i in seen { pane(s, c, i, w, h, seen.len() > 1, mut v) } } } else { v.row("panes", room) { mut v => for i in seen { pane(s, c, i, w, h, seen.len() > 1, mut v) } } }
+    let places = s.term_places(side)
+    let shared = places.len() > 1
+    let lines: Option<ui.Color> = if shared { .Some(c.line) } else { .None }
+    let columns = s.term_columns(side)
+    v.row("panes", ui.Box { w: fixed(s.term_room(side).0), h: .Fill, style: v.style(ui.Style { bg: lines, clip_children: true }), gap: 1.0 }) { mut v =>
+        let k: u64 = 0
+        for col in columns {
+            v.col(s.terms[col[0]].name, ui.Box { w: fixed(places[k].w), h: .Fill, gap: 1.0 }) { mut v =>
+                for i in col {
+                    v.col("p-${s.terms[i].name}", ui.Box { w: .Fill, h: fixed(places[k].h) }) { mut v =>
+                        if shared { pane_head(s, c, i, places[k], mut v) }
+                        pane(s, c, i, places[k].w, places[k].h - (if shared { HEAD } else { 0.0 }), mut v)
+                    }
+                    k += 1
+                }
+            }
+        }
+    }
 }
 
-priv fn pane(s: State, c: Chrome, i: u64, w: f32, h: f32, shared: bool, mut v: ui.View<Action>) {
+/// How high the title is of a terminal that shares its place. It can be dragged by it.
+const HEAD: f32 = 22.0
+
+priv fn pane_head(s: State, c: Chrome, i: u64, at: TermPlace, mut v: ui.View<Action>) {
+    let on = s.keyed_term() == .Some(i)
+    let (x, y) = s.term_corner(s.terms[i].side)
+    v.row("head", ui.Box { w: .Fill, h: fixed(HEAD), align: .Center, style: v.style(ui.Style { bg: .Some(c.bar), clip_children: true }), pad: ui.Insets { right: 4.0 } }) { mut v =>
+        if on { fill(mut v, 0.0, 0.0, at.w, 1.0, c.accent, 0.0) }
+        let font = ink(11.0, if on { 1 } else { 0 })
+        write(mut v, 8.0, 0.0, 16.0, HEAD, "›_", if s.terms[i].host.is_empty() { c.accent } else { c.ok }, ink(8.5, 4))
+        write(mut v, 24.0, 0.0, at.w - 50.0, HEAD, fit(mut v, term_label(s, i), at.w - 54.0, font), if on { c.text } else { c.dim }, font)
+        v.spacer("pad", fixed(1.0), .Fill)
+        v.space()
+        icon_button(mut v, "x", .Close, 9.0, 18.0, 16.0, c.dim, c.hover, tip(s, "Kill Terminal", .CloseTab), .CloseTerm(s.terms[i].name.clone()))
+    }
+    can_haul(mut v, s, .Term(s.terms[i].name.clone()), x + at.x, y + at.y)
+}
+
+priv fn pane(s: State, c: Chrome, i: u64, w: f32, h: f32, mut v: ui.View<Action>) {
     let cell = cell_of(s)
     v.stack(s.terms[i].name, ui.Box { w: fixed(w), h: fixed(h), style: v.style(ui.Style { bg: .Some(s.colors().bg), clip_children: true }) }) { mut v =>
         ui.terminal.view_pane(s.terms[i].pane, mut v)
         draw_ahead(s.terms[i].ahead, s.terms[i].pane, mut v)
-        // With others next to it, the one that gets the keys has a line at its top.
-        if shared && s.keyed_term() == .Some(i) { fill(mut v, 0.0, 0.0, w, 1.0, c.accent, 0.0) }
     }
     let size = s.terms[i].pane.term.size()
     let name = s.terms[i].name.clone()
@@ -553,6 +761,7 @@ priv fn term_list(s: State, c: Chrome, mut v: ui.View<Action>) {
     let front = s.front_term(false)
     v.col("list", ui.Box { w: fixed(TERM_LIST), h: .Fill, style: v.style(ui.Style { bg: .Some(s.colors().bg), clip_children: true }), pad: ui.Insets { left: 1.0, top: 4.0 } }) { mut v =>
         fill(mut v, 0.0, 0.0, 1.0, s.height, c.line, 0.0)
+        let row: f32 = 0.0
         for i in 0..s.terms.len() {
             if s.terms[i].side { continue }
             let on = front == .Some(i)
@@ -574,7 +783,9 @@ priv fn term_list(s: State, c: Chrome, mut v: ui.View<Action>) {
                 v.space()
                 if on { icon_button(mut v, "x", .Trash, 11.0, 20.0, 18.0, c.dim, c.hover, tip(s, "Kill Terminal", .CloseTab), .CloseTerm(name.clone())) }
             }
-            v.on_click(.PickTerm(name))
+            let (x, y) = s.term_corner(false)
+            can_haul(mut v, s, .Term(name.clone()), x + s.editor_width() - TERM_LIST + 1.0, y + 4.0 + row * 23.0)
+            row += 1.0
             v.describe(0, term_label(s, i))
         }
     }
@@ -590,6 +801,7 @@ pub fn terminals_beside(s: State, c: Chrome, mut v: ui.View<Action>) {
             rule(mut v, s, 0.0, TERM_BAR - 0.5, w, 0.5, c.line)
             let heads = s.groups(true)
             let each = lesser_f((w - 160.0) / heads.len().to_f32(), 170.0)
+            let at: f32 = 0.0
             for i in heads {
                 let mates = s.group_of(i)
                 let on = mates.contains(front)
@@ -601,7 +813,8 @@ pub fn terminals_beside(s: State, c: Chrome, mut v: ui.View<Action>) {
                     write(mut v, 22.0, 0.0, each - 26.0, 22.0, fit(mut v, label, each - 30.0, font), if on { c.text } else { c.dim }, font)
                     v.spacer("pad", fixed(1.0), .Fill)
                 }
-                v.on_click(.PickTerm(s.terms[i].name.clone()))
+                can_haul(mut v, s, .Term(s.terms[if on { front } else { i }].name.clone()), s.term_corner(true).0 + 6.0 + at * (each + 2.0), 5.0)
+                at += 1.0
                 v.describe(0, label)
             }
             v.space()

@@ -85,6 +85,24 @@ pub fn doors() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
     out
 }
 
+/// Goes to the project window that was opened after this one, or before it, around to the first.
+/// Each is a program of its own, which macOS brings in front.
+pub fn Driver.other_window(d: Driver, on: bool) needs { ts.Sys, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let all: Vec<(u64, i64)> = []
+    for door in doors() {
+        let .Some(pid) = (try std.text.parse_u64(std.text.replace(base_name(door), ".sock", ""))).ok() else { continue }
+        if stamp_of(door) is .Some(s) { all.push((pid, s.mtime)) }
+    }
+    all.sort_by { a, b => a.1.cmp(b.1) }
+    let own = std.sys.Process.pid().to_u64()
+    let .Some(at) = all.find_index({ a => a.0 == own }) else { return }
+    // One that was killed left its door behind, and is passed over.
+    for k in 1..all.len() {
+        let to = if on { (at + k) % all.len() } else { (at + all.len() - k) % all.len() }
+        if ts.bring_front(all[to].0) { return }
+    }
+}
+
 /// Asks the open windows to take `path`. With `wait`, returns once its tab is closed.
 priv fn knock(path: str, line: u64, col: u64, wait: bool) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock } {
     if path.contains("\n") { return false }

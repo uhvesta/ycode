@@ -5,8 +5,8 @@ priv const NAV_ICONS: [Icon; 9] = [.Folder, .Branch, .Bookmark, .Search, .Warnin
 
 pub fn navigator(s: State, c: Chrome, mut v: ui.View<Action>) {
     let bg = v.style(ui.Style { bg: .Some(c.sidebar) })
-    v.col("navigator", ui.Box { w: fixed(NAVIGATOR), h: .Fill, style: bg }) { mut v =>
-        rule(mut v, s, NAVIGATOR - 0.5, 0.0, 0.5, s.height, c.line)
+    v.col("navigator", ui.Box { w: fixed(s.nav_width), h: .Fill, style: bg }) { mut v =>
+        rule(mut v, s, s.nav_width - 0.5, 0.0, 0.5, s.height, c.line)
         if s.frame is .Window {
             v.row("top", ui.Box { w: .Fill, h: fixed(TOOLBAR), align: .Center, justify: .End, pad: ui.Insets { left: 14.0, right: 10.0 } }) { mut v =>
                 window_buttons(s, c, mut v)
@@ -16,7 +16,7 @@ pub fn navigator(s: State, c: Chrome, mut v: ui.View<Action>) {
             }
         }
         v.row("strip", ui.Box { w: .Fill, h: fixed(28.0), align: .Center, justify: .SpaceBetween, pad: ui.Insets { left: 8.0, right: 8.0 } }) { mut v =>
-            rule(mut v, s, 0.0, 27.5, NAVIGATOR, 0.5, c.line)
+            rule(mut v, s, 0.0, 27.5, s.nav_width, 0.5, c.line)
             for i in 0..9 {
                 let on = i == s.navigator.to_u64()
                 icon_button(mut v, NAVIGATORS[i], NAV_ICONS[i], 14.0, 26.0, 22.0, if on { c.accent } else { c.dim }, c.hover, tip(s, "${NAVIGATORS[i]} Navigator", .Navigator(i.to_u8())), .Command(.Navigator(i.to_u8())))
@@ -35,8 +35,8 @@ pub fn navigator(s: State, c: Chrome, mut v: ui.View<Action>) {
         }
         if s.navigator == 0 {
             v.row("filter", ui.Box { w: .Fill, h: fixed(34.0) }) { mut v =>
-                rule(mut v, s, 0.0, 0.0, NAVIGATOR, 0.5, c.line)
-                field(mut v, c, 8.0, 6.0, NAVIGATOR - 17.0, 22.0, s.filter, "Filter", s.focus is .Filter)
+                rule(mut v, s, 0.0, 0.0, s.nav_width, 0.5, c.line)
+                field(mut v, c, 8.0, 6.0, s.nav_width - 17.0, 22.0, s.filter, "Filter", s.focus is .Filter)
                 v.col("glyph", ui.Box { w: fixed(30.0), h: .Fill, pad: ui.Insets { left: 13.0, top: 11.0 } }) { mut v => icon(mut v, "i", .Filter, 12.0, c.dim) }
             }
             v.on_click(.FocusOn(.Filter))
@@ -46,15 +46,15 @@ pub fn navigator(s: State, c: Chrome, mut v: ui.View<Action>) {
 
 priv fn empty(s: State, c: Chrome, text: str, mut v: ui.View<Action>) {
     v.stack("empty", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        write_center(mut v, 0.0, s.height * 0.5 - 110.0, NAVIGATOR, 24.0, text, c.faint, 15.0, 0)
+        write_center(mut v, 0.0, s.height * 0.5 - 110.0, s.nav_width, 24.0, text, c.faint, 15.0, 0)
         v.spacer("fill", .Fill, .Fill)
     }
 }
 
 /// Paints a selected row's highlight and returns the ink for its text.
-priv fn row_ink(c: Chrome, mut v: ui.View<Action>, on: bool) -> ui.Color {
+priv fn row_ink(s: State, c: Chrome, mut v: ui.View<Action>, on: bool) -> ui.Color {
     if !on { return c.text }
-    fill(mut v, 8.0, 0.0, NAVIGATOR - 17.0, ROW, c.row, 5.0)
+    fill(mut v, 8.0, 0.0, s.nav_width - 17.0, ROW, c.row, 5.0)
     WHITE
 }
 
@@ -104,13 +104,13 @@ priv fn project_tree(s: State, c: Chrome, mut v: ui.View<Action>) {
             let x = 44.0 + depth.to_f32() * 14.0
             let on = s.entries[i].path == current
             v.row_ix(i, ui.Box { w: .Fill, h: fixed(ROW) }) { mut v =>
-                let color = row_ink(c, mut v, on)
+                let color = row_ink(s, c, mut v, on)
                 if s.entries[i].is_dir { folder_icon(mut v, x, 5.0, 13.0, c.folder) } else { file_icon(mut v, x, 5.0, 14.0, s.langs, lang_for(s.langs, s.entries[i].path)) }
                 let font = ink(12.5, 0)
-                let name = fit(mut v, s.entries[i].name, NAVIGATOR - x - 48.0, font)
-                write(mut v, x + 21.0, 0.0, NAVIGATOR - x - 24.0, ROW, name, color, font)
+                let name = fit(mut v, s.entries[i].name, s.nav_width - x - 48.0, font)
+                write(mut v, x + 21.0, 0.0, s.nav_width - x - 24.0, ROW, name, color, font)
                 let changed = s.changes.find_index({ x => x.path == s.entries[i].path })
-                if changed is .Some(x) { write_right(mut v, NAVIGATOR - 40.0, 0.0, 24.0, ROW, s.changes[x].status, if on { WHITE } else { c.dim }, 11.0) }
+                if changed is .Some(x) { write_right(mut v, s.nav_width - 40.0, 0.0, 24.0, ROW, s.changes[x].status, if on { WHITE } else { c.dim }, 11.0) }
                 if s.entries[i].is_dir {
                     v.row("chevron", ui.Box { w: fixed(x - 5.0), h: .Fill, align: .Center, justify: .End }) { mut v =>
                         icon(mut v, "i", if s.entries[i].open { .ChevronDown } else { .ChevronRight }, 9.0, c.dim)
@@ -130,7 +130,7 @@ priv fn file_header(s: State, c: Chrome, path: str, count: u64, mut v: ui.View<A
     v.row_at("file", ix, ui.Box { w: .Fill, h: fixed(ROW) }) { mut v =>
         file_icon(mut v, 26.0, 5.0, 14.0, s.langs, lang_for(s.langs, path))
         write(mut v, 47.0, 0.0, 170.0, ROW, base_name(path), c.text, ink(12.5, 1))
-        write_right(mut v, NAVIGATOR - 60.0, 0.0, 42.0, ROW, "$count", c.dim, 11.0)
+        write_right(mut v, s.nav_width - 60.0, 0.0, 42.0, ROW, "$count", c.dim, 11.0)
         v.row("chevron", ui.Box { w: fixed(21.0), h: .Fill, align: .Center, justify: .End }) { mut v => icon(mut v, "i", .ChevronDown, 9.0, c.dim) }
     }
 }
@@ -162,7 +162,7 @@ priv fn issue_list(s: State, c: Chrome, mut v: ui.View<Action>) {
                     let k: u64 = 0
                     while k < words.len() {
                         let next = if head.is_empty() { words[k].clone() } else { "$head ${words[k]}" }
-                        if v.measure_text(next, font) > NAVIGATOR - 76.0 { break }
+                        if v.measure_text(next, font) > s.nav_width - 76.0 { break }
                         head = move next
                         k += 1
                     }
@@ -171,9 +171,9 @@ priv fn issue_list(s: State, c: Chrome, mut v: ui.View<Action>) {
                         tail = if tail.is_empty() { words[k].clone() } else { "$tail ${words[k]}" }
                         k += 1
                     }
-                    write(mut v, 60.0, 3.0, NAVIGATOR - 70.0, 15.0, head, c.text, font)
-                    let rest = fit(mut v, tail, NAVIGATOR - 76.0, font)
-                    write(mut v, 60.0, 18.0, NAVIGATOR - 70.0, 15.0, rest, c.dim, font)
+                    write(mut v, 60.0, 3.0, s.nav_width - 70.0, 15.0, head, c.text, font)
+                    let rest = fit(mut v, tail, s.nav_width - 76.0, font)
+                    write(mut v, 60.0, 18.0, s.nav_width - 70.0, 15.0, rest, c.dim, font)
                     v.spacer("pad", fixed(1.0), .Fill)
                 }
                 v.on_click(.OpenAt { path: paths[f].clone(), at: d.from })
@@ -187,7 +187,7 @@ priv fn issue_list(s: State, c: Chrome, mut v: ui.View<Action>) {
 priv fn search_results(s: State, c: Chrome, mut v: ui.View<Action>) {
     v.row("query", ui.Box { w: .Fill, h: fixed(58.0) }) { mut v =>
         write(mut v, 10.0, 6.0, 200.0, 16.0, "Text  ›  Containing", c.dim, ink(11.0, 1))
-        field(mut v, c, 8.0, 27.0, NAVIGATOR - 17.0, 22.0, s.search, "Find in project", s.focus is .Search)
+        field(mut v, c, 8.0, 27.0, s.nav_width - 17.0, 22.0, s.search, "Find in project", s.focus is .Search)
         v.col("glyph", ui.Box { w: fixed(30.0), h: .Fill, pad: ui.Insets { left: 14.0, top: 32.0 } }) { mut v => icon(mut v, "i", .Search, 12.0, c.dim) }
     }
     v.on_click(.FocusOn(.Search))
@@ -222,7 +222,7 @@ priv fn search_results(s: State, c: Chrome, mut v: ui.View<Action>) {
                     fill(mut v, 47.0 + a - 1.0, 2.5, b + 2.0, 15.0, tint(c.sidebar, ui.Color.srgb(255, 214, 10, 1.0), 0.3), 3.0)
                     write(mut v, 47.0, 0.0, a + 4.0, 20.0, before, c.dim, font)
                     write(mut v, 47.0 + a, 0.0, b + 4.0, 20.0, found, c.text, ink(11.5, 2))
-                    let rest = fit(mut v, hit[s.hits[k].to..].clone(), NAVIGATOR - 60.0 - a - b, font)
+                    let rest = fit(mut v, hit[s.hits[k].to..].clone(), s.nav_width - 60.0 - a - b, font)
                     write(mut v, 47.0 + a + b, 0.0, 200.0, 20.0, rest, c.dim, font)
                     v.spacer("pad", fixed(1.0), .Fill)
                 }
@@ -232,7 +232,7 @@ priv fn search_results(s: State, c: Chrome, mut v: ui.View<Action>) {
             i = n
         }
         if s.hits.is_empty() && !s.search.is_empty() {
-            v.row("none", ui.Box { w: .Fill, h: fixed(30.0) }) { mut v => write_center(mut v, 0.0, 8.0, NAVIGATOR, 20.0, "No Results for “${s.search}”", c.faint, 12.0, 0) }
+            v.row("none", ui.Box { w: .Fill, h: fixed(30.0) }) { mut v => write_center(mut v, 0.0, 8.0, s.nav_width, 20.0, "No Results for “${s.search}”", c.faint, 12.0, 0) }
         }
     }
     v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.ScrollList(dy)), _ => .Pass } }
@@ -251,7 +251,7 @@ priv fn test_list(s: State, c: Chrome, mut v: ui.View<Action>) {
             let i = tests[k]
             v.row_ix(i, ui.Box { w: .Fill, h: fixed(ROW) }) { mut v =>
                 badge(mut v, 26.0, 5.0, 14.0, s.index.rows[i].kind)
-                write(mut v, 47.0, 0.0, NAVIGATOR - 60.0, ROW, s.index.name(s.index.rows[i]), c.text, ink(12.5, 0))
+                write(mut v, 47.0, 0.0, s.nav_width - 60.0, ROW, s.index.name(s.index.rows[i]), c.text, ink(12.5, 0))
                 v.spacer("pad", fixed(1.0), .Fill)
             }
             v.on_click(.OpenAt { path: s.index.path(s.index.rows[i]), at: s.index.rows[i].at() })
@@ -270,9 +270,9 @@ priv fn change_list(s: State, c: Chrome, mut v: ui.View<Action>) {
 priv fn commit_box(s: State, c: Chrome, mut v: ui.View<Action>) {
     v.stack("commit", ui.Box { w: .Fill, h: fixed(COMMIT) }) { mut v =>
         let on = s.focus is .Message
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(8.0, 8.0, NAVIGATOR - 17.0, 34.0), fill: c.pill, radius: 6.0, border_w: if on { 1.5 } else { 0.0 }, border_color: c.accent })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(8.0, 8.0, s.nav_width - 17.0, 34.0), fill: c.pill, radius: 6.0, border_w: if on { 1.5 } else { 0.0 }, border_color: c.accent })
         let font = ink(12.0, 0)
-        if s.message.is_empty() { write(mut v, 16.0, 8.0, NAVIGATOR - 34.0, 34.0, "Commit message", c.faint, font) }
+        if s.message.is_empty() { write(mut v, 16.0, 8.0, s.nav_width - 34.0, 34.0, "Commit message", c.faint, font) }
         // The last two lines of a long message show.
         let lines = s.message.split("\n")
         let from = lines.len().saturating_sub(2)
@@ -281,8 +281,8 @@ priv fn commit_box(s: State, c: Chrome, mut v: ui.View<Action>) {
             let h: f32 = if lines.len() < 2 { 34.0 } else { 16.0 }
             // The end of a long line shows, where the typing is.
             let text = lines[i].clone()
-            while v.measure_text(text, font) > NAVIGATOR - 36.0 && !text.is_empty() { text = text[text.next_grapheme(0)..].clone() }
-            write(mut v, 16.0, y, NAVIGATOR - 32.0, h, text, c.text, font)
+            while v.measure_text(text, font) > s.nav_width - 36.0 && !text.is_empty() { text = text[text.next_grapheme(0)..].clone() }
+            write(mut v, 16.0, y, s.nav_width - 32.0, h, text, c.text, font)
             if on && i + 1 == lines.len() { fill(mut v, 17.0 + v.measure_text(text, font), y + h * 0.5 - 7.0, 1.0, 14.0, c.accent, 0.0) }
         }
         v.row("message", ui.Box { w: .Fill, h: fixed(44.0) }) { mut v => v.spacer("pad", .Fill, .Fill) }
@@ -319,10 +319,10 @@ priv fn mark_list(s: State, c: Chrome, bookmarks: bool, mut v: ui.View<Action>) 
                     let small = ink(11.0, 0)
                     let who = fit(mut v, by, 90.0, small)
                     let room = if who.is_empty() { 0.0 } else { v.measure_text(who, small) + 10.0 }
-                    let text = fit(mut v, words, NAVIGATOR - 116.0 - room, ink(12.0, 0))
-                    write(mut v, 72.0, 0.0, NAVIGATOR - 110.0 - room, ROW, text, c.text, ink(12.0, 0))
-                    if !who.is_empty() { write(mut v, NAVIGATOR - 38.0 - room, 0.0, room, ROW, who, c.agent, small) }
-                    if !bookmarks { fill(mut v, NAVIGATOR - 38.0, 7.0, 20.0, 10.0, if who.is_empty() { c.accent } else { c.agent }, 3.0) }
+                    let text = fit(mut v, words, s.nav_width - 116.0 - room, ink(12.0, 0))
+                    write(mut v, 72.0, 0.0, s.nav_width - 110.0 - room, ROW, text, c.text, ink(12.0, 0))
+                    if !who.is_empty() { write(mut v, s.nav_width - 38.0 - room, 0.0, room, ROW, who, c.agent, small) }
+                    if !bookmarks { fill(mut v, s.nav_width - 38.0, 7.0, 20.0, 10.0, if who.is_empty() { c.accent } else { c.agent }, 3.0) }
                     v.spacer("pad", fixed(1.0), .Fill)
                 }
                 v.on_click(.OpenAt { path: path.clone(), at: Pos { line, col: 0 } })
@@ -337,9 +337,9 @@ priv fn visitors(s: State, c: Chrome, mut v: ui.View<Action>) {
         let x = s.visits[i]
         v.row_at("visit", i, ui.Box { w: .Fill, h: fixed(40.0) }) { mut v =>
             fill(mut v, 14.0, 12.0, 16.0, 16.0, c.agent, 4.0)
-            let why = fit(mut v, if x.reason.is_empty() { x.by } else { "${x.by}: ${x.reason}" }, NAVIGATOR - 60.0, ink(12.5, 1))
-            write(mut v, 38.0, 5.0, NAVIGATOR - 50.0, 16.0, why, c.text, ink(12.5, 1))
-            write(mut v, 38.0, 20.0, NAVIGATOR - 50.0, 15.0, "${base_name(x.path)}:${x.line + 1}", c.dim, ink(11.0, 0))
+            let why = fit(mut v, if x.reason.is_empty() { x.by } else { "${x.by}: ${x.reason}" }, s.nav_width - 60.0, ink(12.5, 1))
+            write(mut v, 38.0, 5.0, s.nav_width - 50.0, 16.0, why, c.text, ink(12.5, 1))
+            write(mut v, 38.0, 20.0, s.nav_width - 50.0, 15.0, "${base_name(x.path)}:${x.line + 1}", c.dim, ink(11.0, 0))
             v.spacer("pad", fixed(1.0), .Fill)
         }
         v.on_click(.OpenAt { path: x.path.clone(), at: Pos { line: x.line, col: 0 } })
@@ -371,7 +371,7 @@ priv fn threads(s: State, c: Chrome, k: Session, mut v: ui.View<Action>) {
             v.row_at("thread", id, ui.Box { w: .Fill, h: fixed(ROW) }) { mut v =>
                 chevron(mut v, 16.0, ROW * 0.5 - 4.5, on, c.dim)
                 let title = if name.is_empty() { "Thread $id" } else { "Thread $id  $name" }
-                write(mut v, 32.0, 0.0, NAVIGATOR - 40.0, ROW, fit(mut v, title, NAVIGATOR - 46.0, ink(12.0, if on { 1 } else { 0 })), c.text, ink(12.0, if on { 1 } else { 0 }))
+                write(mut v, 32.0, 0.0, s.nav_width - 40.0, ROW, fit(mut v, title, s.nav_width - 46.0, ink(12.0, if on { 1 } else { 0 })), c.text, ink(12.0, if on { 1 } else { 0 }))
                 v.spacer("pad", fixed(1.0), .Fill)
             }
             v.on_click(.PickThread(id))
@@ -379,10 +379,10 @@ priv fn threads(s: State, c: Chrome, k: Session, mut v: ui.View<Action>) {
             for i in 0..k.frames.len() {
                 v.row_at("frame", i, ui.Box { w: .Fill, h: fixed(ROW) }) { mut v =>
                     let picked = i == k.frame
-                    let color = row_ink(c, mut v, picked)
+                    let color = row_ink(s, c, mut v, picked)
                     let known = !k.frames[i].path.is_empty()
                     write(mut v, 34.0, 0.0, 22.0, ROW, "$i", if picked { color } else { c.dim }, ink(11.0, 0))
-                    write(mut v, 56.0, 0.0, NAVIGATOR - 70.0, ROW, fit(mut v, k.frames[i].name, NAVIGATOR - 76.0, ink(12.5, 0)), if picked || known { color } else { c.faint }, ink(12.5, 0))
+                    write(mut v, 56.0, 0.0, s.nav_width - 70.0, ROW, fit(mut v, k.frames[i].name, s.nav_width - 76.0, ink(12.5, 0)), if picked || known { color } else { c.faint }, ink(12.5, 0))
                     v.spacer("pad", fixed(1.0), .Fill)
                 }
                 v.on_click(.PickFrame(i))
@@ -401,9 +401,9 @@ priv fn report_list(s: State, c: Chrome, mut v: ui.View<Action>) {
                 let ok = s.reports[i].ok
                 fill(mut v, 15.0, 11.0, 13.0, 13.0, if ok { c.ok } else { c.error }, 6.5)
                 write_center(mut v, 11.0, 11.0, 21.0, 13.0, if ok { "✓" } else { "×" }, WHITE, 9.5, 3)
-                let line = fit(mut v, s.reports[i].command, NAVIGATOR - 60.0, ink(12.5, 0))
-                write(mut v, 38.0, 3.0, NAVIGATOR - 50.0, 16.0, line, c.text, ink(12.5, 0))
-                write(mut v, 38.0, 18.0, NAVIGATOR - 50.0, 14.0, "${if ok { "Succeeded" } else { "Failed" }} at ${s.reports[i].at}", c.dim, ink(10.5, 0))
+                let line = fit(mut v, s.reports[i].command, s.nav_width - 60.0, ink(12.5, 0))
+                write(mut v, 38.0, 3.0, s.nav_width - 50.0, 16.0, line, c.text, ink(12.5, 0))
+                write(mut v, 38.0, 18.0, s.nav_width - 50.0, 14.0, "${if ok { "Succeeded" } else { "Failed" }} at ${s.reports[i].at}", c.dim, ink(10.5, 0))
                 v.spacer("pad", fixed(1.0), .Fill)
             }
             v.on_click(.ShowReport(i))
@@ -421,9 +421,9 @@ priv fn command_of(s: State, which: u64) -> str {
 
 pub fn inspector(s: State, c: Chrome, mut v: ui.View<Action>) {
     let bg = v.style(ui.Style { bg: .Some(c.panel) })
-    v.stack("inspector", ui.Box { w: fixed(INSPECTOR), h: .Fill, style: bg }) { mut v =>
+    v.stack("inspector", ui.Box { w: fixed(s.inspector_width), h: .Fill, style: bg }) { mut v =>
         rule(mut v, s, 0.0, 0.0, 0.5, s.height, c.line)
-        rule(mut v, s, 0.0, s.toolbar(), INSPECTOR, 0.5, c.line)
+        rule(mut v, s, 0.0, s.toolbar(), s.inspector_width, 0.5, c.line)
         if s.frame is .Window { write(mut v, 14.0, 0.0, 200.0, TOOLBAR, "File Inspector", c.text, ink(13.0, 2)) }
         let y = s.toolbar() + 10.0
         if s.doc() is .Some(d) {
@@ -445,17 +445,17 @@ pub fn inspector(s: State, c: Chrome, mut v: ui.View<Action>) {
                 for (label, value) in rows {
                     write_right(mut v, 0.0, y, 88.0, 20.0, label, c.dim, 11.5)
                     let font = ink(11.5, 0)
-                    let shown = fit(mut v, value, INSPECTOR - 116.0, font)
-                    fill(mut v, 96.0, y, INSPECTOR - 108.0, 20.0, c.pill, 5.0)
-                    write(mut v, 103.0, y, INSPECTOR - 116.0, 20.0, shown, c.text, font)
+                    let shown = fit(mut v, value, s.inspector_width - 116.0, font)
+                    fill(mut v, 96.0, y, s.inspector_width - 108.0, 20.0, c.pill, 5.0)
+                    write(mut v, 103.0, y, s.inspector_width - 116.0, 20.0, shown, c.text, font)
                     y += 25.0
                 }
                 y += 6.0
-                rule(mut v, s, 14.0, y, INSPECTOR - 28.0, 0.5, c.line)
+                rule(mut v, s, 14.0, y, s.inspector_width - 28.0, 0.5, c.line)
                 y += 10.0
             }
         } else {
-            write_center(mut v, 0.0, s.height * 0.5, INSPECTOR, 24.0, "No Selection", c.faint, 15.0, 0)
+            write_center(mut v, 0.0, s.height * 0.5, s.inspector_width, 24.0, "No Selection", c.faint, 15.0, 0)
         }
         v.spacer("fill", .Fill, .Fill)
     }
@@ -488,15 +488,15 @@ priv fn call_tree(s: State, c: Chrome, k: Calls, mut v: ui.View<Action>) {
             let x = 8.0 + lesser(n.depth, 9).to_f32() * 13.0
             v.row_at("call", n.id, ui.Box { w: .Fill, h: fixed(36.0), align: .Center, pad: ui.Insets { left: x }, style: v.style(ui.Style { hover_bg: .Some(c.hover) }) }) { mut v =>
                 badge(mut v, x + 20.0, 5.0, 14.0, n.kind)
-                write(mut v, x + 40.0, 3.0, NAVIGATOR - x - 46.0, 17.0, fit(mut v, n.name, NAVIGATOR - x - 54.0, ink(12.5, 0)), c.text, ink(12.5, 0))
-                write(mut v, x + 40.0, 18.0, NAVIGATOR - x - 46.0, 14.0, fit(mut v, "${s.relative(n.path)}:${n.at.line + 1}", NAVIGATOR - x - 54.0, ink(10.5, 0)), c.dim, ink(10.5, 0))
+                write(mut v, x + 40.0, 3.0, s.nav_width - x - 46.0, 17.0, fit(mut v, n.name, s.nav_width - x - 54.0, ink(12.5, 0)), c.text, ink(12.5, 0))
+                write(mut v, x + 40.0, 18.0, s.nav_width - x - 46.0, 14.0, fit(mut v, "${s.relative(n.path)}:${n.at.line + 1}", s.nav_width - x - 54.0, ink(10.5, 0)), c.dim, ink(10.5, 0))
                 let end = n.open && n.read && (rows[r] + 1 == k.nodes.len() || k.nodes[rows[r] + 1].depth <= n.depth)
                 if !end { icon_button(mut v, "open", if n.open { .ChevronDown } else { .ChevronRight }, 9.0, 16.0, 22.0, c.dim, c.hover, "Show or Hide Calls", .OpenCall(n.id)) }
             }
             v.on_click(.PickCall(n.id))
             v.describe(0, n.name)
         }
-        if k.nodes.is_empty() { v.row("none", ui.Box { w: .Fill, h: fixed(30.0) }) { mut v => write_center(mut v, 0.0, 8.0, NAVIGATOR, 20.0, "Asking the language server…", c.faint, 12.0, 0) } }
+        if k.nodes.is_empty() { v.row("none", ui.Box { w: .Fill, h: fixed(30.0) }) { mut v => write_center(mut v, 0.0, 8.0, s.nav_width, 20.0, "Asking the language server…", c.faint, 12.0, 0) } }
     }
     v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.ScrollList(dy)), _ => .Pass } }
 }
