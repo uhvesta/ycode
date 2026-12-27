@@ -92,8 +92,8 @@ show as a link with their description, and italics as a medium weight.
 
 ## Comments
 
-Select some text, in any file or on a Markdown page, and press the Comment button that comes up beside
-it, or ⌥⌘M. What you selected stays marked. The comment stays under its lines as the text moves, and
+Select some text in Markdown, as it is written or as it reads, and press the Comment button that comes up
+beside it, or ⌥⌘M. In a review, comment on any line. ⌥⌘M works in source code too, but nothing offers it there. What you selected stays marked. The comment stays under its lines as the text moves, and
 is kept outside the project until you delete it. The Comments tab lists them all, and ⌥⇧⌘C copies them with their code, to paste to an LLM. An agent
 can read them, and answer beside the code, with `ycode comments`.
 
@@ -172,7 +172,7 @@ are menus: a folder lists what is in it, and typing narrows the list.
 | ⌘0, ⌥⌘0, ⇧⌘Y | Show or hide the navigator, inspector, debug area |
 | ⌘F, ⌘G, ⇧⌘F | Find in the file, next match, find in the project |
 | ⌘L, ⌃⌘J, ⌃⌘←, ⌃⌘→ | Go to line, definition, back, forward |
-| Right-click, ⌘-click, ⌃⌘-click | A menu for a name (definition, callers, references…), or straight to its definition; where it is declared, its uses |
+| Right-click, ⌘-click, ⌃⌘-click | A menu for a name (definition, callers, references…) or for what is selected (find in the project, cut, copy, toggle comment), or straight to its definition; where it is declared, its uses |
 | Resting on a name | Its declaration, its documentation and where it is defined |
 | ⌃⇧⌘J, ⌃6 | Peek at a definition in place, jump to a symbol in the file |
 | In a peek | Right-click or ⌘-click a name, or click it and press ⌃⇧⌘J, to peek further; ⎋ goes back one, ⇧⎋ closes them all |

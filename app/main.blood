@@ -1402,6 +1402,9 @@ priv fn Driver.watch_buttons(mut d: Driver, mut h: Hinter, scene: ui.Scene<Actio
     .None
 }
 
+/// How long nothing has to be drawn before the window counts as still.
+priv const STILL: u64 = 2_500_000_000
+
 /// How long after a burst of work its memory goes back.
 priv const SETTLED: u64 = 1_500_000_000
 
@@ -1539,6 +1542,8 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { std.sys.Stdio, ui.WindowHo
     let look: Option<u64> = .None
     // What the state was when it was last drawn.
     let drawn: u64 = 0
+    // When that was, until the window's spare frames are let go of.
+    let moving: Option<u64> = .None
     loop {
         // Servers answer quickly after input, and rarely otherwise.
         let soon = d.store.pending() > 0 || !d.git.is_empty_linear() || !d.jobs.is_empty_linear() || !d.running.is_empty_linear() || !d.debuggers.is_empty_linear() || (!d.servers.is_empty_linear() && now() - active < 3_000_000_000)
@@ -1601,6 +1606,7 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { std.sys.Stdio, ui.WindowHo
                 }
                 .Draw { slot } => {
                     drawn = d.store.rev
+                    moving = .Some(now())
                     if move r.take_slot(slot) is .Some(lw) {
                         defer r.restore_slot(slot, move lw)
                         if measured { draw(d.store.state, mut lw.session.scene.draft) }
@@ -1656,6 +1662,7 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { std.sys.Stdio, ui.WindowHo
         if worked && !works { quiet = .Some(now() + SETTLED) }
         worked = works
         if !works && quiet is .Some(at) && now() >= at { quiet = .None; d.remember_symbols(); d.store.state.index.trim(); ts.tidy() }
+        if moving is .Some(at) && now() >= at + STILL { moving = .None; ts.rest() }
         look = d.watch_mouse(mut mouser, now())
         if move r.take_slot(0) is .Some(lw) {
             defer r.restore_slot(0, move lw)

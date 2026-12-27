@@ -898,3 +898,60 @@ void yc_ts_tidy(void) {
     pthread_t thread;
     if (pthread_create(&thread, NULL, give_back, NULL) == 0) pthread_detach(thread);
 }
+
+#if defined(__APPLE__)
+#include <dlfcn.h>
+typedef struct { double w, h; } Size;
+typedef void *(*Send)(void *, void *);
+typedef void *(*SendAt)(void *, void *, unsigned long);
+typedef signed char (*SendIs)(void *, void *, void *);
+typedef unsigned long (*SendCount)(void *, void *);
+typedef Size (*SendSize)(void *, void *);
+typedef void (*SendSet)(void *, void *, Size);
+typedef void (*SendFlag)(void *, void *, signed char);
+
+static void *g_send;
+static void *(*g_sel)(const char *);
+
+static void rest_view(void *view, void *metal, int depth) {
+    if (!view || depth > 6) return;
+    void *layer = ((Send)g_send)(view, g_sel("layer"));
+    if (layer && ((SendIs)g_send)(layer, g_sel("isKindOfClass:"), metal)) {
+        Size size = ((SendSize)g_send)(layer, g_sel("drawableSize"));
+        if (size.w > 2 && size.h > 2) {
+            // The layer lets go of the frames it keeps for later when their size changes.
+            Size other = { size.w - 1, size.h };
+            ((SendSet)g_send)(layer, g_sel("setDrawableSize:"), other);
+            ((SendSet)g_send)(layer, g_sel("setDrawableSize:"), size);
+        }
+    }
+    void *views = ((Send)g_send)(view, g_sel("subviews"));
+    unsigned long n = views ? ((SendCount)g_send)(views, g_sel("count")) : 0;
+    for (unsigned long i = 0; i < n; i++) rest_view(((SendAt)g_send)(views, g_sel("objectAtIndex:"), i), metal, depth + 1);
+}
+#endif
+
+// A Mac window keeps three frames as large as itself, 24 MB each on a big Retina screen. This lets
+// go of those that aren't on the screen; the next one to be drawn makes its own. For the main
+// thread, when nothing has moved for a while.
+void yc_ts_rest(void) {
+#if defined(__APPLE__)
+    if (!g_send) {
+        g_sel = (void *(*)(const char *))dlsym(RTLD_DEFAULT, "sel_registerName");
+        g_send = dlsym(RTLD_DEFAULT, "objc_msgSend");
+    }
+    void *(*class_of)(const char *) = (void *(*)(const char *))dlsym(RTLD_DEFAULT, "objc_getClass");
+    if (!g_send || !g_sel || !class_of) return;
+    void *metal = class_of("CAMetalLayer"), *app = class_of("NSApplication"), *move = class_of("CATransaction");
+    if (!metal || !app || !move) return;
+    ((Send)g_send)(move, g_sel("begin"));
+    ((SendFlag)g_send)(move, g_sel("setDisableActions:"), 1);
+    void *windows = ((Send)g_send)(((Send)g_send)(app, g_sel("sharedApplication")), g_sel("windows"));
+    unsigned long n = windows ? ((SendCount)g_send)(windows, g_sel("count")) : 0;
+    for (unsigned long i = 0; i < n; i++) {
+        void *window = ((SendAt)g_send)(windows, g_sel("objectAtIndex:"), i);
+        rest_view(((Send)g_send)(window, g_sel("contentView")), metal, 0);
+    }
+    ((Send)g_send)(move, g_sel("commit"));
+#endif
+}
