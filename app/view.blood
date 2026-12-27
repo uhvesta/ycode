@@ -261,7 +261,18 @@ priv fn jump_bar(s: State, c: Chrome, mut v: ui.View<Action>) {
             crumbs.push((to, x, .Some(s.root.clone())))
             let folder = s.root.clone()
             let parts = s.relative(d.path).split("/")
+            let named = State.enclosing(d)
+            // A long path leaves out its first folders, so that its end is in sight.
+            let font = ink(11.5, 0)
+            let wide = if named.is_empty() { v.measure_text("No Selection", font) + 20.0 } else { 0.0 }
+            for k in named { wide += v.measure_text(d.symbols[k].name, font) + 37.0 }
+            let widths: Vec<f32> = []
+            for p in parts { let w = v.measure_text(p, font) + 37.0; widths.push(w); wide += w }
+            let skip: u64 = 0
+            while skip + 1 < parts.len() && x + wide > s.editor_width() - 150.0 { wide -= widths[skip]; skip += 1 }
+            if skip > 0 { write(mut v, x, 0.0, 14.0, JUMP, "…", c.dim, font); write(mut v, x + 17.0, 0.0, 10.0, JUMP - 1.0, "›", c.faint, ink(13.0, 0)); x += 30.0 }
             for i in 0..parts.len() {
+                if i < skip { folder = "$folder/${parts[i]}"; continue }
                 to = x
                 // The file shows what it is among.
                 if i + 1 < parts.len() { folder = "$folder/${parts[i]}" }
@@ -269,7 +280,6 @@ priv fn jump_bar(s: State, c: Chrome, mut v: ui.View<Action>) {
                 x = crumb(c, mut v, x + 17.0, parts[i], false)
                 crumbs.push((to, x, .Some(folder.clone())))
             }
-            let named = State.enclosing(d)
             for k in 0..named.len() {
                 let sym = d.symbols[named[k]].clone()
                 badge(mut v, x, 8.0, 12.0, sym.kind)

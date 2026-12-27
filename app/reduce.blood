@@ -125,7 +125,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             let to = if by < 0.0 { s.docs[i].across.saturating_sub(step) } else { s.docs[i].across + step }
             s.docs[i].across = lesser(to, (widest + 4).saturating_sub(s.columns()))
         }
-        .ScrollTree(dy) => s.tree_scroll = clamp_scroll(s.tree_scroll + dy, s.visible_entries().len().to_f32() * ROW, s.height - s.toolbar() - 70.0)
+        .ScrollTree(dy) => s.tree_scroll = clamp_scroll(s.tree_scroll + dy, s.tree_height(), s.tree_room())
         .ScrollConsole(dy) => s.console_scroll = clamp_scroll(s.console_scroll + dy, s.console.len().to_f32() * 17.0 + 12.0, s.console_room())
         .SelectTab(i) => {
             // A second click keeps the tab.
@@ -824,9 +824,16 @@ priv fn context_menu(mut s: State, at: Pos, x: f32, y: f32) {
     s.menu = .None
     if !picked || s.docs[i].buffer.word_at(from) == (from, to) { code_menu(mut s) }
     let rows: Vec<MenuRow> = match s.menu { .Some(m) => m.rows.clone(), .None => [] }
-    let more: Vec<(str, Cmd)> = if rows.is_empty() { [("Comment on This…", .Remark)] } else { [] }
-    if picked { more.push(("Cut", .Cut)); more.push(("Copy", .Copy)) }
+    // What is written about code belongs in a review, and what is written about prose here.
+    let more: Vec<(str, Cmd)> = if rows.is_empty() && s.is_prose() { [("Comment on This…", .Remark)] } else { [] }
+    if picked {
+        if from.line == to.line { more.push(("Find in Project", .FindSelected)) }
+        more.push(("Cut", .Cut))
+        more.push(("Copy", .Copy))
+    }
     more.push(("Paste", .Paste))
+    if rows.is_empty() && !picked { more.push(("Select All", .SelectAll)); more.push(("Toggle Breakpoint", .Breakpoint)) }
+    if !s.is_prose() { more.push(("Toggle Comment", .Comment)) }
     for (title, cmd) in more { rows.push(MenuRow { title: title.clone(), detail: label_for(s.keymap, cmd), does: .Run(cmd) }) }
     s.menu = .Some(CodeMenu { at, rows, by: .Some(s.in_window(x, y)) })
 }
@@ -847,7 +854,7 @@ priv fn code_menu(mut s: State) {
     if here is .None { offers.push(("Find References", .References)) }
     offers.push(("Rename…", .Rename))
     offers.push(("Fold", .Fold))
-    offers.push(("Comment on This…", .Remark))
+    if s.is_prose() { offers.push(("Comment on This…", .Remark)) }
     for (title, cmd) in offers { rows.push(MenuRow { title: title.clone(), detail: label_for(s.keymap, cmd), does: .Run(cmd) }) }
     s.menu = .Some(CodeMenu { at: s.docs[i].buffer.cursor, rows })
 }
@@ -1034,7 +1041,7 @@ priv fn pointer(mut s: State, press: Press, x: f32, y: f32, mut fx: tca.Effect<A
             s.docs[i].buffer.place(at, true)
             show_caret(mut s)
         }
-        .Up => { s.offer = s.dragging && s.docs[i].buffer.has_selection(); s.dragging = false }
+        .Up => { s.offer = s.dragging && s.is_prose() && s.docs[i].buffer.has_selection(); s.dragging = false }
     }
 }
 
@@ -1506,9 +1513,9 @@ priv fn reveal(mut s: State) {
     let rows = s.visible_entries()
     for i in 0..rows.len() {
         if s.entries[rows[i]].path == path {
-            let room = s.height - s.toolbar() - 70.0
-            let y = i.to_f32() * ROW
-            if y < s.tree_scroll || y > s.tree_scroll + room - ROW { s.tree_scroll = clamp_scroll(y - room * 0.5, rows.len().to_f32() * ROW, room) }
+            let room = s.tree_room()
+            let y = LIST_PAD + (i + 1).to_f32() * ROW
+            if y < s.tree_scroll || y > s.tree_scroll + room - ROW { s.tree_scroll = clamp_scroll(y - room * 0.5, s.tree_height(), room) }
         }
     }
 }
@@ -1811,6 +1818,15 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
         .FindSelection => if has_doc {
             s.find = .Some(Find { needle: s.docs[s.active].buffer.selected() })
             refresh_find(mut s)
+        }
+        .FindSelected => if has_doc {
+            let d = s.docs[s.active].buffer
+            s.search = if d.has_selection() { d.selected() } else { d.word() }
+            s.calls = .None
+            s.show_navigator = true
+            s.navigator = 3
+            s.list_scroll = 0.0
+            fx.run(.Search(s.search.clone()))
         }
         .FindInProject => {
             s.calls = .None

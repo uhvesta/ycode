@@ -38,7 +38,7 @@ pub fn Embedded.open(o: Options) -> Embedded needs { std.sys.Clock, ui.WindowHos
 priv fn surface(mut s: State) -> (ui.Window, ui.Scene<Action>) needs { ui.WindowHost } {
     let sh = ui.Window.open(s.width, s.height, "ycode", if s.colors().dark { .Dark } else { .Light }, .Headless {})
     s.advance = code_font(mut sh).1
-    (move sh, ui.Scene.open<Action>(2048, s.width, s.height))
+    (move sh, ui.Scene.open<Action>(NODES, s.width, s.height))
 }
 
 /// Runs `work` on the driver, then notes what the host should hear about.

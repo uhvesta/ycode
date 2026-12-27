@@ -390,7 +390,7 @@ test "a class with a constructor is a type of the project, and access stands out
         both.push(std.bytes.of_str("Account"), .Class, 0, 6)
         both.push(std.bytes.of_str("Account"), .Method, 1, 2)
         index.take(both)
-        assert index.declares("Account") == 3
+        assert index.declares("Account", 4) == 3
         let lines: Vec<str> = ["public final class Savings extends Account {", "  private static int n;", "}"]
         let spans = x.read(langs[java], lines, index).0
         assert tok_at(lines, spans, 0, "Account") == T_TYPE && tok_at(lines, spans, 0, "public") == T_KEYWORD && tok_at(lines, spans, 0, "final") == T_ATTRIBUTE
@@ -991,11 +991,11 @@ test "a name's own declaration offers its uses, not a jump to itself" {
     let st = opened("enum Run {\n    Ready,\n}\nfn go() {\n    let x = Run.Ready\n    go()\n}")
     st.state.docs[0].symbols = [Symbol { name: "Run", kind: .Enum, at: Pos { line: 0, col: 5 } }, Symbol { name: "Ready", kind: .Case, at: Pos { line: 1, col: 4 } }, Symbol { name: "go", kind: .Function, at: Pos { line: 3, col: 3 } }]
     let cases: Vec<(u64, u64, str)> = [
-        (1, 6, "Find References|Show Quick Help|Rename…|Fold|Comment on This…"),
-        (3, 4, "Find References|Show Callers…|Show Quick Help|Rename…|Fold|Comment on This…"),
-        (4, 8, "Find References|Show Quick Help|Rename…|Fold|Comment on This…"),
-        (4, 18, "Jump to Definition|Peek Definition|Show Quick Help|Find References|Rename…|Fold|Comment on This…"),
-        (5, 5, "Jump to Definition|Peek Definition|Show Callers…|Show Quick Help|Find References|Rename…|Fold|Comment on This…"),
+        (1, 6, "Find References|Show Quick Help|Rename…|Fold"),
+        (3, 4, "Find References|Show Callers…|Show Quick Help|Rename…|Fold"),
+        (4, 8, "Find References|Show Quick Help|Rename…|Fold"),
+        (4, 18, "Jump to Definition|Peek Definition|Show Quick Help|Find References|Rename…|Fold"),
+        (5, 5, "Jump to Definition|Peek Definition|Show Callers…|Show Quick Help|Find References|Rename…|Fold"),
     ]
     for (line, col, want) in cases {
         st.state.docs[0].buffer.place(Pos { line, col }, false)
@@ -1176,7 +1176,7 @@ test "the index keeps each file's symbols and what the project declares" {
     let shown: Vec<str> = []
     for r in x.rows { if x.fits("q p")[r.name.to_u64()] { shown.push(x.name(r)) } }
     assert shown == ["Queue.push"] && x.fits("r")[x.rows[0].name.to_u64()] && !x.fits("pq")[x.rows[1].name.to_u64()]
-    assert x.declares("Run") == 3 && x.declares("push") == 2 && x.declares("Queue.push") == 0 && x.declares("pop") == 0
+    assert x.declares("Run", 2) == 3 && x.declares("push", 2) == 2 && x.declares("Queue.push", 2) == 0 && x.declares("pop", 2) == 0
     let called = x.called("push")
     assert called.contains(x.rows[1].name) && !called.contains(x.rows[0].name)
     let again = Batch {}
@@ -1522,19 +1522,45 @@ test "a right click offers what a command-click does and the clipboard, and keep
     let low = 1.5 * st.state.line_height()
     st.send(.Editor { press: .Down { clicks: 1, how: .Context }, x, y: 5.0 })
     st.send(.Editor { press: .Up, x, y: 5.0 })
-    assert titles(st.state) == "Jump to Definition|Peek Definition|Show Quick Help|Find References|Rename…|Fold|Comment on This…|Paste"
+    assert titles(st.state) == "Jump to Definition|Peek Definition|Show Quick Help|Find References|Rename…|Fold|Paste|Toggle Comment"
     assert st.state.docs[0].buffer.cursor == (Pos { line: 0, col: 7 }) && !st.state.dragging
     // Where there is no name.
     st.send(.Editor { press: .Down { clicks: 1, how: .Context }, x, y: low })
-    assert titles(st.state) == "Comment on This…|Paste"
+    assert titles(st.state) == "Paste|Select All|Toggle Breakpoint|Toggle Comment"
     // In a selection it stays, and outside it goes.
     st.state.docs[0].buffer.anchor = Pos { line: 0, col: 2 }
     st.state.docs[0].buffer.cursor = Pos { line: 0, col: 9 }
     st.send(.Editor { press: .Down { clicks: 1, how: .Context }, x, y: 5.0 })
-    assert titles(st.state) == "Comment on This…|Cut|Copy|Paste" && st.state.docs[0].buffer.selected() == "pha bet"
+    assert titles(st.state) == "Find in Project|Cut|Copy|Paste|Toggle Comment" && st.state.docs[0].buffer.selected() == "pha bet"
     st.send(.Editor { press: .Down { clicks: 1, how: .Context }, x, y: low })
     assert !st.state.docs[0].buffer.has_selection()
     // The gutter's breakpoints are for the left button.
     st.send(.Editor { press: .Down { clicks: 1, how: .Context }, x: 2.0, y: 5.0 })
     assert st.state.menu is .None && st.state.docs[0].breakpoints.is_empty()
+}
+
+test "places to fill in, paths and directives have colours, and a name keeps to its own language" {
+    provide { ts.Sys, std.sys.Host } {
+        let x = Syntax.new("resources")
+        let langs = (try parse_languages((try std.sys.Fs.read_text("resources/languages.json")).ok() ?? "")).ok() ?? []
+        let index = Index.new()
+        let other = Batch {}
+        other.open("a.go")
+        other.push(std.bytes.of_str("greet"), .Function, 0, 0)
+        index.take(other)
+        let rust: Vec<str> = ["fn main() {", "    println!(\"on {} {{x}} {:>4}\", std::env::consts::OS);", "}"]
+        let r = x.read(langs[lang_for(langs, "a.rs") ?? 0], rust, index).0
+        assert tok_at(rust, r, 1, "{}") == T_CHARACTER && tok_at(rust, r, 1, "{:>4}") == T_CHARACTER && tok_at(rust, r, 1, "{{x") == T_STRING
+        assert tok_at(rust, r, 1, "std") == T_TYPE_SYSTEM && tok_at(rust, r, 1, "consts") == T_TYPE_SYSTEM && tok_at(rust, r, 1, "OS") == T_CONST
+        let swift: Vec<str> = ["#if os(Linux)", "greet()", "#endif", "let s = String(format: \"at %@ %02d%%\", a)"]
+        let w = x.read(langs[lang_for(langs, "a.swift") ?? 0], swift, index).0
+        assert tok_at(swift, w, 0, "#if") == T_PREPROCESSOR && tok_at(swift, w, 0, "Linux") == T_PREPROCESSOR && tok_at(swift, w, 2, "#endif") == T_PREPROCESSOR
+        assert tok_at(swift, w, 1, "greet") == T_FUNC_SYSTEM && tok_at(swift, w, 3, "%@") == T_CHARACTER && tok_at(swift, w, 3, "%02d") == T_CHARACTER && tok_at(swift, w, 3, "%%") == T_STRING
+        let go: Vec<str> = ["package a", "func b() {", "  greet()", "  fmt.Printf(\"%s\", 1)", "}"]
+        let g = x.read(langs[lang_for(langs, "b.go") ?? 0], go, index).0
+        assert tok_at(go, g, 2, "greet") == T_FUNC && tok_at(go, g, 3, "%s") == T_CHARACTER
+        let page: Vec<str> = ["const a = <div id=\"b\"><Row n={1} /></div>;"]
+        let p = x.read(langs[lang_for(langs, "a.tsx") ?? 0], page, index).0
+        assert tok_at(page, p, 0, "div") == T_KEYWORD && tok_at(page, p, 0, "Row") == T_TYPE_SYSTEM && tok_at(page, p, 0, "const") == T_KEYWORD
+    }
 }

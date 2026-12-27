@@ -14,6 +14,35 @@ priv struct Meaning {
     /// The name is the last part of a quoted path.
     path: bool = false
     skip: bool = false
+    /// The text has places to fill in, as `{}` or as `%s`.
+    holes: Holes = .None
+}
+
+@derive(Copy, Eq)
+priv enum Holes { None, Braces, Percent }
+
+/// Colours the places to fill in of `text`, which stands at `at` in `toks`.
+priv fn fill_holes(text: [u8], how: Holes, at: u64, mut toks: Vec<u8>, from: u64) {
+    let i: u64 = 0
+    let n = text.len()
+    while i < n {
+        let end = i
+        if how is .Braces && text[i] == '{' {
+            if i + 1 < n && text[i + 1] == '{' { i += 2; continue }
+            end = i + 1
+            while end < n && text[end] != '}' && text[end] != '{' && text[end] != '"' && text[end] != '\n' { end += 1 }
+            end = if end < n && text[end] == '}' { end + 1 } else { i }
+        } else if how is .Percent && text[i] == '%' {
+            if i + 1 < n && text[i + 1] == '%' { i += 2; continue }
+            end = i + 1
+            // Flags, a width, a precision and a length, and then what it is.
+            while end < n && (text[end] >= '0' && text[end] <= '9' || text[end] == '.' || text[end] == '-' || text[end] == '+' || text[end] == '#' || text[end] == '*' || text[end] == '$' || text[end] == 'l' || text[end] == 'h' || text[end] == 'z') { end += 1 }
+            end = if end < n && (text[end] | 32 >= 'a' && text[end] | 32 <= 'z' || text[end] == '@') { end + 1 } else { i }
+        }
+        if end == i { i += 1; continue }
+        for k in i..end { if at + k >= from && at + k - from < toks.len() { toks[at + k - from] = T_CHARACTER } }
+        i = end
+    }
 }
 
 priv fn meaning_of(name: str) -> Meaning {
@@ -30,6 +59,7 @@ priv fn meaning_of(name: str) -> Meaning {
         ("decl.func", Meaning { tok: T_DECL_OTHER, symbol: .Some(.Function) }), ("decl.method", Meaning { tok: T_DECL_OTHER, symbol: .Some(.Method) }),
         ("decl.prop", Meaning { tok: T_DECL_OTHER, symbol: .Some(.Property) }), ("decl.case", Meaning { tok: T_DECL_OTHER, symbol: .Some(.Case) }),
         ("decl.const", Meaning { tok: T_DECL_OTHER, symbol: .Some(.Constant) }), ("decl.target", Meaning { tok: T_STRING, symbol: .Some(.Target) }),
+        ("holes.braces", Meaning { tok: T_STRING, holes: .Braces }), ("holes.percent", Meaning { tok: T_STRING, holes: .Percent }),
         ("module", Meaning { tok: T_TYPE_SYSTEM, lookup: 3 }), ("field", Meaning { tok: T_VAR, lookup: 4 }),
         ("module.name", Meaning { tok: T_PLAIN, defines: MODULE }), ("module.path", Meaning { tok: T_PLAIN, defines: MODULE, path: true }),
         ("field.name", Meaning { tok: T_PLAIN, defines: FIELD }), ("local.name", Meaning { tok: T_PLAIN, defines: LOCAL }),
@@ -185,6 +215,11 @@ priv fn Syntax.need(mut x: Syntax, lang: Lang, ms: u32) -> u64 needs { ts.Sys, s
     if at is .Some(i) { return i }
     let coming: Option<ts.Grammar> = .None
     let query = (try std.sys.Fs.read_text("${x.resources}/queries/${lang.query}.scm")).ok()
+    // One that starts with `;+ NAME` adds to another.
+    if query is .Some(q) && q.starts_with(";+ ") {
+        let first = q.split("\n")[0].clone()
+        if (try std.sys.Fs.read_text("${x.resources}/queries/${first[3..].trim()}.scm")).ok() is .Some(under) { query = .Some("$under\n$q") }
+    }
     match query {
         .Some(q) => {
             let path = "${x.resources}/grammars/${lang.grammar}${library_suffix()}"
@@ -427,6 +462,7 @@ priv fn Syntax.paint(mut x: Syntax, lang: Lang, t: ts.Held, lines: Vec<str>, had
     let base = starts[from]
     let end = if to < starts.len() { starts[to] } else { bytes.len() }
     let toks = Vec.filled<u8>(end - base, T_PLAIN)
+    let kin = family(lang.query)
     for c in caps {
         let m = x.loaded[at].meanings[c.name.to_u64()]
         if m.skip || m.defines > 0 { continue }
@@ -436,8 +472,9 @@ priv fn Syntax.paint(mut x: Syntax, lang: Lang, t: ts.Held, lines: Vec<str>, had
         if m.lookup > 2 {
             if !meant.has(bytes[a..b], m.lookup) { continue }
         } else if m.lookup > 0 {
-            if index.declares(bytes[a..b]) & m.lookup == 0 { tok = if m.lookup == 1 { T_TYPE_SYSTEM } else { T_FUNC_SYSTEM } }
+            if index.declares(bytes[a..b], kin) & m.lookup == 0 { tok = if m.lookup == 1 { T_TYPE_SYSTEM } else { T_FUNC_SYSTEM } }
         }
+        if m.holes != .None { fill_holes(bytes[a..b], m.holes, a, mut toks, base); continue }
         // A long comment can start above these rows and end below them.
         // `fn Queue.push` declares all of `Queue.push`; its first word alone is captured.
         if m.symbol is .Some(.Function) {

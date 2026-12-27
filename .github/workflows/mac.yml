@@ -118,6 +118,11 @@ jobs:
           pid=$(pgrep -x ycode-bin | head -1)
           footprint "$pid" | head -40 || true
           ps -o rss=,time= -p "$pid"; sleep 10; ps -o rss=,time= -p "$pid"
+          # The same for a big project in a big window: 4,500 files.
+          osascript -e 'quit app "ycode"' || true; sleep 2; pkill -x ycode-bin || true
+          big=$RUNNER_TEMP/big; for a in $(seq 45); do mkdir -p "$big/crate$a/src"; for b in $(seq 100); do sed "s/Cache/Cache${a}x$b/g; s/fn /fn m${a}x${b}_/" samples/ember/src/cache.rs > "$big/crate$a/src/m$b.rs"; done; done
+          open -n -a /Applications/ycode.app --args --size 1800x1000 "$big"; sleep 20
+          pid=$(pgrep -x ycode-bin | head -1); echo "A big project"; footprint "$pid" | head -14 || true
           bin=$(ps -o comm= -p "$pid"); "$bin" --bench app/view.blood "$PWD" || true
           if ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -i ycode; then exit 1; fi
       - uses: actions/upload-artifact@v4

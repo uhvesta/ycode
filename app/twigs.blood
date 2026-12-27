@@ -254,9 +254,9 @@ pub fn twig_list(s: State, c: Chrome, mut v: ui.View<Action>) {
     let hunk: Option<(u64, u64)> = .None
     if on_files && s.review is .Some(r) && !r.files.is_empty() { at = .Some(r.file); hunk = r.hunk_at(r.eye(s.editor_height())) }
     let working = match s.review { .Some(r) => r.source is .Working, .None => true }
-    v.col("changes", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }), pad: ui.Insets { top: 6.0 } }) { mut v =>
-        for i in 0..s.twigs.len() {
-            if !s.lists(i.to_f32() * TWIG, TWIG) { continue }
+    let (first, top) = first_of(s.list_scroll, TWIG, LIST_PAD)
+    rolling(mut v, "changes", first, top, s.twigs.len()) { mut v =>
+        for i in first..lesser(s.twigs.len(), first + s.fits(TWIG)) {
             let t = s.twigs[i].clone()
             let x = 10.0 + t.depth.to_f32() * 12.0
             let plain = t.what is .Pulls | .Title

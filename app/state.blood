@@ -875,8 +875,21 @@ pub fn State.list_height(s: State) -> f32 {
     0.0
 }
 
+/// How many parts of the window there is room for from the start. More make their own, and each takes
+/// about 10 KB whether it is used or not.
+pub const NODES: u64 = 256
+
+/// The room over the first row of a list at the left.
+pub const LIST_PAD: f32 = 6.0
+
+pub fn State.tree_height(s: State) -> f32 { LIST_PAD * 2.0 + (s.visible_entries().len() + 1).to_f32() * ROW }
+pub fn State.tree_room(s: State) -> f32 { s.height - s.toolbar() - 62.0 }
+
+/// Whether the front file is text to read, such as Markdown, and not code.
+pub fn State.is_prose(s: State) -> bool { match s.lang() { .Some(l) => l.prose, .None => false } }
+
 /// Whether a row of a navigator's list, `y` points down and `h` tall, is in sight.
-pub fn State.lists(s: State, y: f32, h: f32) -> bool { y + h > s.list_scroll + 0.5 && y < s.list_scroll + s.height }
+pub fn State.lists(s: State, y: f32, h: f32) -> bool { y + h > s.list_scroll && y < s.list_scroll + s.height }
 
 /// A function whose name starts with `test`, in any case.
 pub fn is_test(x: Index, s: Listed) -> bool {

@@ -35,3 +35,4 @@
 (method_declaration receiver: (parameter_list (parameter_declaration name: (identifier) @quiet)))
 ((identifier) @quiet (#eq? @quiet "err"))
 (if_statement "if" @quiet condition: (binary_expression left: (identifier) @_e "!=" @quiet right: (nil) @quiet) (#eq? @_e "err"))
+((call_expression function: [(identifier) @_f (selector_expression field: (field_identifier) @_f)] arguments: (argument_list [(interpreted_string_literal) (raw_string_literal)] @holes.percent)) (#match? @_f "f$"))

@@ -617,13 +617,14 @@ pub fn terminals_beside(s: State, c: Chrome, mut v: ui.View<Action>) {
 priv fn problems(s: State, c: Chrome, mut v: ui.View<Action>) {
     let w = s.editor_width()
     let h = s.low_inside()
-    v.col("problems", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: 4.0 }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+    let (skip, top) = first_of(s.problem_scroll, PROBLEM_ROW, 4.0)
+    let total: u64 = 0
+    for list in s.diagnostics.values_view() { total += list.len() + 1 }
+    rolling(mut v, "problems", skip, top, total) { mut v =>
         if s.diagnostics.len() == 0 { write(mut v, 16.0, 8.0, w - 30.0, 20.0, "No problems have been found in the project.", c.dim, ink(12.0, 0)) }
         let paths = s.diagnostics.keys_view()
         let lists = s.diagnostics.values_view()
-        // Whole rows, from the one that is scrolled to.
-        let skip = (s.problem_scroll / PROBLEM_ROW).to_u64()
-        let room = (h / PROBLEM_ROW).to_u64() + 1
+        let room = (h / PROBLEM_ROW).to_u64() + 2
         let k: u64 = 0
         for f in 0..paths.len() {
             for i in 0..lists[f].len() + 1 {
@@ -637,7 +638,6 @@ priv fn problems(s: State, c: Chrome, mut v: ui.View<Action>) {
                 v.describe(0, if i == 0 { base_name(paths[f]) } else { lists[f][i - 1].message.clone() })
             }
         }
-        v.spacer("fill", .Fill, .Fill)
     }
     v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.ScrollProblems(dy)), _ => .Pass } }
 }

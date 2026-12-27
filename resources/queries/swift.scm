@@ -17,6 +17,7 @@
 (call_expression (navigation_expression (navigation_suffix (simple_identifier) @func)))
 ((call_expression (simple_identifier) @type) (#match? @type "^[A-Z]"))
 ((call_expression (simple_identifier) @type.builtin) (#any-of? @type.builtin "Task" "URLSession" "JSONDecoder" "Date" "UUID" "ContinuousClock" "Set" "Array"))
+((call_expression (simple_identifier) @func.builtin) (#any-of? @func.builtin "print" "debugPrint" "dump" "fatalError" "precondition" "preconditionFailure" "assert" "assertionFailure" "min" "max" "abs" "zip" "stride" "type" "swap" "sequence" "withCheckedContinuation" "withCheckedThrowingContinuation" "withTaskGroup" "withThrowingTaskGroup" "exit" "sleep"))
 (value_argument name: (value_argument_label (simple_identifier) @func))
 (attribute) @attribute
 (_ "func" . (simple_identifier) @decl.func)
@@ -32,3 +33,12 @@
 (enum_entry name: (simple_identifier) @decl.case)
 
 ((call_expression (simple_identifier) @keyword) (#eq? @keyword "defer"))
+(prefix_expression operation: "." target: (simple_identifier) @prop)
+(availability_condition ["#" "available"] @keyword)
+(special_literal) @preprocessor
+(directive) @preprocessor
+(directive (simple_identifier) @preprocessor)
+((call_expression (call_suffix (value_arguments (value_argument name: (value_argument_label (simple_identifier) @_l) value: (line_string_literal) @holes.percent)))) (#eq? @_l "format"))
+; What it throws, when it says so, has no word of its own in the tree.
+(throws_clause) @keyword
+(throws_clause ["(" ")"] @plain)

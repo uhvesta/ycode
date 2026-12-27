@@ -63,6 +63,8 @@ pub enum Cmd {
     FindPrev
     FindSelection
     FindInProject
+    /// Looks through the project for what is selected, or the name at the caret.
+    FindSelected
     FilterNavigator
     Complete
     Escape
@@ -166,7 +168,7 @@ pub fn commands() -> Vec<Command> {
         ("move_up", "Move Line Up", .MoveUp), ("move_down", "Move Line Down", .MoveDown), ("duplicate", "Duplicate", .Duplicate),
         ("delete_line", "Delete Line", .DeleteLine), ("find", "Find…", .Find), ("find_next", "Find Next", .FindNext),
         ("find_prev", "Find Previous", .FindPrev), ("find_selection", "Use Selection for Find", .FindSelection),
-        ("find_in_project", "Find in Project…", .FindInProject), ("filter_navigator", "Filter in Navigator", .FilterNavigator),
+        ("find_in_project", "Find in Project…", .FindInProject), ("find_selected", "Find Selection in Project", .FindSelected), ("filter_navigator", "Filter in Navigator", .FilterNavigator),
         ("complete", "Show Completions", .Complete), ("escape", "", .Escape), ("build", "Build", .Build), ("run", "Run", .Run), ("stop", "Stop", .Stop),
         ("test", "Test", .Test), ("clear_console", "Clear Console", .ClearConsole), ("next_issue", "Jump to Next Issue", .NextIssue),
         ("prev_issue", "Jump to Previous Issue", .PrevIssue),

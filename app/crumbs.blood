@@ -115,8 +115,8 @@ pub fn crumbs_card(s: State, c: Chrome, m: Crumbs, mut v: ui.View<Action>) {
             write(mut v, 14.0, 4.0, w - 24.0, 24.0, if m.needle.is_empty() { fit(mut v, hint, w - 30.0, font) } else { m.needle.clone() }, if m.needle.is_empty() { c.dim } else { c.text }, font)
             if !m.needle.is_empty() { fill(mut v, 15.0 + v.measure_text(m.needle, font), 9.0, 1.0, 14.0, c.accent, 0.0) }
             if m.rows.is_empty() { write(mut v, 14.0, 32.0, w - 24.0, CRUMB_ROW, "Nothing Here", c.faint, ink(13.0, 0)) }
-            let first = lesser((m.scroll / CRUMB_ROW + 0.5).to_u64(), m.rows.len().saturating_sub(shown))
-            for i in first..lesser(first + shown, m.rows.len()) {
+            let (first, top) = first_of(m.scroll, CRUMB_ROW, 0.0)
+            rolling(mut v, "rows", first, top, m.rows.len()) { mut v => for i in first..lesser(first + shown + 1, m.rows.len()) {
                 let on = i == m.selected
                 v.row_ix(i, ui.Box { w: .Fill, h: fixed(CRUMB_ROW), style: v.style(ui.Style { hover_bg: if on { .None } else { .Some(c.hover) } }) }) { mut v =>
                     if on { fill(mut v, 5.0, 0.0, w - 10.0, CRUMB_ROW, c.row, 6.0) }
@@ -130,8 +130,7 @@ pub fn crumbs_card(s: State, c: Chrome, m: Crumbs, mut v: ui.View<Action>) {
                 }
                 v.on_click(.PickCrumb(i))
                 v.describe(0, m.rows[i].0)
-            }
-            v.spacer("fill", .Fill, .Fill)
+            } }
         }
         v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.ScrollCrumbs(dy)), _ => .Pass } }
     }

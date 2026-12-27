@@ -101,8 +101,9 @@ pub struct Index {
     priv files: Names
     /// A file's symbols stand together, in its order.
     pub rows: Vec<Listed> = []
-    /// For each name: 1 if the project declares a type called that, plus 2 if a function.
-    priv known: Vec<u8> = []
+    /// For each name: 1 if the project declares a type called that, plus 2 if a function; two bits
+    /// for each [[family]] of languages.
+    priv known: Vec<u16> = []
     /// For each name, its [[letters]].
     priv has: Vec<u32> = []
 }
@@ -115,11 +116,38 @@ pub fn Index.path(x: Index, s: Listed) -> str { x.files.str_at(s.file) }
 
 pub fn Listed.at(s: Listed) -> Pos { Pos { line: s.line.to_u64(), col: s.col.to_u64() } }
 
-/// What the project declares under `name`: 1 for a type, 2 for a function, 3 for
-/// both, as a Java class with a constructor is, and 0 for neither.
-pub fn Index.declares(x: Index, name: [u8]) -> u8 { match x.names.find(name) { .Some(i) => x.known[i.to_u64()], .None => 0 } }
+/// What follows the last dot of a file's name, or nothing.
+priv fn file_ending(path: str) -> str {
+    let i = path.len()
+    while i > 0 && path.byte(i - 1) != '/' {
+        if path.byte(i - 1) == '.' { return path[i..].clone() }
+        i -= 1
+    }
+    ""
+}
 
-priv fn Index.learn(mut x: Index, name: u32, what: u8) {
+/// The languages whose files can name what each other declare, and 7 for the rest. `kind` is a
+/// file's extension or the name of a language's query.
+pub fn family(kind: str) -> u8 {
+    match kind {
+        "rs" | "rust" => 0
+        "swift" => 1
+        "go" => 2
+        "py" | "pyi" | "python" => 3
+        "java" => 4
+        "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "typescript" => 5
+        "bzl" | "bazel" | "star" | "sky" => 6
+        _ => 7
+    }
+}
+
+/// What the project's files of one [[family]] declare under `name`: 1 for a type, 2 for a function, 3 for
+/// both, as a Java class with a constructor is, and 0 for neither.
+pub fn Index.declares(x: Index, name: [u8], family: u8) -> u8 {
+    match x.names.find(name) { .Some(i) => ((x.known[i.to_u64()] >> (family * 2).to_u16()) & 3).to_u8(), .None => 0 }
+}
+
+priv fn Index.learn(mut x: Index, name: u32, what: u16) {
     while x.known.len() < x.names.len() {
         x.has.push(letters(x.names.at(x.known.len().to_u32())))
         x.known.push(0)
@@ -134,18 +162,19 @@ pub fn Index.take(mut x: Index, b: Batch) {
     for f in b.files {
         if i == f.1 { continue }
         let file = x.files.take(f.0)
+        let shift = (family(file_ending(f.0)) * 2).to_u16()
         while i < f.1 {
             let r = b.rows[i]
             let text = b.text[from..r.end.to_u64()]
             let name = x.names.take(text)
             x.rows.push(Listed { name, file, line: r.line, col: r.col, kind: r.kind })
             match r.kind {
-                .Struct | .Class | .Enum | .Protocol | .Type => x.learn(name, 1)
+                .Struct | .Class | .Enum | .Protocol | .Type => x.learn(name, 1u16 << shift)
                 .Function | .Method => {
                     // `Queue.push` is called as `push`.
                     let last = after_dots(text)
                     let id = if last == 0 { name } else { x.names.take(text[last..]) }
-                    x.learn(id, 2)
+                    x.learn(id, 2u16 << shift)
                 }
                 _ => x.learn(name, 0)
             }
@@ -160,6 +189,28 @@ pub fn Index.drop_files(mut x: Index, b: Batch) {
     let gone: Vec<u32> = []
     for f in b.files { if x.files.find(f.0) is .Some(i) { gone.push(i) } }
     if !gone.is_empty() { x.rows.retain { r => !gone.contains(r.file) } }
+}
+
+/// Gives back the room that the lists kept for more, once a project has been read.
+pub fn Index.trim(mut x: Index) {
+    x.rows = exact(x.rows)
+    x.known = exact(x.known)
+    x.has = exact(x.has)
+    x.names.trim()
+    x.files.trim()
+}
+
+priv fn Names.trim(mut n: Names) {
+    n.ends = exact(n.ends)
+    let text = std.bytes.Bytes.with_capacity(n.text.len())
+    text.push_bytes(n.text.view_of())
+    n.text = move text
+}
+
+priv fn exact<T: std.Clone>(list: Vec<T>) -> Vec<T> {
+    let out = Vec.with_capacity<T>(list.len())
+    for x in list { out.push(x.clone()) }
+    out
 }
 
 /// Which letters are in `text`, a bit for each whatever its case; the other characters share six.

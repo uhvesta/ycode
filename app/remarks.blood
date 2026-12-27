@@ -288,7 +288,7 @@ pub fn card_buttons(s: State, c: Chrome, which: Option<u64>, x: f32, y: f32, w: 
     }
 }
 
-/// The button that comes up at the end of what the pointer selected.
+/// What to do with the prose that the pointer selected, at its end.
 pub fn offer_chip(s: State, c: Chrome, mut v: ui.View<Action>) {
     let .Some(d) = s.doc() else { return }
     if s.draft is .Some(_) { return }
@@ -299,20 +299,33 @@ pub fn offer_chip(s: State, c: Chrome, mut v: ui.View<Action>) {
     let foot = head + (if s.find is .Some(_) { FIND } else { 0.0 }) + s.editor_height()
     if under < head + 10.0 || over > foot { return }
     let font = ink(12.0, 1)
-    let keys = label_for(s.keymap, .Remark)
-    let tw = v.measure_text("Comment", font)
-    let kw = if keys.is_empty() { 0.0 } else { v.measure_text(keys, ink(11.0, 0)) + 8.0 }
-    let w = tw + kw + 24.0
+    let small = ink(11.0, 0)
+    // Each choice's title, its keys, and how wide they are.
+    let choices: Vec<(str, Cmd, str, f32, f32)> = []
+    let w: f32 = 0.0
+    for (title, cmd) in [("Comment", Cmd.Remark), ("Copy", Cmd.Copy)] {
+        let keys = label_for(s.keymap, cmd)
+        let tw = v.measure_text(title, font)
+        let each = tw + 24.0 + (if keys.is_empty() { 0.0 } else { v.measure_text(keys, small) + 8.0 })
+        choices.push((title.clone(), cmd, keys, tw, each))
+        w += each
+    }
     let y = if under + 34.0 > foot { over - 32.0 } else { under + 6.0 }
     if x + w > left + s.editor_width() - 8.0 { x = left + s.editor_width() - 8.0 - w }
     v.col("offer", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y } }) { mut v =>
-        v.row("b", ui.Box { w: fixed(w), h: fixed(26.0), style: v.style(ui.Style { hover_bg: .Some(c.hover), ..popup_style(c, 6.0) }) }) { mut v =>
-            write(mut v, 12.0, 0.0, tw + 6.0, 26.0, "Comment", c.text, font)
-            if kw > 0.0 { write(mut v, 20.0 + tw, 0.0, kw, 26.0, keys, c.dim, ink(11.0, 0)) }
-            v.spacer("pad", fixed(1.0), .Fill)
+        v.row("b", ui.Box { w: fixed(w), h: fixed(26.0), style: v.style(popup_style(c, 6.0)) }) { mut v =>
+            for i in 0..choices.len() {
+                let (title, cmd, keys, tw, each) = choices[i].clone()
+                v.row(title, ui.Box { w: fixed(each), h: .Fill, style: v.style(ui.Style { hover_bg: .Some(c.hover) }) }) { mut v =>
+                    if i > 0 { fill(mut v, 0.0, 5.0, 0.5, 16.0, c.popup_line, 0.0) }
+                    write(mut v, 12.0, 0.0, tw + 6.0, 26.0, title, c.text, font)
+                    if !keys.is_empty() { write(mut v, 20.0 + tw, 0.0, each - tw - 20.0, 26.0, keys, c.dim, small) }
+                    v.spacer("pad", fixed(1.0), .Fill)
+                }
+                v.on_click(.Command(cmd))
+                v.describe(0, "$title the Selection")
+            }
         }
-        v.on_click(.Command(.Remark))
-        v.describe(0, "Comment on the Selection")
     }
 }
 
@@ -341,10 +354,10 @@ pub fn State.remarked(s: State, d: Doc) -> Vec<(u64, u64, u64)> {
 pub fn remark_list(s: State, c: Chrome, mut v: ui.View<Action>) {
     let w = s.editor_width()
     let h = s.low_inside()
-    v.col("remarks", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: 4.0 }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+    let (skip, top) = first_of(s.problem_scroll, PROBLEM_ROW, 4.0)
+    rolling(mut v, "remarks", skip, top, s.remarks.len()) { mut v =>
         if s.remarks.is_empty() { write(mut v, 16.0, 8.0, w - 30.0, 20.0, "${label_for(s.keymap, .Remark)} comments on the selected lines, in any file.", c.dim, ink(12.0, 0)) }
-        let skip = (s.problem_scroll / PROBLEM_ROW).to_u64()
-        let room = (h / PROBLEM_ROW).to_u64() + 1
+        let room = (h / PROBLEM_ROW).to_u64() + 2
         let k: u64 = 0
         for i in s.remark_order() {
             k += 1
@@ -361,7 +374,6 @@ pub fn remark_list(s: State, c: Chrome, mut v: ui.View<Action>) {
             v.on_click(.OpenAt { path: r.path.clone(), at: Pos { line: r.line, col: 0 } })
             v.describe(0, r.text)
         }
-        v.spacer("fill", .Fill, .Fill)
     }
     v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.ScrollProblems(dy)), _ => .Pass } }
 }

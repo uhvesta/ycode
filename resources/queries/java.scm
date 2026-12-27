@@ -55,3 +55,5 @@
 (constructor_declaration name: (identifier) @decl.method)
 (method_declaration name: (identifier) @decl.method)
 (field_declaration declarator: (variable_declarator name: (identifier) @decl.prop))
+((method_invocation name: (identifier) @_f arguments: (argument_list . (string_literal) @holes.percent)) (#any-of? @_f "format" "printf"))
+((method_invocation object: (string_literal) @holes.percent name: (identifier) @_f) (#eq? @_f "formatted"))

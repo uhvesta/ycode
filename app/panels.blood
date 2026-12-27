@@ -58,12 +58,38 @@ priv fn row_ink(c: Chrome, mut v: ui.View<Action>, on: bool) -> ui.Color {
     WHITE
 }
 
+/// A list of `total` rows whose `first` shown one is `top` points under the list's own top, or
+/// above it: scrolled by a little, a row shows in part. `body` leaves out the rows out of sight.
+pub fn rolling(mut v: ui.View<Action>, key: str, first: u64, top: f32, total: u64, body: |mut ui.View<Action>| -> ()) {
+    let style = v.style(ui.Style { clip_children: true })
+    v.list(key, ui.Box { w: .Fill, h: .Fill, style }, ui.ListAt { first, end: total, anchor: first, top, sticky: .None, count: total }, body)
+}
+
+/// Which of the rows, all `row` tall, is the first to show under `scroll`, and where it stands.
+pub fn first_of(scroll: f32, row: f32, pad: f32) -> (u64, f32) {
+    let i = if scroll > pad { ((scroll - pad) / row).to_u64() } else { 0 }
+    (i, pad + i.to_f32() * row - scroll)
+}
+
+/// The same for rows of these heights.
+pub fn first_among(scroll: f32, rows: Vec<f32>, pad: f32) -> (u64, f32) {
+    let y = pad
+    for i in 0..rows.len() {
+        if y + rows[i] > scroll { return (i, y - scroll) }
+        y += rows[i]
+    }
+    (rows.len(), y - scroll)
+}
+
+/// How many rows fit in the window under it.
+pub fn State.fits(s: State, row: f32) -> u64 { (s.height / row).to_u64() + 2 }
+
 priv fn project_tree(s: State, c: Chrome, mut v: ui.View<Action>) {
     let rows = s.visible_entries()
-    let clip = v.style(ui.Style { clip_children: true })
-    let skip = (s.tree_scroll / ROW).to_u64()
+    // The project itself is the first row.
+    let (skip, top) = first_of(s.tree_scroll, ROW, LIST_PAD)
     let current = match s.doc() { .Some(d) => d.path.clone(), .None => "" }
-    v.col("tree", ui.Box { w: .Fill, h: .Fill, style: clip, pad: ui.Insets { top: 6.0 } }) { mut v =>
+    rolling(mut v, "tree", skip, top, rows.len() + 1) { mut v =>
         if skip == 0 {
             v.row("project", ui.Box { w: .Fill, h: fixed(ROW) }) { mut v =>
                 fill(mut v, 32.0, 5.0, 14.0, 14.0, c.accent, 3.5)
@@ -72,8 +98,7 @@ priv fn project_tree(s: State, c: Chrome, mut v: ui.View<Action>) {
                 v.row("chevron", ui.Box { w: fixed(30.0), h: .Fill, align: .Center, justify: .End }) { mut v => icon(mut v, "i", .ChevronDown, 9.0, c.dim) }
             }
         }
-        let most = ((s.height - s.toolbar() - 62.0) / ROW).to_u64()
-        for k in skip..lesser(rows.len(), skip + most) {
+        for k in skip.saturating_sub(1)..lesser(rows.len(), skip + s.fits(ROW)) {
             let i = rows[k]
             let depth = if s.filter.is_empty() { s.entries[i].depth } else { 0 }
             let x = 44.0 + depth.to_f32() * 14.0
@@ -112,11 +137,13 @@ priv fn file_header(s: State, c: Chrome, path: str, count: u64, mut v: ui.View<A
 
 priv fn issue_list(s: State, c: Chrome, mut v: ui.View<Action>) {
     if s.diagnostics.len() == 0 { empty(s, c, "No Issues", mut v); return }
-    let clip = v.style(ui.Style { clip_children: true })
-    v.col("issues", ui.Box { w: .Fill, h: .Fill, style: clip, pad: ui.Insets { top: 6.0 } }) { mut v =>
-        let paths = s.diagnostics.keys_view()
-        let lists = s.diagnostics.values_view()
-        let y: f32 = 0.0
+    let paths = s.diagnostics.keys_view()
+    let lists = s.diagnostics.values_view()
+    let tall: Vec<f32> = []
+    for list in lists { tall.push(ROW); for _ in 0..list.len() { tall.push(36.0) } }
+    let (first, top) = first_among(s.list_scroll, tall, LIST_PAD)
+    rolling(mut v, "issues", first, top, tall.len()) { mut v =>
+        let y = LIST_PAD
         for f in 0..paths.len() {
             if s.lists(y, ROW) { file_header(s, c, paths[f], lists[f].len(), mut v, f) }
             y += ROW
@@ -164,8 +191,10 @@ priv fn search_results(s: State, c: Chrome, mut v: ui.View<Action>) {
         v.col("glyph", ui.Box { w: fixed(30.0), h: .Fill, pad: ui.Insets { left: 14.0, top: 32.0 } }) { mut v => icon(mut v, "i", .Search, 12.0, c.dim) }
     }
     v.on_click(.FocusOn(.Search))
-    let clip = v.style(ui.Style { clip_children: true })
-    v.col("hits", ui.Box { w: .Fill, h: .Fill, style: clip }) { mut v =>
+    let tall: Vec<f32> = []
+    for k in 0..s.hits.len() { if k == 0 || s.hits[k].path != s.hits[k - 1].path { tall.push(ROW) }; tall.push(20.0) }
+    let (first, top) = first_among(s.list_scroll, tall, 0.0)
+    rolling(mut v, "hits", first, top, tall.len()) { mut v =>
         let files: u64 = 0
         let i: u64 = 0
         let y: f32 = 0.0
@@ -216,11 +245,10 @@ priv fn test_list(s: State, c: Chrome, mut v: ui.View<Action>) {
         if is_test(s.index, s.index.rows[i]) { tests.push(i) }
     }
     if tests.is_empty() { empty(s, c, "No Tests", mut v); return }
-    v.col("tests", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: 6.0 } }) { mut v =>
-        let y: f32 = 0.0
-        for i in tests {
-            y += ROW
-            if !s.lists(y - ROW, ROW) { continue }
+    let (first, top) = first_of(s.list_scroll, ROW, LIST_PAD)
+    rolling(mut v, "tests", first, top, tests.len()) { mut v =>
+        for k in first..lesser(tests.len(), first + s.fits(ROW)) {
+            let i = tests[k]
             v.row_ix(i, ui.Box { w: .Fill, h: fixed(ROW) }) { mut v =>
                 badge(mut v, 26.0, 5.0, 14.0, s.index.rows[i].kind)
                 write(mut v, 47.0, 0.0, NAVIGATOR - 60.0, ROW, s.index.name(s.index.rows[i]), c.text, ink(12.5, 0))
@@ -366,9 +394,9 @@ priv fn threads(s: State, c: Chrome, k: Session, mut v: ui.View<Action>) {
 
 priv fn report_list(s: State, c: Chrome, mut v: ui.View<Action>) {
     if s.reports.is_empty() { empty(s, c, "No Reports", mut v); return }
-    v.col("reports", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }), pad: ui.Insets { top: 6.0 } }) { mut v =>
-        for i in 0..s.reports.len() {
-            if !s.lists(i.to_f32() * 36.0, 36.0) { continue }
+    let (first, top) = first_of(s.list_scroll, 36.0, LIST_PAD)
+    rolling(mut v, "reports", first, top, s.reports.len()) { mut v =>
+        for i in first..lesser(s.reports.len(), first + s.fits(36.0)) {
             v.row_ix(i, ui.Box { w: .Fill, h: fixed(36.0) }) { mut v =>
                 let ok = s.reports[i].ok
                 fill(mut v, 15.0, 11.0, 13.0, 13.0, if ok { c.ok } else { c.error }, 6.5)
@@ -452,10 +480,10 @@ priv fn call_tree(s: State, c: Chrome, k: Calls, mut v: ui.View<Action>) {
         v.space()
         push_button(mut v, c, "done", "Done", 54.0, false, .CloseCalls)
     }
-    v.col("calls", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
-        let rows = s.visible_calls(k)
-        for r in 0..rows.len() {
-            if !s.lists(r.to_f32() * 36.0, 36.0) { continue }
+    let rows = s.visible_calls(k)
+    let (first, top) = first_of(s.list_scroll, 36.0, 0.0)
+    rolling(mut v, "calls", first, top, rows.len()) { mut v =>
+        for r in first..lesser(rows.len(), first + s.fits(36.0)) {
             let n = k.nodes[rows[r]].clone()
             let x = 8.0 + lesser(n.depth, 9).to_f32() * 13.0
             v.row_at("call", n.id, ui.Box { w: .Fill, h: fixed(36.0), align: .Center, pad: ui.Insets { left: x }, style: v.style(ui.Style { hover_bg: .Some(c.hover) }) }) { mut v =>

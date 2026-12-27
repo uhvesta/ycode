@@ -1,6 +1,7 @@
 (comment) @comment
 (string) @string
 (interpolation) @plain
+(interpolation ["{" "}"] @character)
 [(integer) (float)] @number
 ["and" "as" "assert" "async" "await" "break" "class" "continue" "def" "del" "elif" "else" "except" "finally" "for" "from" "global" "if" "import" "in" "is" "lambda" "nonlocal" "not" "or" "pass" "raise" "return" "try" "while" "with" "yield" "match" "case"] @keyword
 [(true) (false) (none)] @keyword
@@ -32,3 +33,5 @@
 (class_definition name: (identifier) @decl.class)
 (class_definition body: (block (expression_statement (assignment left: (identifier) @decl.prop))))
 (module (expression_statement (assignment left: (identifier) @decl.const)))
+((call function: (attribute object: (string) @holes.braces attribute: (identifier) @_f)) (#eq? @_f "format"))
+(binary_operator left: (string) @holes.percent "%")

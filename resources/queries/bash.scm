@@ -7,3 +7,4 @@
 (variable_name) @const
 (simple_expansion) @const
 (function_definition name: (word) @decl.func)
+((command name: (command_name) @_f argument: [(string) (raw_string)] @holes.percent) (#eq? @_f "printf"))

@@ -30,13 +30,27 @@
 ((type_identifier) @type.builtin (#any-of? @type.builtin "Self" "String" "Vec" "Option" "Result" "Box" "Arc" "Rc" "HashMap" "HashSet" "Duration" "Instant" "PathBuf" "Path" "Iterator" "Default" "Clone" "Copy" "Debug" "Send" "Sync" "Mutex" "RwLock" "From" "Into"))
 ((scoped_identifier path: (identifier) @type) (#match? @type "^[A-Z]"))
 ((scoped_identifier name: (identifier) @type) (#match? @type "^[A-Z]"))
-((scoped_type_identifier path: (identifier) @plain))
+; The modules on the way to a name, as where they are brought in.
+((scoped_type_identifier path: (identifier) @type.builtin) (#match? @type.builtin "^[a-z_]"))
+((scoped_type_identifier path: (scoped_identifier name: (identifier) @type.builtin)) (#match? @type.builtin "^[a-z_]"))
+((scoped_identifier path: (identifier) @type.builtin) (#match? @type.builtin "^[a-z_]"))
+((scoped_identifier path: (scoped_identifier name: (identifier) @type.builtin)) (#match? @type.builtin "^[a-z_]"))
+; A case of an enum, after the enum.
+((scoped_identifier path: [(identifier) (scoped_identifier)] @_p name: (identifier) @prop) (#match? @_p "(^|::)[A-Z][A-Za-z0-9]*$") (#match? @prop "^[A-Z]"))
 (field_identifier) @prop
 (shorthand_field_identifier) @prop
 (call_expression function: (identifier) @func)
 (call_expression function: (field_expression field: (field_identifier) @func))
 (call_expression function: (scoped_identifier name: (identifier) @func))
-((call_expression function: [(identifier) (scoped_identifier name: (identifier))] @type) (#match? @type "^[A-Z][A-Za-z]*$"))
+((call_expression function: (identifier) @type) (#match? @type "^[A-Z][A-Za-z]*$"))
+((call_expression function: (scoped_identifier path: (_) @_p name: (identifier) @prop)) (#match? @_p "(^|::)[A-Z][A-Za-z0-9]*$") (#match? @prop "^[A-Z]"))
+; What a macro is given is only a row of names and signs.
+((token_tree (identifier) @type) (#match? @type "^[A-Z][A-Za-z0-9]*[a-z]"))
+(token_tree "." . (identifier) @prop)
+(token_tree (identifier) @func . (token_tree . "("))
+((token_tree (identifier) @type.builtin . "::") (#match? @type.builtin "^[a-z_]"))
+((token_tree (identifier) @_p . "::" . (identifier) @prop) (#match? @_p "^[A-Z]") (#match? @prop "^[A-Z]"))
+(token_tree (identifier) @macro . "!" @macro . (token_tree))
 ((identifier) @type.builtin (#any-of? @type.builtin "Some" "None" "Ok" "Err"))
 (macro_invocation macro: (identifier) @macro "!" @macro)
 (attribute_item) @attribute
@@ -55,3 +69,7 @@
 (const_item name: (identifier) @decl.const)
 (static_item name: (identifier) @decl.const)
 (mod_item name: (identifier) @decl.type)
+; The places that a message fills in.
+((macro_invocation macro: (identifier) @_m (token_tree (string_literal) @holes.braces)) (#match? @_m "^(e?print(ln)?|format(_args)?|write(ln)?|panic|(debug_)?assert(_eq|_ne)?|todo|unreachable|unimplemented|trace|debug|info|warn|error|bail|ensure|anyhow)$"))
+((macro_invocation macro: (scoped_identifier name: (identifier) @_m) (token_tree (string_literal) @holes.braces)) (#match? @_m "^(e?print(ln)?|format(_args)?|write(ln)?|panic|(debug_)?assert(_eq|_ne)?|todo|unreachable|unimplemented|trace|debug|info|warn|error|bail|ensure|anyhow)$"))
+((token_tree (identifier) @_m . "!" . (token_tree (string_literal) @holes.braces)) (#match? @_m "^(e?print(ln)?|format(_args)?|write(ln)?|panic|(debug_)?assert(_eq|_ne)?|todo|unreachable|unimplemented|trace|debug|info|warn|error|bail|ensure|anyhow)$"))

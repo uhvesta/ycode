@@ -52,7 +52,7 @@ pub fn bench(mut d: Driver, o: Options, began: u64) -> u8 needs { std.sys.Env, s
     let sh = ui.Window.open(o.width, o.height, "ycode", .Dark, .Headless {})
     if !sh.is_open() { return 2 }
     d.store.state.advance = code_font(mut sh).1
-    let scene = ui.Scene.open<Action>(2048, o.width, o.height)
+    let scene = ui.Scene.open<Action>(NODES, o.width, o.height)
     let opened = std.sys.Clock.now()
     d.store.send(.OpenAt { path: "${d.store.state.root}/${o.bench}", at: Pos {} })
     d.settle(std.sys.Clock.now())
@@ -67,7 +67,7 @@ pub fn bench(mut d: Driver, o: Options, began: u64) -> u8 needs { std.sys.Env, s
     let half = Pos { line: lines / 2, col: 0 }
     let runs: Vec<(str, Vec<Action>, u64)> = [
         ("type a letter", [.Text("x")], 20), ("press Return", [.Command(.Newline)], 20), ("delete", [.Command(.Delete(.Left))], 20),
-        ("undo", [.Command(.Undo)], 20), ("move the caret", [.Command(.Go { how: .Down, extend: false })], 30), ("scroll", [.Scroll(54.0)], 60),
+        ("undo", [.Command(.Undo)], 20), ("move the caret", [.Command(.Go { how: .Down, extend: false })], 30), ("scroll", [.Scroll(54.0)], 60), ("scroll the files", [.ScrollTree(7.0)], 120),
         ("page down", [.Command(.Go { how: .PageDown, extend: false })], 20), ("switch the navigator", [.Command(.Navigator(1)), .Command(.Navigator(0))], 10),
     ]
     for (name, does, times) in runs {

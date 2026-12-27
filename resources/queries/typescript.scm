@@ -2,6 +2,7 @@
 ((comment) @doc (#match? @doc "^/[*][*]"))
 [(string) (template_string)] @string
 (template_substitution) @plain
+(template_substitution ["${" "}"] @character)
 (regex) @string
 (number) @number
 ["abstract" "as" "async" "await" "break" "case" "catch" "class" "const" "continue" "debugger" "declare" "default" "delete" "do" "else" "enum" "export" "extends" "finally" "for" "from" "function" "get" "if" "implements" "import" "in" "infer" "instanceof" "interface" "is" "keyof" "let" "namespace" "new" "of" "override" "private" "protected" "public" "readonly" "return" "satisfies" "set" "static" "switch" "throw" "try" "type" "typeof" "var" "void" "while" "yield"] @keyword

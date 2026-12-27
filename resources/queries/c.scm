@@ -15,3 +15,4 @@
 (enum_specifier name: (type_identifier) @decl.enum body: (_))
 (type_definition declarator: (type_identifier) @decl.type)
 (preproc_def name: (identifier) @decl.const)
+((call_expression function: (identifier) @_f arguments: (argument_list (string_literal) @holes.percent)) (#match? @_f "(printf|scanf)$"))
