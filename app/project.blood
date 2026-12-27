@@ -2,7 +2,7 @@
 namespace ycode
 
 priv const SKIPPED: [str; 8] = ["node_modules", "target", "build", "dist", "__pycache__", ".git", ".blood", "DerivedData"]
-priv const MOST_ENTRIES: u64 = 20000
+pub const MOST_ENTRIES: u64 = 20000
 
 priv fn skipped(name: str) -> bool {
     for s in SKIPPED { if s == name { return true } }
@@ -16,6 +16,35 @@ pub fn listing(dir: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } {
     // Folders and files together, by name without case, as Finder sorts them.
     list.sort_by { a, b => std.text.lower(a.name).cmp(std.text.lower(b.name)) }
     list
+}
+
+/// Direct entries of `dir` for a breadcrumb menu: `(name, is_dir)`, folders first, by name.
+pub fn list_folder(dir: str) -> Vec<(str, bool)> needs { std.sys.Fs } {
+    let list = (try std.sys.Fs.list(dir)).ok() ?? []
+    let out: Vec<(str, bool)> = []
+    for e in list {
+        if e.name.starts_with(".") { continue }
+        let is_dir = if e.kind is .Dir {
+            true
+        } else if e.kind is .File {
+            false
+        } else {
+            match (try std.sys.Fs.stat(join_path(dir, e.name))).ok() {
+                .Some(st) => st.kind is .Dir
+                .None => false
+            }
+        }
+        out.push((e.name.clone(), is_dir))
+    }
+    out.sort_by { a, b =>
+        if a.1 != b.1 {
+            if a.1 { .Less } else { .Greater }
+        } else {
+            let ord = std.text.lower(a.0).cmp(std.text.lower(b.0))
+            if ord == .Equal { a.0.cmp(b.0) } else { ord }
+        }
+    }
+    out
 }
 
 priv fn walk(dir: str, depth: u64, mut out: Vec<Entry>) needs { std.sys.Fs } {

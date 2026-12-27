@@ -574,6 +574,8 @@ pub enum Action {
     DiskChanged { path: str, text: str }
     /// The project's files, after some came or went.
     Tree(Vec<Entry>)
+    /// Direct entries of a folder not in the project tree, for a breadcrumb menu.
+    FolderListed { folder: str, entries: Vec<(str, bool)> }
     Found(Vec<Hit>)
     Changed(Vec<FileChange>)
     Shelved { shelf: Shelf, clock: u64 }
@@ -638,6 +640,7 @@ pub enum Request {
     /// Goes to the project window opened after this one, or before it.
     OtherWindow(bool)
     Browse(str)
+    ListFolder(str)
     Load(str)
     Save { path: str, text: str, rev: u64 }
     Highlight(str)
@@ -708,10 +711,19 @@ pub fn State.colors(s: State) -> view ycode.Theme { s.themes[s.theme] }
 
 pub fn State.find_doc(s: State, path: str) -> Option<u64> { s.docs.find_index({ d => d.path == path }) }
 
+/// Whether `path` is the project's folder or inside it.
+pub fn State.in_root(s: State, path: str) -> bool {
+    if s.root.is_empty() { return false }
+    if s.root == "/" { return path.starts_with("/") }
+    path == s.root || (path.len() > s.root.len() && path.starts_with(s.root) && path.byte(s.root.len()) == '/')
+}
+
 /// The path below the project's folder.
 pub fn State.relative(s: State, path: str) -> str {
-    let n = s.root.len() + 1
-    if path.len() > n && path.starts_with(s.root) { path[n..].clone() } else { path.clone() }
+    if s.root.is_empty() { return path.clone() }
+    if s.root == "/" { return if path.len() > 1 && path.starts_with("/") { path[1..].clone() } else { path.clone() } }
+    let n = s.root.len()
+    if path.len() > n + 1 && path.starts_with(s.root) && path.byte(n) == '/' { path[n + 1..].clone() } else { path.clone() }
 }
 
 pub fn State.lang(s: State) -> Option<view ycode.Lang> {

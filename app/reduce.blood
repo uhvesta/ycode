@@ -99,7 +99,8 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             p.scroll = clamp_scroll(p.scroll + dy, most, 0.0)
         } }
         .PressPage { press, x, y } => if s.on_page() { press_page(mut s, press, x, y, mut fx) }
-        .Crumb { folder, x } => open_crumbs(mut s, folder, x)
+        .Crumb { folder, x } => open_crumbs(mut s, folder, x, mut fx)
+        .FolderListed { folder, entries } => take_crumb_folder(mut s, folder, entries)
         .PickCrumb(i) => pick_crumb(mut s, i, mut fx)
         .ScrollCrumbs(dy) => change(mut s.crumbs) { mut m => m.scroll = clamp_scroll(m.scroll + dy, m.rows.len().to_f32() * CRUMB_ROW, CRUMB_ROWS.to_f32() * CRUMB_ROW) }
         .MoveTerm(side) => { s.focus = .Terminal(side); move_term(mut s, mut fx) }

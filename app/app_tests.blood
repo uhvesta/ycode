@@ -1524,6 +1524,99 @@ test "the path above the editor opens menus" {
     assert st.state.crumbs is .None && st.state.docs[0].buffer.selected() == "b"
 }
 
+test "external folder breadcrumbs build clean trails, list from disk, sort, filter, and navigate" {
+    let st = opened("load(\":defs.bzl\", \"r\")\n")
+    let root = st.state.root.clone()
+    // Workspace paths include the project root; external and prefix-colliding paths do not.
+    let (in_ws, ws_trail) = crumb_trail(st.state, "$root/app/crumbs.blood")
+    assert in_ws && ws_trail == [("app", "$root/app"), ("crumbs.blood", "$root/app")]
+    let ext_file = "/ext/rules_rust+/rust/private/rust.bzl"
+    let ext_dir = "/ext/rules_rust+/rust/private"
+    let (in_ext, ext_trail) = crumb_trail(st.state, ext_file)
+    assert !in_ext && ext_trail == [
+        ("ext", "/ext"),
+        ("rules_rust+", "/ext/rules_rust+"),
+        ("rust", "/ext/rules_rust+/rust"),
+        ("private", ext_dir.clone()),
+        ("rust.bzl", ext_dir.clone()),
+    ]
+    let (in_slash, slash_trail) = crumb_trail(st.state, "/rust.bzl")
+    assert !in_slash && slash_trail == [("rust.bzl", "/")]
+    let (in_sibling, sibling_trail) = crumb_trail(st.state, "${root}2/a.txt")
+    assert !in_sibling && st.state.relative("${root}2/a.txt") == "${root}2/a.txt" && sibling_trail.len() == 2
+
+    // Workspace folders sort dirs first, alphabetically, without requesting disk listing.
+    st.state.entries = [
+        Entry { path: "$root/a.go", name: "a.go", depth: 0, is_dir: false },
+        Entry { path: "$root/src", name: "src", depth: 0, is_dir: true },
+        Entry { path: "$root/bin", name: "bin", depth: 0, is_dir: true },
+        Entry { path: "$root/b.go", name: "b.go", depth: 0, is_dir: false },
+    ]
+    send(mut st, .Crumb { folder: .Some(root.clone()), x: 10.0 })
+    assert st.next_request(0) is .None
+    assert st.state.crumbs is .Some(m) && m.rows.len() == 4 && m.rows[0].0 == "bin" && m.rows[1].0 == "src" && m.rows[2].0 == "a.go" && m.rows[3].0 == "b.go"
+    send(mut st, .Command(.Escape))
+
+    // A non-indexed folder inside the workspace (e.g. build/) also requests disk listing.
+    send(mut st, .Crumb { folder: .Some("$root/build"), x: 12.0 })
+    assert st.next_request(0) == .Some(Request.ListFolder("$root/build"))
+    send(mut st, .Command(.Escape))
+
+    // Opening an external folder crumb requests listing, sorts dirs first, and selects the open file.
+    st.state.docs[0].path = ext_file.clone()
+    st.state.docs[0].name = "rust.bzl"
+    send(mut st, .Crumb { folder: .Some(ext_dir.clone()), x: 20.0 })
+    assert st.next_request(0) == .Some(Request.ListFolder(ext_dir.clone()))
+    // Stale response for another folder is ignored.
+    send(mut st, .FolderListed { folder: "/ext/other", entries: [("nope.bzl", false)] })
+    assert st.state.crumbs is .Some(m) && m.rows.is_empty()
+    send(mut st, .FolderListed { folder: ext_dir.clone(), entries: [("z.bzl", false), ("sub", true), ("rust.bzl", false), ("Alpha", true)] })
+    assert st.state.crumbs is .Some(m) && m.rows == [
+        ("Alpha", .Into("$ext_dir/Alpha")),
+        ("sub", .Into("$ext_dir/sub")),
+        ("rust.bzl", .Open(ext_file.clone())),
+        ("z.bzl", .Open("$ext_dir/z.bzl")),
+    ] && m.selected == 2
+
+    // Typing filters the listed external entries and backspace restores them.
+    send(mut st, .Text("ru"))
+    assert st.state.crumbs is .Some(m) && m.rows == [("rust.bzl", .Open(ext_file.clone()))] && m.selected == 0
+    send(mut st, .Command(.Delete(.Left)))
+    send(mut st, .Command(.Delete(.Left)))
+    assert st.state.crumbs is .Some(m) && m.rows.len() == 4
+
+    // Navigating into a subfolder requests its listing; typing before arrival filters once entries arrive.
+    send(mut st, .PickCrumb(0))
+    let sub_dir = "$ext_dir/Alpha"
+    assert st.state.crumbs is .Some(m) && m.folder == .Some(sub_dir.clone())
+    assert st.next_request(0) == .Some(Request.ListFolder(sub_dir.clone()))
+    send(mut st, .Text("ut"))
+    send(mut st, .FolderListed { folder: sub_dir.clone(), entries: [("other.bzl", false), ("utils.bzl", false)] })
+    assert st.state.crumbs is .Some(m) && m.rows == [("utils.bzl", .Open("$sub_dir/utils.bzl"))] && m.selected == 0
+
+    // Picking a file in an external folder closes crumbs and requests loading it.
+    send(mut st, .PickCrumb(0))
+    assert st.state.crumbs is .None && st.next_request(0) == .Some(Request.Load("$sub_dir/utils.bzl"))
+
+    // Navigating left in external folders climbs to "/" and stops there cleanly.
+    send(mut st, .Crumb { folder: .Some("/ext"), x: 30.0 })
+    assert st.next_request(0) == .Some(Request.ListFolder("/ext"))
+    send(mut st, .Command(.Go { how: .Left, extend: false }))
+    assert st.state.crumbs is .Some(m) && m.folder == .Some("/")
+    assert st.next_request(0) == .Some(Request.ListFolder("/"))
+    send(mut st, .FolderListed { folder: "/", entries: [("Users", true)] })
+    assert st.state.crumbs is .Some(m) && m.rows == [("Users", .Into("/Users"))]
+    send(mut st, .Command(.Go { how: .Left, extend: false }))
+    assert st.state.crumbs is .Some(m) && m.folder == .Some("/") && st.next_request(0) is .None
+}
+
+test "list_folder reads external folders from disk with dirs first and alphabetical" {
+    provide { std.sys.Host } {
+        let got = list_folder("samples/harbor")
+        assert got == [("client", true), ("proto", true), ("server", true), ("tools", true), ("MODULE.bazel", false)]
+    }
+}
+
 test "a button's name comes with the keys that do the same" {
     let st = opened("x")
     let _ = try parse_keymap("[[\"cmd+j\",\"toggle_panel\"]]", mut st.state.keymap)

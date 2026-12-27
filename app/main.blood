@@ -751,6 +751,7 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
             let cmd = std.sys.Command { args: [url.clone()], ..std.sys.command(if std.os.macos() { "/usr/bin/open" } else { "xdg-open" }) }
             if move (try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true })).ok() is .Some(child) { match move child.detach() { .Ok(_) => (), .Err(e) => { let std.sys.IoDetachError { child, .. } = move e; std.sys.IoChild.abort(move child) } } }
         }
+        .ListFolder(folder) => d.send(.FolderListed { folder: folder.clone(), entries: list_folder(folder) })
         .Load(path) => {
             // Outside the project nothing keeps a copy in step, so it comes anew.
             if !path.starts_with("${d.store.state.root}/") && far_of(d.far, path) is .Some((host, there)) {

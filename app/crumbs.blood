@@ -6,14 +6,100 @@ namespace ycode
 pub enum CrumbTo { Into(str), Open(str), At { kind: Kind, at: ycode.Pos } }
 
 @derive(Eq, Show)
-pub struct Crumbs { pub folder: Option<str>, pub needle: str = "", pub rows: Vec<(str, CrumbTo)> = [], pub selected: u64 = 0, pub x: f32, pub scroll: f32 = 0.0 }
+pub struct Crumbs {
+    pub folder: Option<str>,
+    pub needle: str = "",
+    pub rows: Vec<(str, CrumbTo)> = [],
+    pub listed: Option<Vec<(str, bool)>> = .None,
+    pub selected: u64 = 0,
+    pub x: f32,
+    pub scroll: f32 = 0.0,
+}
 
 pub const CRUMB_ROW: f32 = 24.0
 /// How many rows show at once.
 pub const CRUMB_ROWS: u64 = 14
 
+pub fn join_path(folder: str, name: str) -> str {
+    if folder.is_empty() { return name.clone() }
+    if folder == "/" { return "/$name" }
+    "$folder/$name"
+}
+
+/// The path crumbs for `path`: whether it is inside the project (so the project root crumb shows
+/// first), and each `(label, folder)` pair from outer to inner, ending with the file itself.
+pub fn crumb_trail(s: State, path: str) -> (bool, Vec<(str, str)>) {
+    let in_project = s.in_root(path) && path != s.root
+    let parts: Vec<str> = if in_project {
+        s.relative(path).split("/")
+    } else if path.starts_with("/") {
+        let rest = path[1..].clone()
+        if rest.is_empty() { [] } else { rest.split("/") }
+    } else {
+        path.split("/")
+    }
+    parts.retain { p => !p.is_empty() }
+    let out: Vec<(str, str)> = []
+    let folder = if in_project { s.root.clone() } else if path.starts_with("/") { "/" } else { "" }
+    for i in 0..parts.len() {
+        // The file shows what it is among; each folder shows what is in it.
+        if i + 1 < parts.len() {
+            folder = join_path(folder, parts[i])
+        } else if folder.is_empty() {
+            folder = "."
+        }
+        out.push((parts[i].clone(), folder.clone()))
+    }
+    (in_project, out)
+}
+
+priv fn parent_crumb(f: str) -> Option<str> {
+    if f.is_empty() || f == "/" { return .None }
+    match (try f.rfind("/")).ok() {
+        .Some(0) => .Some("/")
+        .Some(i) => .Some(f[0..i].clone())
+        .None => .None
+    }
+}
+
+priv fn folder_in_tree(s: State, folder: str) -> bool {
+    if folder == s.root { return !s.entries.is_empty() }
+    if s.entries.len() >= MOST_ENTRIES {
+        let head = if folder == "/" { "/" } else { "$folder/" }
+        let n = head.len()
+        for e in s.entries { if e.path.len() == n + e.name.len() && e.path.starts_with(head) { return true } }
+        return false
+    }
+    for e in s.entries { if e.is_dir && e.path == folder { return true } }
+    false
+}
+
+priv fn maybe_list_folder(s: State, folder: str, mut fx: tca.Effect<Action, Request, Slot>) {
+    if !folder_in_tree(s, folder) {
+        let has_rows = match s.crumbs { .Some(m) => !m.rows.is_empty(), .None => false }
+        if !has_rows { fx.run(.ListFolder(folder.clone())) }
+    }
+}
+
+priv fn select_current_crumb(mut s: State) {
+    // The one that is open now is where to start.
+    let .Some(d) = s.doc() else { return }
+    let here = d.path.clone()
+    let line = d.buffer.cursor.line
+    change(mut s.crumbs) { mut m =>
+        for i in 0..m.rows.len() {
+            match m.rows[i].1 {
+                .Into(p) => if here.starts_with(if p == "/" { "/" } else { "$p/" }) { m.selected = i }
+                .Open(p) => if p == here { m.selected = i }
+                .At { at, .. } => if at.line <= line { m.selected = i }
+            }
+        }
+        show_crumb(mut m)
+    }
+}
+
 /// Opens the menu, or closes it if it is that one.
-pub fn open_crumbs(mut s: State, folder: Option<str>, x: f32) {
+pub fn open_crumbs(mut s: State, folder: Option<str>, x: f32, mut fx: tca.Effect<Action, Request, Slot>) {
     if s.crumbs is .Some(m) && m.x == x { s.crumbs = .None; return }
     s.focus = .Editor
     s.menu = .None
@@ -23,14 +109,18 @@ pub fn open_crumbs(mut s: State, folder: Option<str>, x: f32) {
     s.completion = .None
     s.crumbs = .Some(Crumbs { x, folder: folder.clone() })
     fill_crumbs(mut s)
-    // The one that is open now is where to start.
-    let .Some(d) = s.doc() else { return }
-    let here = d.path.clone()
-    let line = d.buffer.cursor.line
-    change(mut s.crumbs) { mut m =>
-        for i in 0..m.rows.len() { match m.rows[i].1 { .Into(p) => if here.starts_with("$p/") { m.selected = i }, .Open(p) => if p == here { m.selected = i }, .At { at, .. } => if at.line <= line { m.selected = i } } }
-        show_crumb(mut m)
-    }
+    select_current_crumb(mut s)
+    if folder is .Some(f) { maybe_list_folder(s, f, mut fx) }
+}
+
+/// Receives the direct entries of a folder requested from disk.
+pub fn take_crumb_folder(mut s: State, folder: str, entries: Vec<(str, bool)>) {
+    let matches = match s.crumbs { .Some(m) => m.folder is .Some(f) && f == folder, .None => false }
+    if !matches { return }
+    let empty_needle = match s.crumbs { .Some(m) => m.needle.is_empty(), .None => false }
+    change(mut s.crumbs) { mut m => m.listed = .Some(entries.clone()) }
+    fill_crumbs(mut s)
+    if empty_needle { select_current_crumb(mut s) }
 }
 
 /// Scrolls to what is selected.
@@ -40,18 +130,43 @@ priv fn show_crumb(mut m: Crumbs) {
     if y < m.scroll { m.scroll = y } else if y + CRUMB_ROW > m.scroll + h { m.scroll = y + CRUMB_ROW - h }
 }
 
+priv fn sort_crumb_rows(mut rows: Vec<(str, CrumbTo)>) {
+    rows.sort_by { a, b =>
+        let a_dir = a.1 is .Into(_)
+        let b_dir = b.1 is .Into(_)
+        if a_dir != b_dir {
+            if a_dir { .Less } else { .Greater }
+        } else {
+            let ord = std.text.lower(a.0).cmp(std.text.lower(b.0))
+            if ord == .Equal { a.0.cmp(b.0) } else { ord }
+        }
+    }
+}
+
 priv fn fill_crumbs(mut s: State) {
     let .Some(m) = s.crumbs else { return }
     let want = std.text.lower(m.needle)
     let rows: Vec<(str, CrumbTo)> = []
     match m.folder {
         .Some(folder) => {
-            let head = "$folder/"
-            let n = head.len()
-            for e in s.entries {
-                if e.path.len() != n + e.name.len() || !e.path.starts_with(head) || !(want.is_empty() || std.text.lower(e.name).contains(want)) { continue }
-                rows.push((e.name.clone(), if e.is_dir { .Into(e.path.clone()) } else { .Open(e.path.clone()) }))
+            match m.listed {
+                .Some(entries) => {
+                    for (name, is_dir) in entries {
+                        if !(want.is_empty() || std.text.lower(name).contains(want)) { continue }
+                        let path = join_path(folder, name)
+                        rows.push((name.clone(), if is_dir { .Into(path) } else { .Open(path) }))
+                    }
+                }
+                .None => {
+                    let head = if folder == "/" { "/" } else { "$folder/" }
+                    let n = head.len()
+                    for e in s.entries {
+                        if e.path.len() != n + e.name.len() || !e.path.starts_with(head) || !(want.is_empty() || std.text.lower(e.name).contains(want)) { continue }
+                        rows.push((e.name.clone(), if e.is_dir { .Into(e.path.clone()) } else { .Open(e.path.clone()) }))
+                    }
+                }
             }
+            sort_crumb_rows(mut rows)
         }
         .None => if s.doc() is .Some(d) { for x in d.symbols { if want.is_empty() || std.text.lower(x.name).contains(want) { rows.push((x.name.clone(), .At { kind: x.kind, at: x.at })) } } }
     }
@@ -64,9 +179,11 @@ pub fn sift_crumbs(mut s: State, more: Option<str>) {
     fill_crumbs(mut s)
 }
 
-priv fn enter_crumb(mut s: State, folder: str) {
-    change(mut s.crumbs) { mut m => m.folder = .Some(folder.clone()); m.needle = "" }
+priv fn enter_crumb(mut s: State, folder: str, mut fx: tca.Effect<Action, Request, Slot>) {
+    change(mut s.crumbs) { mut m => m.folder = .Some(folder.clone()); m.needle = ""; m.listed = .None }
     fill_crumbs(mut s)
+    select_current_crumb(mut s)
+    maybe_list_folder(s, folder, mut fx)
 }
 
 pub fn pick_crumb(mut s: State, i: u64, mut fx: tca.Effect<Action, Request, Slot>) {
@@ -74,7 +191,7 @@ pub fn pick_crumb(mut s: State, i: u64, mut fx: tca.Effect<Action, Request, Slot
     if i >= m.rows.len() { return }
     let to = m.rows[i].1.clone()
     match to {
-        .Into(p) => enter_crumb(mut s, p)
+        .Into(p) => enter_crumb(mut s, p, mut fx)
         .Open(p) => { remember(mut s); open(mut s, p, .None, mut fx) }
         .At { at, .. } => {
             let .Some(d) = s.doc() else { return }
@@ -92,8 +209,8 @@ pub fn crumb_command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request,
     match cmd {
         .Go { how: .Down, .. } => change(mut s.crumbs) { mut m => if n > 0 { m.selected = (m.selected + 1) % n; show_crumb(mut m) } }
         .Go { how: .Up, .. } => change(mut s.crumbs) { mut m => if n > 0 { m.selected = (m.selected + n - 1) % n; show_crumb(mut m) } }
-        .Go { how: .Right, .. } => if m.selected < n { let to = m.rows[m.selected].1.clone(); if to is .Into(p) { enter_crumb(mut s, p) } }
-        .Go { how: .Left, .. } => if m.folder is .Some(f) && f != s.root { enter_crumb(mut s, folder_of(f)) }
+        .Go { how: .Right, .. } => if m.selected < n { let to = m.rows[m.selected].1.clone(); if to is .Into(p) { enter_crumb(mut s, p, mut fx) } }
+        .Go { how: .Left, .. } => if m.folder is .Some(f) && f != s.root { if parent_crumb(f) is .Some(p) { enter_crumb(mut s, p, mut fx) } }
         .Newline => pick_crumb(mut s, m.selected, mut fx)
         .Delete(_) => sift_crumbs(mut s, .None)
         .Escape => s.crumbs = .None
