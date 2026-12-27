@@ -914,35 +914,32 @@ static void *g_send;
 static void *(*g_sel)(const char *);
 
 typedef void (*SendCountTo)(void *, void *, unsigned long);
+typedef void (*SendFloat)(void *, void *, float);
 
 // Lets every window's layer keep `most` frames, and drops those it has if `drop` is set.
 static void frames_of(void *view, void *metal, int depth, unsigned long most, int drop) {
     if (!view || depth > 6) return;
     void *layer = ((Send)g_send)(view, g_sel("layer"));
     if (layer && ((SendIs)g_send)(layer, g_sel("isKindOfClass:"), metal)) {
-        ((SendCountTo)g_send)(layer, g_sel("setMaximumDrawableCount:"), most);
+        if (drop >= 0) ((SendCountTo)g_send)(layer, g_sel("setMaximumDrawableCount:"), most);
         Size size = ((SendSize)g_send)(layer, g_sel("drawableSize"));
-        if (drop && size.w > 2 && size.h > 2) {
-            // The layer lets go of the frames it keeps for later when their size changes.
+        if (drop > 0 && size.w > 2 && size.h > 2) {
+            // The layer lets go of the frames it keeps for later when their size changes. macOS still
+            // counts them until it next puts the window together, and a change of opacity too small to
+            // see has it do that. Nothing less was found to: not the size alone, nor a redraw.
             Size other = { size.w - 1, size.h };
             ((SendSet)g_send)(layer, g_sel("setDrawableSize:"), other);
             ((SendSet)g_send)(layer, g_sel("setDrawableSize:"), size);
+            ((SendFloat)g_send)(layer, g_sel("setOpacity:"), 0.9999f);
         }
+        if (drop < 0) ((SendFloat)g_send)(layer, g_sel("setOpacity:"), 1.0f);
     }
     void *views = ((Send)g_send)(view, g_sel("subviews"));
     unsigned long n = views ? ((SendCount)g_send)(views, g_sel("count")) : 0;
     for (unsigned long i = 0; i < n; i++) frames_of(((SendAt)g_send)(views, g_sel("objectAtIndex:"), i), metal, depth + 1, most, drop);
 }
-#endif
 
-// A Mac window keeps up to three frames as large as itself, 20 MB each on a Retina laptop. Three are
-// for what moves at every refresh of the screen; anything slower does as well with two. `most` is how
-// many to keep from now on, 2 or 3. With `drop`, those that aren't on the screen go at once, and the
-// next one to be drawn makes its own. For the main thread.
-void yc_ts_frames(uint32_t most, uint32_t drop) {
-    (void)most; (void)drop;
-#if defined(__APPLE__)
-    if (most < 2 || most > 3) return;
+static void frames_all(unsigned long most, int drop) {
     if (!g_send) {
         g_sel = (void *(*)(const char *))dlsym(RTLD_DEFAULT, "sel_registerName");
         g_send = dlsym(RTLD_DEFAULT, "objc_msgSend");
@@ -957,9 +954,29 @@ void yc_ts_frames(uint32_t most, uint32_t drop) {
     unsigned long n = windows ? ((SendCount)g_send)(windows, g_sel("count")) : 0;
     for (unsigned long i = 0; i < n; i++) {
         void *window = ((SendAt)g_send)(windows, g_sel("objectAtIndex:"), i);
-        frames_of(((Send)g_send)(window, g_sel("contentView")), metal, 0, most, (int)drop);
+        frames_of(((Send)g_send)(window, g_sel("contentView")), metal, 0, most, drop);
     }
     ((Send)g_send)(move, g_sel("commit"));
+}
+
+// Makes the windows opaque again, once macOS has let go of the frames.
+static void frames_done(void *none) { (void)none; frames_all(0, -1); }
+#endif
+
+// A Mac window keeps up to three frames as large as itself, 20 MB each on a Retina laptop. Three are
+// for what moves at every refresh of the screen; anything slower does as well with two. `most` is how
+// many to keep from now on, 2 or 3. With `drop`, those that aren't on the screen go at once, and the
+// next one to be drawn makes its own. For the main thread.
+void yc_ts_frames(uint32_t most, uint32_t drop) {
+    (void)most; (void)drop;
+#if defined(__APPLE__)
+    if (most < 2 || most > 3) return;
+    frames_all(most, drop ? 1 : 0);
+    if (!drop) return;
+    unsigned long long (*time)(unsigned long long, long long) = (unsigned long long (*)(unsigned long long, long long))dlsym(RTLD_DEFAULT, "dispatch_time");
+    void (*after)(unsigned long long, void *, void *, void (*)(void *)) = (void (*)(unsigned long long, void *, void *, void (*)(void *)))dlsym(RTLD_DEFAULT, "dispatch_after_f");
+    void *queue = dlsym(RTLD_DEFAULT, "_dispatch_main_q");
+    if (time && after && queue) after(time(0, 2000000000ll), queue, 0, frames_done);
 #endif
 }
 
