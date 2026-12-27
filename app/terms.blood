@@ -189,7 +189,7 @@ pub fn State.term_columns(s: State, side: bool) -> Vec<Vec<u64>> {
 }
 
 /// All the room for them, under the bar.
-pub fn State.term_room(s: State, side: bool) -> (f32, f32) { if side { (s.side_room() - 1.0, s.height - TERM_BAR) } else { (s.editor_width() - s.list_room(), s.low_room() - TERM_BAR) } }
+pub fn State.term_room(s: State, side: bool) -> (f32, f32) { if side { (s.side_room() - 1.0, s.height - s.toolbar() - TERM_BAR) } else { (s.editor_width() - s.list_room(), s.low_room() - TERM_BAR) } }
 
 /// Where one of the terminals on show is, from the corner of their room.
 @derive(Copy, Eq, Show)
@@ -235,7 +235,7 @@ pub fn State.parts(s: State) -> Vec<Part> {
     let out: Vec<Part> = []
     if low - bar - TABS - JUMP > 1.0 { out.push(Part { term: .None, x: left, y: bar, w: s.editor_width(), h: low - bar }) }
     for p in s.term_places(false) { out.push(Part { term: .Some(p.term), x: left + p.x, y: low + TERM_BAR + p.y, w: p.w, h: p.h }) }
-    for p in s.term_places(true) { out.push(Part { term: .Some(p.term), x: left + s.editor_width() + p.x, y: TERM_BAR + p.y, w: p.w, h: p.h }) }
+    for p in s.term_places(true) { out.push(Part { term: .Some(p.term), x: left + s.editor_width() + p.x, y: bar + TERM_BAR + p.y, w: p.w, h: p.h }) }
     out
 }
 
@@ -796,8 +796,9 @@ pub fn terminals_beside(s: State, c: Chrome, mut v: ui.View<Action>) {
     let .Some(front) = s.front_term(true) else { return }
     let w = s.side_room()
     v.col("beside", ui.Box { w: fixed(w), h: .Fill, style: v.style(ui.Style { bg: .Some(s.colors().bg), clip_children: true }), pad: ui.Insets { left: 1.0 } }) { mut v =>
-        fill(mut v, 0.0, 0.0, 1.0, s.height, c.line, 0.0)
+        fill(mut v, 0.0, 0.0, 1.0, s.height - s.toolbar(), c.line, 0.0)
         v.row("bar", ui.Box { w: .Fill, h: fixed(TERM_BAR), align: .Center, style: v.style(ui.Style { bg: .Some(c.bar), clip_children: true }), pad: ui.Insets { left: 6.0, right: 6.0 }, gap: 2.0 }) { mut v =>
+            rule(mut v, s, 0.0, 0.0, w, 0.5, c.line)
             rule(mut v, s, 0.0, TERM_BAR - 0.5, w, 0.5, c.line)
             let heads = s.groups(true)
             let each = lesser_f((w - 160.0) / heads.len().to_f32(), 170.0)
@@ -813,7 +814,7 @@ pub fn terminals_beside(s: State, c: Chrome, mut v: ui.View<Action>) {
                     write(mut v, 22.0, 0.0, each - 26.0, 22.0, fit(mut v, label, each - 30.0, font), if on { c.text } else { c.dim }, font)
                     v.spacer("pad", fixed(1.0), .Fill)
                 }
-                can_haul(mut v, s, .Term(s.terms[if on { front } else { i }].name.clone()), s.term_corner(true).0 + 6.0 + at * (each + 2.0), 5.0)
+                can_haul(mut v, s, .Term(s.terms[if on { front } else { i }].name.clone()), s.term_corner(true).0 + 6.0 + at * (each + 2.0), s.toolbar() + 5.0)
                 at += 1.0
                 v.describe(0, label)
             }

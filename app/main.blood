@@ -1607,14 +1607,14 @@ priv fn now() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() }
 
 /// The part of the window that the keys go to.
 priv fn keyed_view(s: State) -> ui.Id {
-    let window = ui.key("root").child("window")
+    let body = ui.key("root").child("window").child("center").child("body")
     if s.keyed_term() is .Some(i) {
-        let place = if s.terms[i].side { window.child("beside") } else { window.child("middle").child("panel").child("terms") }
+        let place = if s.terms[i].side { body.child("beside") } else { body.child("middle").child("panel").child("terms") }
         let columns = s.term_columns(s.terms[i].side)
         let at = columns.find_index({ c => c.contains(i) }) ?? 0
         return place.child("panes").child(s.terms[columns[at][0]].name).child("p-${s.terms[i].name}").child(s.terms[i].name)
     }
-    window.child("middle").child("editor")
+    body.child("middle").child("editor")
 }
 
 /// Runs the window until it closes. A turn draws the state, then collects input; the reducer and

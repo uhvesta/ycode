@@ -1006,6 +1006,66 @@ test "a terminal is dragged next to another, into its place, or out on its own" 
     assert names(st.state, false) == [["d"], ["c", "b"]] && keyed(st) == "c"
 }
 
+test "side terminal bar sits below the unified window toolbar so dragging hauls the terminal instead of the window" {
+    let st = four()
+    let right = st.state.nav_width + st.state.editor_width()
+    let side_x = right + 40.0
+    // In Window mode, the side terminal sits below TOOLBAR (52pt), outside the macOS unified titlebar drag band.
+    assert st.state.toolbar() == TOOLBAR
+    assert st.state.term_corner(true).1 == TOOLBAR + TERM_BAR
+    assert st.state.term_room(true).1 == st.state.height - TOOLBAR - TERM_BAR
+    let side_part = st.state.parts().find({ p => p.term == st.state.term("d") })
+    assert side_part is .Some(p) && p.y == TOOLBAR + TERM_BAR
+    assert st.state.spot_at("a", side_x, 20.0) is .None
+    assert st.state.spot_at("a", side_x, TOOLBAR + 10.0) is .Some((.Own(true), r)) && r.y == TOOLBAR && r.h == TERM_BAR
+    assert st.state.pointer_at(right, 20.0) is .Default
+    assert st.state.pointer_at(right, TOOLBAR + 10.0) is .ResizeEW
+    assert st.state.pointer_at(side_x, 20.0) is .Default
+    assert st.state.pointer_at(side_x, TOOLBAR + TERM_BAR + 20.0) is .Text
+
+    // Lay out the real UI scene and verify the rendered side terminal tab lies below TOOLBAR and drags via Haul.
+    let text = ui.OutlineText {}
+    let sh = ui.Window.headless(.Dark)
+    let w = ui.Scene.open<Action>(NODES, st.state.width, st.state.height)
+    w.prefer(.Instant)
+    let _ = w.step_with(st.state, mut sh, text, draw)
+    let beside = ui.key("root").child("window").child("center").child("body").child("beside")
+    let .Some(bar_rect) = w.rect_of(beside.child("bar")) else { assert false; return }
+    let .Some(tab_rect) = w.rect_of(beside.child("bar").child("d")) else { assert false; return }
+    assert bar_rect.y == TOOLBAR && bar_rect.h == TERM_BAR
+    assert tab_rect.y >= TOOLBAR
+
+    // Pressing empty toolbar space above the side terminal does not claim Haul or resize edges, keeping window drag working.
+    let top_actions: Vec<Action> = []
+    w.input_with(mut top_actions, .Down { x: tab_rect.x + 12.0, y: 20.0 }, { _, mut v => draw(st.state, mut v) }, { mut all, move msg, move cmds => { all.push(move msg); cmds } })
+    w.input_with(mut top_actions, .Up { x: tab_rect.x + 12.0, y: 20.0 }, { _, mut v => draw(st.state, mut v) }, { mut all, move msg, move cmds => { all.push(move msg); cmds } })
+    assert top_actions.is_empty()
+
+    // Dragging the side terminal tab below TOOLBAR hauls terminal "d" onto bottom terminal "c".
+    let ci = st.state.term("c") ?? 0
+    let cp = st.state.term_places(false).find({ p => p.term == ci }) ?? st.state.term_places(false)[0]
+    let cc = st.state.term_corner(false)
+    let drop_x = cc.0 + cp.x + cp.w * 0.5
+    let drop_y = cc.1 + cp.y + cp.h * 0.9
+    let tx = tab_rect.x + tab_rect.w * 0.5
+    let ty = tab_rect.y + tab_rect.h * 0.5
+    w.input_with(mut st, .Down { x: tx, y: ty }, { s, mut v => draw(s.state, mut v) }, { mut s, move msg, move cmds => { send(mut s, move msg); cmds } })
+    assert st.state.haul is .Some(h) && h.what == .Term("d") && h.y >= TOOLBAR
+    let _ = w.step_with(st.state, mut sh, text, draw)
+    w.input_with(mut st, .Move { x: drop_x, y: drop_y }, { s, mut v => draw(s.state, mut v) }, { mut s, move msg, move cmds => { send(mut s, move msg); cmds } })
+    assert st.state.haul is .Some(h) && h.on
+    let _ = w.step_with(st.state, mut sh, text, draw)
+    w.input_with(mut st, .Up { x: drop_x, y: drop_y }, { s, mut v => draw(s.state, mut v) }, { mut s, move msg, move cmds => { send(mut s, move msg); cmds } })
+    assert !st.state.shows_terms(true) && keyed(st) == "d" && st.state.haul is .None
+
+    // In embedded Panel mode (no window toolbar), the side terminal starts at y = 0.
+    st.state.frame = .Panel
+    send(mut st, open_term("e", Dock { side: true }))
+    assert st.state.toolbar() == 0.0
+    assert st.state.term_corner(true).1 == TERM_BAR
+    assert st.state.term_room(true).1 == st.state.height - TERM_BAR
+}
+
 test "a line and column come off a path, and nothing else does" {
     assert spot_of("a/b.go:12:4") == (Spot { path: "a/b.go", line: 12, col: 4 })
     assert spot_of("a/b.go:12") == (Spot { path: "a/b.go", line: 12, col: 0 })

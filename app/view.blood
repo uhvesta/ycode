@@ -15,24 +15,28 @@ pub fn draw(s: State, mut v: ui.View<Action>) {
         }
         v.row("window", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             if s.show_navigator { navigator(s, c, mut v) }
-            v.col("middle", ui.Box { w: fixed(s.editor_width()), h: .Fill }) { mut v =>
+            v.col("center", ui.Box { w: fixed(s.editor_width() + s.side_room()), h: .Fill }) { mut v =>
                 if s.frame is .Window { toolbar(s, c, mut v) }
-                tab_bar(s, c, mut v)
-                if s.reviewing && s.review is .Some(r) {
-                    review_bar(s, c, r, mut v)
-                    match r.page { .Files => review(s, c, r, mut v), .Talk => talk_view(s, c, r, mut v), .Commits => commits_view(s, c, r, mut v) }
-                } else if s.graph is .Some(g) {
-                    graph_bar(s, c, g, mut v)
-                    graph_view(s, c, g, mut v)
-                } else {
-                    jump_bar(s, c, mut v)
-                    if s.find is .Some(f) { find_bar(s, c, f, mut v) }
-                    if s.on_page() && s.doc() is .Some(d) && d.page is .Some(p) { page_view(s, c, d, p, mut v) } else { editor(s, c, mut v) }
+                v.row("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    v.col("middle", ui.Box { w: fixed(s.editor_width()), h: .Fill }) { mut v =>
+                        tab_bar(s, c, mut v)
+                        if s.reviewing && s.review is .Some(r) {
+                            review_bar(s, c, r, mut v)
+                            match r.page { .Files => review(s, c, r, mut v), .Talk => talk_view(s, c, r, mut v), .Commits => commits_view(s, c, r, mut v) }
+                        } else if s.graph is .Some(g) {
+                            graph_bar(s, c, g, mut v)
+                            graph_view(s, c, g, mut v)
+                        } else {
+                            jump_bar(s, c, mut v)
+                            if s.find is .Some(f) { find_bar(s, c, f, mut v) }
+                            if s.on_page() && s.doc() is .Some(d) && d.page is .Some(p) { page_view(s, c, d, p, mut v) } else { editor(s, c, mut v) }
+                        }
+                        low_panel(s, c, mut v)
+                        status_bar(s, c, mut v)
+                    }
+                    if s.shows_terms(true) { terminals_beside(s, c, mut v) }
                 }
-                low_panel(s, c, mut v)
-                status_bar(s, c, mut v)
             }
-            if s.shows_terms(true) { terminals_beside(s, c, mut v) }
             if s.show_inspector { inspector(s, c, mut v) }
         }
         seams_view(s, c, mut v)
@@ -60,8 +64,9 @@ pub fn State.pointer_at(s: State, x: f32, y: f32) -> ui.PointerCursor {
     if x < left || x < 0.0 || y < 0.0 { return .Default }
     if x >= right {
         if !s.shows_terms(true) || x >= right + s.side_room() { return .Default }
-        if y < TERM_BAR { return if x < right + 6.0 { .ResizeEW } else { .Default } }
-        return term_pointer(s, true, x - right, y - TERM_BAR)
+        if y < s.toolbar() { return .Default }
+        if y < s.toolbar() + TERM_BAR { return if x < right + 6.0 { .ResizeEW } else { .Default } }
+        return term_pointer(s, true, x - right, y - s.toolbar() - TERM_BAR)
     }
     let bottom = s.height - STATUS
     let panel = bottom - s.low_room()
@@ -99,7 +104,7 @@ priv fn activity_text(s: State) -> (str, ui.Color, str) {
 }
 
 priv fn toolbar(s: State, c: Chrome, mut v: ui.View<Action>) {
-    let w = s.editor_width()
+    let w = s.editor_width() + s.side_room()
     let busy = s.activity is .Building | .Running | .Testing
     let left = if s.show_navigator { 14.0 } else { 14.0 + s.title_inset }
     let own: f32 = if s.title_inset > 0.0 { 0.0 } else { 66.0 }
