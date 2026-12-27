@@ -37,6 +37,7 @@ You need Blood 0.0.23, a C compiler, `curl` and, for Blood's own grammar, `npx`.
 
 ```bash
 scripts/grammars.sh
+scripts/langserve.sh
 scripts/there.sh   # only for projects on other machines
 ```
 
@@ -203,7 +204,9 @@ Nothing about a language is in the code.
 
 - **Languages:** `resources/languages.json` names each one's extensions, the programs in a script's
   `#!` line, grammar, query, server, and build, run and test commands. A new language is an entry
-  there, a grammar library in `resources/grammars/` and a query in `resources/queries/`.
+  there, a grammar library in `resources/grammars/` and a query in `resources/queries/`. Put entries
+  in `~/.config/ycode/languages.json` to override a language's server or commands (for example,
+  `[{"id": "go", "lsp": ["gopls"]}]`).
 - **Colours:** a query's captures are Xcode's token classes, plus `@quiet` for what every file has to
   say, such as Go's `if err != nil`. `@module` and `@field` colour a
   name only where its file imports or declares it.
@@ -219,12 +222,14 @@ Nothing about a language is in the code.
 - **Keys:** `~/.config/ycode/keymap.json` adds to or replaces the bindings.
 
 Colouring works for Go, Rust, Python, Java, Swift, TypeScript, TSX, Bazel, Starlark, Blood, C, JSON,
-Bash, TOML 1.1, YAML, Helm, Terraform and HCL. Servers are found on `PATH`: gopls, rust-analyzer,
-pyright, typescript-language-server, sourcekit-lsp, jdtls, starpls, `blood lsp`, bash-language-server,
-yaml-language-server, vscode-json-language-server, terraform-ls, helm_ls and tombi (TOML) have been tried here;
-clangd is configured but hasn't. Without a server, definitions are found by name in the project's own files. tombi reads a file as TOML 1.0 unless a `tombi.toml` in the
-project says `toml-version = "v1.1.0"`. In a chart, what is in `templates/` beside `Chart.yaml` is Helm:
-YAML's colours around the template language's own.
+Bash, TOML 1.1, YAML, Helm, Terraform and HCL. [langserve](https://github.com/uhvesta/langserve) is
+bundled by default for Go, Rust, Python, Java, Bazel, Starlark, JSON, Bash, TOML, YAML, Helm,
+Terraform, HCL and Markdown, falling back to servers on `PATH` (gopls, rust-analyzer, pyright,
+jdtls, starpls, bash-language-server, yaml-language-server, vscode-json-language-server,
+terraform-ls, helm_ls, tombi) when it is absent, such as on another machine. Other languages use
+servers on `PATH`: typescript-language-server, sourcekit-lsp, `blood lsp` and clangd. Without a
+server, definitions are found by name in the project's own files. In a chart, what is in `templates/`
+beside `Chart.yaml` is Helm: YAML's colours around the template language's own.
 
 ![A Helm template beside Terraform, shell, TOML and YAML files](docs/helm.png)
 

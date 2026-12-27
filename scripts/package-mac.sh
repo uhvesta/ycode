@@ -4,13 +4,14 @@
 #   scripts/package-mac.sh VERSION
 #
 # Runs on a Mac with Apple silicon, or on Linux with BLOOD_CC=$PWD/scripts/cc, MACOS_SDK (see
-# scripts/mac-sdk.sh), LLVM 19 with lld, and rcodesign. Run scripts/grammars.sh and
-# scripts/there.sh first.
+# scripts/mac-sdk.sh), LLVM 19 with lld, and rcodesign. Run scripts/grammars.sh,
+# scripts/langserve.sh and scripts/there.sh first.
 set -euo pipefail
 
 version=${1:?usage: scripts/package-mac.sh VERSION}
 cd "$(dirname "$0")/.."
 [ -f resources/grammars/blood.dylib ] || { echo "Run scripts/grammars.sh first, on Linux with MACOS_SDK set." >&2; exit 1; }
+[ -f resources/bin/langserve.macos-arm64 ] || { [ "$(uname -sm)" = "Darwin arm64" ] && [ -f resources/bin/langserve ]; } || { echo "Run scripts/langserve.sh first, on Linux with MACOS_SDK set." >&2; exit 1; }
 [ -f resources/there/macos-arm64 ] || { echo "Run scripts/there.sh first, on Linux with MACOS_SDK set." >&2; exit 1; }
 
 case $(uname -sm) in
@@ -38,6 +39,10 @@ compile --target=arm64-apple-macosx26.0 -O1 -Wall -Werror -o "$app/Contents/MacO
 cp -R resources/. packaging/mac/icon.icns "$app/Contents/Resources/"
 rm -f "$app"/Contents/Resources/grammars/*.so
 install -d "$app/Contents/Resources/bin"
+if [ -f "$app/Contents/Resources/bin/langserve.macos-arm64" ]; then
+  mv "$app/Contents/Resources/bin/langserve.macos-arm64" "$app/Contents/Resources/bin/langserve"
+fi
+chmod 755 "$app/Contents/Resources/bin/langserve"
 install -m 755 packaging/mac/hold packaging/mac/launch "$app/Contents/Resources/bin/"
 cp treesitter/vendor/tree-sitter/LICENSE "$app/Contents/Resources/grammars/licenses/tree-sitter"
 
@@ -48,6 +53,7 @@ python3 -c 'import plistlib, sys; plistlib.load(open(sys.argv[1], "rb"))' "$app/
 
 # Signed ad hoc: Apple silicon runs nothing unsigned.
 for lib in "$app"/Contents/Resources/grammars/*.dylib; do sign "$lib"; done
+sign "$app/Contents/Resources/bin/langserve"
 sign "$app/Contents/Resources/there/macos-arm64"
 sign "$app/Contents/MacOS/ycode-bin"
 sign "$app"

@@ -430,8 +430,14 @@ pub fn inspector(s: State, c: Chrome, mut v: ui.View<Action>) {
             let lang = match s.lang() { .Some(l) => l.name.clone(), .None => "Plain Text" }
             let tabs = match s.lang() { .Some(l) => l.tabs, .None => false }
             let width = match s.lang() { .Some(l) => l.indent, .None => 4 }
-            let server = match s.lang() { .Some(l) => if l.lsp.is_empty() { "None" } else { l.lsp[0].clone() }, .None => "None" }
-            let live = match s.lang() { .Some(l) => s.servers.contains(l.id), .None => false }
+            let server = match s.lang() {
+                .Some(l) => match s.server_of_lang(l.id) {
+                    .Some(name) => name
+                    .None => if l.lsp.is_empty() { "None" } else { base_name(l.lsp[0][0]) }
+                }
+                .None => "None"
+            }
+            let live = match s.lang() { .Some(l) => s.server_of_lang(l.id) is .Some(_), .None => false }
             let sections: Vec<(str, Vec<(str, str)>)> = [
                 ("Identity", [("Name", d.name.clone()), ("Type", lang), ("Path", s.relative(d.path))]),
                 ("Text Settings", [("Indent Using", if tabs { "Tabs" } else { "Spaces" }), ("Widths", "Tab $TAB   Indent $width")]),

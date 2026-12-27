@@ -41,8 +41,9 @@ cask "ycode" do
       ycode path/to/project
     Terminals that outlive their window:
       hold help
-    Language servers aren't included. ycode uses the ones on your PATH, such as gopls,
-    rust-analyzer, pyright-langserver, typescript-language-server, jdtls and sourcekit-lsp.
+    langserve is bundled for Go, Rust, Python, Java, Bazel/Starlark, Bash, Terraform,
+    Helm, YAML, TOML, JSON and Markdown. Other languages (such as TypeScript, Swift, C
+    and Blood) use servers on your PATH.
   EOS
 end
 CASK

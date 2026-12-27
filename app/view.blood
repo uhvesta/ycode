@@ -745,11 +745,14 @@ priv fn status_bar(s: State, c: Chrome, mut v: ui.View<Action>) {
             write_right(mut v, w - 294.0, 0.0, 280.0, STATUS, "${selected}Line: ${at.line + 1}  Col: $col", c.dim, 11.0)
         }
         let server = match s.lang() {
-            .Some(l) => if l.lsp.is_empty() { "" } else if s.servers.contains(l.id) { "${l.lsp[0]} connected" } else { "${l.lsp[0]} not running" }
+            .Some(l) => match s.server_of_lang(l.id) {
+                .Some(name) => "$name connected"
+                .None => if l.lsp.is_empty() { "" } else { "${base_name(l.lsp[0][0])} not running" }
+            }
             .None => ""
         }
         if !server.is_empty() {
-            let live = match s.lang() { .Some(l) => s.servers.contains(l.id), .None => false }
+            let live = match s.lang() { .Some(l) => s.server_of_lang(l.id) is .Some(_), .None => false }
             fill(mut v, 44.0, 10.0, 6.0, 6.0, if live { c.ok } else { c.faint }, 3.0)
             write(mut v, 55.0, 0.0, 240.0, STATUS, server, c.dim, ink(11.0, 0))
         }

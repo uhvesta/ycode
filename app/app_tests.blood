@@ -1742,3 +1742,87 @@ test "text in a review is selected by dragging, copied and commented on" {
     st.send(.ReviewPress { press: .Up, x: 0.0, y: 0.0 })
     assert !st.state.dragging && lh > 0.0
 }
+
+test "languages accept one server or a list, and overrides replace what they name" {
+    let langs = (try parse_languages("[{\"id\":\"go\",\"lsp\":[[\"langserve\",\"serve\"],[\"gopls\"]]},{\"id\":\"blood\",\"lsp\":[\"blood\",\"lsp\"]}]")).ok() ?? []
+    assert langs.len() == 2
+    assert langs[0].lsp == [["langserve", "serve"], ["gopls"]]
+    assert langs[1].lsp == [["blood", "lsp"]]
+    let _ = try merge_languages(mut langs, "[{\"id\":\"go\",\"lsp\":[\"gopls\"]},{\"id\":\"blood\",\"lsp\":[]},{\"id\":\"zig\",\"extensions\":[\"zig\"],\"lsp\":[\"zls\"]}]")
+    assert langs.len() == 3
+    assert langs[0].lsp == [["gopls"]]
+    assert langs[1].lsp.is_empty()
+    assert langs[2].id == "zig" && langs[2].lsp == [["zls"]]
+}
+
+test "a bundled server is picked locally, and left to PATH on another machine" {
+    provide { std.sys.Host } {
+        let root = "${(try std.sys.Fs.resolve(std.sys.Env.var("TMPDIR") ?? "/tmp")).ok() ?? "/tmp"}/ycode-lsp-${std.sys.Process.pid()}"
+        make_folders("$root/bin")
+        defer { let _ = try std.sys.Fs.remove_tree(root) }
+        put("$root/bin/langserve")
+        assert resolve_lsp_cmd(["langserve", "serve"], "/demo", "/c/far", root) == ["$root/bin/langserve", "serve"]
+        assert resolve_lsp_cmd(["gopls"], "/demo", "/c/far", root) == ["gopls"]
+        assert resolve_lsp_cmd(["langserve", "serve"], "/c/far/box/demo", "/c/far", root) == ["langserve", "serve"]
+    }
+}
+
+test "bundled langserve answers LSP requests and is shared across languages" {
+    provide { ts.Sys, std.sys.Host } {
+        if !((try std.sys.Fs.exists("resources/bin/langserve")).ok() ?? false) { return }
+        let root = (try std.sys.Fs.resolve("samples/courier")).ok() ?? ""
+        let .Ok(s) = try Server.start(["langserve", "serve"], root, "/none", "resources") else { assert false; return }
+        assert s.name == "langserve"
+        let queue_path = "$root/internal/queue/queue.go"
+        let text = (try std.sys.Fs.read_text(queue_path)).ok() ?? ""
+        s.sync("go", queue_path, text)
+        // Wait for `initialize` to finish, then ask for hover on `Queue`.
+        let ready = false
+        let hovered = ""
+        let until = std.sys.Clock.now() + 15_000_000_000
+        let asked = false
+        while std.sys.Clock.now() < until {
+            let heard: Vec<Heard> = []
+            assert s.poll(mut heard)
+            for h in heard {
+                if h is .Ready { .. } { ready = true }
+                if h is .Hovered { text, .. } { hovered = text.clone() }
+            }
+            if ready && !asked {
+                asked = true
+                // Find `Queue` in queue.go.
+                let lines = Buffer.from_text(text).lines
+                for ln in 0..lines.len() {
+                    if (try lines[ln].find("type Queue")).ok() is .Some(col) {
+                        s.hover(queue_path, Pos { line: ln, col: col + 5 }, col + 5)
+                        break
+                    }
+                }
+            }
+            if !hovered.is_empty() { break }
+            std.sys.Clock.sleep(std.time.millis(20))
+        }
+        s.stop()
+        assert ready && hovered.contains("Queue")
+
+        // Opening files of several langserve languages in one project shares one server process.
+        let beacon = (try std.sys.Fs.resolve("samples/beacon")).ok() ?? ""
+        let .Ok(d) = try prepare(Options { project: beacon.clone(), resources: "resources", snapshot: "x" }) else { assert false; return }
+        for rel in ["values.yaml", "beacon.toml", "scripts/roll.sh", "infra/main.tf", "templates/deployment.yaml"] {
+            d.perform(.Sync("$beacon/$rel"))
+        }
+        assert d.servers.len_linear() == 1
+        let connected = false
+        let until2 = std.sys.Clock.now() + 15_000_000_000
+        while std.sys.Clock.now() < until2 {
+            let _ = d.listen()
+            if d.store.state.server_of_lang("yaml") == .Some("langserve") && d.store.state.server_of_lang("helm") == .Some("langserve") && d.store.state.server_of_lang("terraform") == .Some("langserve") {
+                connected = true
+                break
+            }
+            std.sys.Clock.sleep(std.time.millis(20))
+        }
+        d.shut_down()
+        assert connected
+    }
+}

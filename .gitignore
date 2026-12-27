@@ -3,6 +3,7 @@
 *.o
 *.so
 *.dylib
+/resources/bin/
 /resources/grammars/
 /resources/there/
 /embed/rust/target/

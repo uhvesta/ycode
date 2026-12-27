@@ -19,7 +19,8 @@ pub struct Lang {
     pub comment: str
     pub indent: u64
     pub tabs: bool
-    pub lsp: Vec<str>
+    /// Language server commands to try in order; the first available one is used.
+    pub lsp: Vec<Vec<str>>
     pub lsp_id: str
     pub build: str
     pub run: str
@@ -56,6 +57,24 @@ priv fn texts_at(v: std.json.Value, key: str) -> Vec<str> {
     let .Some(list) = v.get_view(key) else { return out }
     for i in 0..list.len() {
         if list.at_view(i) is .Some(x) && x.as_str() is .Some(s) { out.push(s) }
+    }
+    out
+}
+
+/// Reads an `lsp` field: either a single command (`["gopls"]`) or a list of commands to try in order.
+priv fn lsps_at(v: std.json.Value) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    let .Some(list) = v.get_view("lsp") else { return out }
+    if list.len() == 0 { return out }
+    if list.at_view(0) is .Some(first) && first.as_str() is .Some(_) {
+        let one = texts_at(v, "lsp")
+        if !one.is_empty() { out.push(one) }
+        return out
+    }
+    for i in 0..list.len() {
+        let args: Vec<str> = []
+        if list.at_view(i) is .Some(one) { for k in 0..one.len() { if one.at_view(k) is .Some(a) && a.as_str() is .Some(s) { args.push(s) } } }
+        if !args.is_empty() { out.push(args) }
     }
     out
 }
@@ -116,11 +135,41 @@ pub fn parse_languages(text: str) -> Vec<Lang> fails { std.json.Bad } {
         out.push(Lang {
             name: text_at(v, "name", id), badge: text_at(v, "badge", ""), tint: hex_color(text_at(v, "tint", "8E8E93")),
             extensions: texts_at(v, "extensions"), filenames: texts_at(v, "filenames"), interpreters: texts_at(v, "interpreters"), query: text_at(v, "query", grammar),
-            comment: text_at(v, "comment", ""), indent, tabs, lsp: texts_at(v, "lsp"), lsp_id: text_at(v, "lsp_id", id),
+            comment: text_at(v, "comment", ""), indent, tabs, lsp: lsps_at(v), lsp_id: text_at(v, "lsp_id", id),
             build: text_at(v, "build", ""), run: text_at(v, "run", ""), check: text_at(v, "test", ""), debug: debugging_at(v), under: text_at(v, "under", ""), within: within_at(v), prose: if v.get_view("prose") is .Some(b) { b.as_bool() ?? false } else { false }, grammar, id,
         })
     }
     out
+}
+
+/// Applies user overrides from a second `languages.json`: matching `id`s replace the fields given,
+/// and new `id`s are appended.
+pub fn merge_languages(mut langs: Vec<Lang>, text: str) fails { std.json.Bad } {
+    let root = std.json.Value.parse(text)?
+    for i in 0..root.len() {
+        let .Some(v) = root.at_view(i) else { continue }
+        let id = text_at(v, "id", "")
+        if id.is_empty() { continue }
+        let .Some(at) = langs.find_index({ l => l.id == id }) else {
+            let grammar = text_at(v, "grammar", id)
+            let indent = if v.get_view("indent") is .Some(n) { n.as_u64() ?? 4 } else { 4 }
+            let tabs = if v.get_view("tabs") is .Some(b) { b.as_bool() ?? false } else { false }
+            langs.push(Lang {
+                name: text_at(v, "name", id), badge: text_at(v, "badge", ""), tint: hex_color(text_at(v, "tint", "8E8E93")),
+                extensions: texts_at(v, "extensions"), filenames: texts_at(v, "filenames"), interpreters: texts_at(v, "interpreters"), query: text_at(v, "query", grammar),
+                comment: text_at(v, "comment", ""), indent, tabs, lsp: lsps_at(v), lsp_id: text_at(v, "lsp_id", id),
+                build: text_at(v, "build", ""), run: text_at(v, "run", ""), check: text_at(v, "test", ""), debug: debugging_at(v), under: text_at(v, "under", ""), within: within_at(v), prose: if v.get_view("prose") is .Some(b) { b.as_bool() ?? false } else { false }, grammar, id,
+            })
+            continue
+        }
+        if v.get_view("lsp") is .Some(_) { langs[at].lsp = lsps_at(v) }
+        if v.get_view("lsp_id") is .Some(_) { langs[at].lsp_id = text_at(v, "lsp_id", langs[at].lsp_id) }
+        if v.get_view("build") is .Some(_) { langs[at].build = text_at(v, "build", "") }
+        if v.get_view("run") is .Some(_) { langs[at].run = text_at(v, "run", "") }
+        if v.get_view("test") is .Some(_) { langs[at].check = text_at(v, "test", "") }
+        if v.get_view("indent") is .Some(n) { langs[at].indent = n.as_u64() ?? langs[at].indent }
+        if v.get_view("tabs") is .Some(b) { langs[at].tabs = b.as_bool() ?? langs[at].tabs }
+    }
 }
 
 pub fn base_name(path: str) -> str { (std.path.file_name_view_in(.Posix, path) ?? "").to_owned() }

@@ -269,7 +269,8 @@ pub struct State {
     pub activity: Activity = .Idle
     /// The time of the last build, such as `9:41 AM`.
     pub activity_at: str = ""
-    pub servers: Vec<str> = []
+    /// Connected language servers, as `(language id, server display name)`.
+    pub servers: Vec<(str, str)> = []
     pub console: Vec<str> = []
     pub back: Vec<(str, ycode.Pos)> = []
     pub forward: Vec<(str, ycode.Pos)> = []
@@ -595,7 +596,14 @@ pub enum Action {
     Pasted(str)
     Printed(str)
     Ended { ok: bool, at: str }
-    Server(str)
+    Server { lang: str, name: str }
+    ServerDown(str)
+}
+
+/// The name of the connected language server for `lang_id`, if one is running.
+pub fn State.server_of_lang(s: State, lang_id: str) -> Option<str> {
+    for (id, name) in s.servers { if id == lang_id { return .Some(name.clone()) } }
+    .None
 }
 
 /// A button's name, and where the button is.

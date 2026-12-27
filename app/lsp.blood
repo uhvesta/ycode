@@ -7,8 +7,11 @@ namespace ycode
 pub enum Asked { Initialize, Complete { path: str, at: Pos }, Define, Peek, CallRoot { path: str, at: Pos }, Calls { id: u64, incoming: bool }, Hover { path: str, at: Pos }, Declared { path: str, at: Pos }, Refer(str), Rename }
 
 pub struct Server {
-    pub lang: str
+    /// Canonical key of the logical server command (shared by languages that use the same server).
+    pub key: str
+    /// Short name for display, such as `langserve` or `gopls`.
     pub name: str
+    pub alive: bool = true
     priv child: std.sys.IoChild
     /// The URI here of the other machine's `/`, for a server that runs there.
     priv near: str
@@ -24,6 +27,23 @@ pub struct Server {
     priv unsent: Vec<(str, str, str)> = []
     /// What the server has of each file it was sent.
     priv sent: Map<str, Sent>
+}
+
+pub fn Server.is_ready(s: Server) -> bool { s.ready }
+
+/// Canonical key for a language server command, so languages sharing one server share one process.
+pub fn lsp_key(args: Vec<str>) -> str { std.text.join(args, "\0") }
+
+/// Uses a bundled executable under `resources/bin/` for local projects when one is present.
+pub fn resolve_lsp_cmd(args: Vec<str>, root: str, folder: str, resources: str) -> Vec<str> needs { std.sys.Fs } {
+    if args.is_empty() || far_of(folder, root) is .Some(_) || args[0].contains("/") || resources.is_empty() { return args.clone() }
+    let bundled = "$resources/bin/${args[0]}"
+    if (try std.sys.Fs.exists(bundled)).ok() ?? false {
+        let out = args.clone()
+        out[0] = (try std.sys.Fs.resolve(bundled)).ok() ?? bundled
+        return out
+    }
+    args.clone()
 }
 
 /// The last version sent of a file, a digest of it, and where its text ended.
@@ -149,13 +169,14 @@ pub fn take_message(mut inbox: std.bytes.Bytes) -> Option<str> {
     .Some(text)
 }
 
-/// Starts `lang`'s server in `root`, or explains why it can't. `folder` holds the copies of other
+/// Starts the server `args` in `root`, or explains why it can't. `folder` holds the copies of other
 /// machines' files: for one of those the server runs there, and hears of files by their names there.
-pub fn Server.start(lang: Lang, root: str, folder: str) -> Server needs { std.sys.Process } fails { std.sys.IoError } {
-    let cmd = command_at(folder, lang.lsp, root, How { login: true })
+pub fn Server.start(args: Vec<str>, root: str, folder: str, resources: str) -> Server needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let resolved = resolve_lsp_cmd(args, root, folder, resources)
+    let cmd = command_at(folder, resolved, root, How { login: true })
     let near = match far_of(folder, root) { .Some((host, _)) => "${uri_of("$folder/$host")}/", .None => "" }
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true })?
-    let s = Server { lang: lang.id.clone(), name: lang.lsp[0].clone(), child, inbox: std.bytes.Bytes.new(), sent: Map.new(), near }
+    let s = Server { key: lsp_key(args), name: base_name(args[0]), child, inbox: std.bytes.Bytes.new(), sent: Map.new(), near }
     let uri = quote(uri_of(root))
     let caps = r#"{"textDocument":{"synchronization":{"didSave":true},"publishDiagnostics":{},"completion":{"completionItem":{"snippetSupport":false}},"definition":{},"references":{},"hover":{"contentFormat":["markdown","plaintext"]},"callHierarchy":{},"rename":{}},"workspace":{"workspaceEdit":{"documentChanges":true},"configuration":true,"workspaceFolders":true}}"#
     let params = "{\"processId\":null,\"rootUri\":$uri,\"workspaceFolders\":[{\"uri\":$uri,\"name\":\"project\"}],\"capabilities\":$caps}"

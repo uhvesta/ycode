@@ -62,6 +62,14 @@ jobs:
           key: grammars-both-${{ hashFiles('scripts/grammars.sh', 'scripts/toml-1.1.patch', 'scripts/cc', 'scripts/mac-sdk.sh') }}
       - if: steps.grammars.outputs.cache-hit != 'true'
         run: CC=clang-19 scripts/grammars.sh
+      - uses: actions/cache@v5
+        id: langserve
+        with:
+          path: resources/bin
+          key: langserve-both-${{ hashFiles('scripts/langserve.sh', 'scripts/cc', 'scripts/mac-sdk.sh') }}
+      - if: steps.langserve.outputs.cache-hit != 'true'
+        run: scripts/langserve.sh
+      - run: resources/bin/langserve --version
       - run: blood pkg fetch
       - run: blood check
       - run: blood test app/
@@ -101,13 +109,14 @@ jobs:
           codesign --verify --deep --strict /Applications/ycode.app
           cd /
           hold list
+          /Applications/ycode.app/Contents/Resources/bin/langserve --version
           there=/Applications/ycode.app/Contents/Resources/there/macos-arm64
           "$there" pack < "$there" | "$there" unpack | cmp - "$there"
           t=$(mktemp -d); mkdir "$t/watched"
           "$there" watch "$t/watched" > "$t/said" & sleep 3; touch "$t/watched/a"; sleep 3
           kill $!; grep '!' "$t/said"
-          ycode --snapshot "$GITHUB_WORKSPACE/pictures/frame.png" --do "open:src/cache.rs" "$GITHUB_WORKSPACE/samples/ember" </dev/null
-          ycode --snapshot "$GITHUB_WORKSPACE/pictures/helm.png" --do "open:templates/deployment.yaml" "$GITHUB_WORKSPACE/samples/beacon" </dev/null
+          ycode --snapshot "$GITHUB_WORKSPACE/pictures/frame.png" --do "open:src/cache.rs;wait-server" "$GITHUB_WORKSPACE/samples/ember" </dev/null
+          ycode --snapshot "$GITHUB_WORKSPACE/pictures/helm.png" --do "open:templates/deployment.yaml;wait-server" "$GITHUB_WORKSPACE/samples/beacon" </dev/null
       - name: Open the app
         run: |
           open -n -a /Applications/ycode.app --args "$PWD/samples/courier"

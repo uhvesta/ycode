@@ -139,6 +139,9 @@ pub fn prepare(o: Options) -> Driver needs { std.sys.Clock, ts.Sys, std.sys.Fs, 
     let keymap: Vec<Binding> = []
     let problems: Vec<str> = []
     let home = std.sys.Env.var("HOME") ?? ""
+    if (try std.sys.Fs.read_text("$home/.config/ycode/languages.json")).ok() is .Some(extra) {
+        if (try merge_languages(mut langs, extra)) is .Err(e) { problems.push("$home/.config/ycode/languages.json: $e") }
+    }
     for path in ["$resources/keymap.json", "$home/.config/ycode/keymap.json"] {
         let .Some(text) = (try std.sys.Fs.read_text(path)).ok() else { continue }
         match try parse_keymap(text, mut keymap) {
@@ -977,22 +980,43 @@ pub fn Driver.watch(mut d: Driver, now: u64) needs { std.sys.Fs, std.sys.Clock }
     find_scripts(mut d.store.state.langs, d.reread)
 }
 
-/// The server for a file's language, started on first use.
-priv fn Driver.server_of(mut d: Driver, path: str) -> Option<u64> needs { std.sys.Process } {
+/// Whether `key` is the first non-absent language server command for `l`.
+priv fn lang_active_key(l: Lang, absent: Vec<str>, key: str) -> bool {
+    for cmd in l.lsp {
+        let k = lsp_key(cmd)
+        if absent.contains(k) { continue }
+        return k == key
+    }
+    false
+}
+
+/// Whether `l` lists `key` among its language server commands.
+priv fn lang_uses_key(l: Lang, key: str) -> bool {
+    for cmd in l.lsp { if lsp_key(cmd) == key { return true } }
+    false
+}
+
+/// The server for a file's language, started on first use. Languages that share a server command
+/// share one process, and unavailable commands fall through to the next candidate.
+priv fn Driver.server_of(mut d: Driver, path: str) -> Option<u64> needs { std.sys.Fs, std.sys.Process } {
     let .Some(l) = lang_for(d.store.state.langs, path) else { return .None }
     let lang = d.store.state.langs[l].clone()
-    if lang.lsp.is_empty() || d.absent.contains(lang.id) { return .None }
-    for i in 0..d.servers.len_linear() { if d.servers[i].lang == lang.id { return .Some(i) } }
-    match try Server.start(lang, d.store.state.root, d.far) {
-        .Ok(s) => {
-            d.servers.push_linear(move s)
-            .Some(d.servers.len_linear() - 1)
+    for cmd in lang.lsp {
+        if cmd.is_empty() { continue }
+        let key = lsp_key(cmd)
+        if d.absent.contains(key) { continue }
+        for i in 0..d.servers.len_linear() {
+            if d.servers[i].alive && d.servers[i].key == key { return .Some(i) }
         }
-        .Err(_) => {
-            d.absent.push(lang.id.clone())
-            .None
+        match try Server.start(cmd, d.store.state.root, d.far, d.syntax.resources) {
+            .Ok(s) => {
+                d.servers.push_linear(move s)
+                return .Some(d.servers.len_linear() - 1)
+            }
+            .Err(_) => d.absent.push(key)
         }
     }
+    .None
 }
 
 priv fn Driver.start(mut d: Driver, command: str) needs { std.sys.Env, std.sys.Unix, std.sys.Process, std.sys.Clock, std.sys.Net } {
@@ -1180,26 +1204,54 @@ pub fn Driver.listen(mut d: Driver) -> bool needs { ts.Sys, std.sys.Fs, std.sys.
     // Not news to stay awake for: a terminal wakes the window itself.
     let _ = d.hear_terms()
     if d.hear_debugger() { any = true }
+    let retry: Vec<str> = []
     for i in 0..d.servers.len_linear() {
+        if !d.servers[i].alive { continue }
         let heard: Vec<Heard> = []
+        let was_ready = d.servers[i].is_ready()
         let alive = d.servers[i].poll(mut heard)
-        if !alive && !d.absent.contains(d.servers[i].lang) { d.absent.push(d.servers[i].lang.clone()) }
+        if !alive {
+            d.servers[i].alive = false
+            let key = d.servers[i].key.clone()
+            if !d.absent.contains(key) { d.absent.push(key.clone()) }
+            for l in d.store.state.langs.clone() { if lang_uses_key(l, key) { d.store.send(.ServerDown(l.id.clone())) } }
+            if !was_ready {
+                for doc in d.store.state.docs {
+                    if doc.lang is .Some(li) && lang_uses_key(d.store.state.langs[li], key) && !retry.contains(doc.path) { retry.push(doc.path.clone()) }
+                }
+            }
+        }
         for h in heard {
             any = true
             match h {
-                .Ready { .. } => d.store.send(.Server(d.servers[i].lang.clone()))
+                .Ready { .. } => {
+                    let key = d.servers[i].key.clone()
+                    let name = d.servers[i].name.clone()
+                    for l in d.store.state.langs.clone() {
+                        if lang_active_key(l, d.absent, key) { d.store.send(.Server { lang: l.id.clone(), name: name.clone() }) }
+                    }
+                }
                 .Unfit(why) => {
                     // It answered only to say that it can't work here.
-                    if !d.absent.contains(d.servers[i].lang) { d.absent.push(d.servers[i].lang.clone()) }
+                    d.servers[i].alive = false
+                    let key = d.servers[i].key.clone()
+                    if !d.absent.contains(key) { d.absent.push(key.clone()) }
+                    for l in d.store.state.langs.clone() { if lang_uses_key(l, key) { d.store.send(.ServerDown(l.id.clone())) } }
                     d.store.send(.Printed("${d.servers[i].name}: $why"))
                 }
                 .Diagnosed { path, list } => {
-                    let lines = d.lines_of(path)
                     let out: Vec<Diagnostic> = []
-                    for r in list {
-                        out.push(Diagnostic { from: place(lines, r.from), to: place(lines, r.to), severity: r.severity, message: r.message.clone() })
+                    if !list.is_empty() {
+                        let lines = d.lines_of(path)
+                        for r in list {
+                            out.push(Diagnostic { from: place(lines, r.from), to: place(lines, r.to), severity: r.severity, message: r.message.clone() })
+                        }
                     }
-                    d.store.send(.Diagnosed { path: path.clone(), list: move out })
+                    let changed = match d.store.state.diagnostics.get_view(path) {
+                        .Some(old) => old.to_owned() != out
+                        .None => !out.is_empty()
+                    }
+                    if changed { d.store.send(.Diagnosed { path: path.clone(), list: move out }) }
                 }
                 .Completed { path, at, items } => d.store.send(.Completed { path: path.clone(), at, items: items.clone() })
                 .Defined(places) => d.store.send(.Defined(d.hits_at(places)))
@@ -1221,6 +1273,10 @@ pub fn Driver.listen(mut d: Driver) -> bool needs { ts.Sys, std.sys.Fs, std.sys.
                 .Reply(_) => ()
             }
         }
+    }
+    for path in retry {
+        let _ = d.synced.remove(path)
+        d.perform(.Sync(path.clone()))
     }
     if d.running.len_linear() > 0 {
         let ended = false

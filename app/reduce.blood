@@ -495,8 +495,12 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             s.activity_at = move at
             fx.run_as("status", .Status)
         }
-        .Server(name) => {
-            if !s.servers.contains(name) { s.servers.push(move name) }
+        .Server { lang, name } => {
+            s.servers.retain { x => x.0 != lang }
+            s.servers.push((move lang, move name))
+        }
+        .ServerDown(lang) => {
+            s.servers.retain { x => x.0 != lang }
         }
     }
 }
