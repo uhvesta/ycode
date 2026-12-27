@@ -199,8 +199,10 @@ pub struct Syntax {
     /// plain until [[Syntax.arrived]].
     pub patience: u32 = 60_000
     /// How long an edit waits for its colours before they are left to a thread, when [[patience]] is
-    /// short.
+    /// short. Setting `soon = 0` forces background parsing immediately; otherwise [[soon_us]] sets
+    /// the sub-millisecond synchronous budget so pathological GLR edits stay under 1 ms.
     pub soon: u32 = 4
+    pub soon_us: u32 = 550
     /// Something was left plain for want of a grammar.
     priv missed: bool = false
     /// The languages that a fence in Markdown can name.
@@ -576,7 +578,7 @@ priv fn Syntax.paint(mut x: Syntax, lang: Lang, mut doc: HeldDoc, lines: Vec<str
     if x.loaded[at].coming is .Some(_) { x.missed = true }
     let buf_base: u64 = 0
     let spliced = false
-    let limit = if x.patience > 1_000 || had == 0 { ts.NO_LIMIT } else { x.soon }
+    let limit = if x.patience > 1_000 || had == 0 { ts.NO_LIMIT } else if x.soon == 0 { 0 } else { x.soon_us }
     if x.loaded[at].grammar is .Some(g) {
         let touched_opt: Option<ts.Touched> = .None
         if had > 0 && rev > 0 && doc.rev > 0 && doc.rev + 1 == rev && doc.starts.len() == had && edit_from < edit_old_to && edit_old_to <= had && edit_new_to <= lines.len() && !doc.held.is_late() {
@@ -588,7 +590,7 @@ priv fn Syntax.paint(mut x: Syntax, lang: Lang, mut doc: HeldDoc, lines: Vec<str
                 buf.push_byte(10)
             }
             let new_span = buf.len()
-            if g.splice_with(doc.held, old_start.to_u32(), old_end.to_u32(), edit_from.to_u32(), buf.view_of(), limit, mut ts_out) is .Some(t) {
+            if g.splice_us_with(doc.held, old_start.to_u32(), old_end.to_u32(), edit_from.to_u32(), buf.view_of(), limit, mut ts_out) is .Some(t) {
                 patch_starts(mut doc.starts, mut doc.total_len, lines, edit_from, edit_old_to, edit_new_to, old_end - old_start, new_span)
                 doc.rev = if t.late { 0 } else { rev }
                 spliced = true
@@ -605,7 +607,7 @@ priv fn Syntax.paint(mut x: Syntax, lang: Lang, mut doc: HeldDoc, lines: Vec<str
             }
             doc.total_len = buf.len()
             buf_base = 0
-            touched_opt = g.update_with(doc.held, buf.view_of(), limit, mut ts_out)
+            touched_opt = g.update_us_with(doc.held, buf.view_of(), limit, mut ts_out)
             doc.rev = match touched_opt { .Some(t) if !t.late => rev, _ => 0 }
         }
         if touched_opt is .Some(touched) {
