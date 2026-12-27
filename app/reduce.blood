@@ -103,6 +103,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         .FolderListed { folder, entries } => take_crumb_folder(mut s, folder, entries)
         .PickCrumb(i) => pick_crumb(mut s, i, mut fx)
         .ScrollCrumbs(dy) => change(mut s.crumbs) { mut m => m.scroll = clamp_scroll(m.scroll + dy, m.rows.len().to_f32() * CRUMB_ROW, CRUMB_ROWS.to_f32() * CRUMB_ROW) }
+        .ScrollPalette(dy) => scroll_palette(mut s, dy)
         .MoveTerm(side) => { s.focus = .Terminal(side); move_term(mut s, mut fx) }
         .HideTerms(side) => {
             if !side { hide_panel(mut s); return }
@@ -122,6 +123,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             s.completion = .None
             s.help = .None
             s.peek = .None
+            request_hints(s, mut fx, false, true)
         }
         .ScrollAcross(dx) => if s.in_review() {
             let cell = s.cell()
@@ -144,6 +146,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             // A second click keeps the tab.
             if i == s.active && i < s.docs.len() { s.docs[i].passing = false }
             activate(mut s, i)
+            request_hints(s, mut fx, false, false)
         }
         .Keep(path) => match s.find_doc(path) {
             .Some(i) => s.docs[i].passing = false
@@ -505,11 +508,46 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         .Server { lang, name } => {
             s.servers.retain { x => x.0 != lang }
             s.servers.push((move lang, move name))
+            request_hints(s, mut fx, true, false)
         }
         .ServerDown(lang) => {
             s.servers.retain { x => x.0 != lang }
         }
+        .InlayHints { path, start_line, end_line, hints } => {
+            if s.find_doc(path) is .Some(i) {
+                s.docs[i].hints = move hints
+                s.docs[i].hints_from = start_line
+                s.docs[i].hints_to = end_line
+            }
+        }
+        .RefreshInlayHints => {
+            for d in mut s.docs { d.hints_from = 0; d.hints_to = 0 }
+            request_hints(s, mut fx, true, false)
+        }
     }
+}
+
+pub fn error_hints_word(level: u8) -> str { if level == 2 { "calls" } else if level == 1 { "functions" } else { "off" } }
+
+/// Lazily asks the language server for inlay hints covering the visible lines (plus a 40-line buffer).
+/// Does nothing when hints are off or no language server is running for the active document.
+priv fn request_hints(s: State, mut fx: tca.Effect<Action, Request, Slot>, force: bool, debounced: bool) {
+    if !s.show_hints || s.servers.is_empty() || s.active >= s.docs.len() { return }
+    let d = s.docs[s.active]
+    let .Some(li) = d.lang else { return }
+    if s.server_of_lang(s.langs[li].id) is .None { return }
+    let n = d.buffer.lines.len()
+    if n == 0 { return }
+    let lh = s.line_height()
+    let first_row = (d.scroll / lh).to_u64()
+    let rows_visible = (s.editor_height() / lh).to_u64() + 2
+    let vis_first = lesser(d.line_at(first_row), n - 1)
+    let vis_last = lesser(d.line_at(first_row + rows_visible) + 1, n)
+    if !force && d.hints_to > d.hints_from && vis_first >= d.hints_from && vis_last <= d.hints_to { return }
+    let start_line = vis_first.saturating_sub(40)
+    let end_line = lesser(vis_last + 40, n)
+    let req = Request.InlayHints { path: d.path.clone(), start_line, end_line }
+    if debounced { fx.debounce(.Hints(slot_hash(d.path)), SYNC_AFTER, move req) } else { fx.run(move req) }
 }
 
 pub fn clamp_scroll(at: f32, content: f32, room: f32) -> f32 {
@@ -592,6 +630,7 @@ priv fn edited(mut s: State, mut fx: tca.Effect<Action, Request, Slot>) {
     fx.debounce(.Sync(key), SYNC_AFTER, .Sync(path))
     refresh_find(mut s)
     show_caret(mut s)
+    request_hints(s, mut fx, true, true)
 }
 
 /// Where line `m` is after an edit below the first `kept` lines took the file from `old` lines to `new`.
@@ -640,6 +679,9 @@ priv fn edit(mut s: State, mut fx: tca.Effect<Action, Request, Slot>, change: (m
         s.docs[s.active].bookmarks = moved(s.docs[s.active].bookmarks, kept, lines, now)
         let path = s.docs[s.active].path.clone()
         move_remarks(mut s, path, kept, lines, now)
+        if !s.docs[s.active].hints.is_empty() {
+            for h in mut s.docs[s.active].hints { h.pos.line = moved_line(h.pos.line, kept, lines, now) }
+        }
     }
     if now != lines && !s.docs[s.active].folds.is_empty() {
         let folds: Vec<(u64, u64)> = []
@@ -753,6 +795,7 @@ pub fn open(mut s: State, path: str, at: Option<Pos>, mut fx: tca.Effect<Action,
                 land(mut s, p)
                 show_caret(mut s)
             }
+            request_hints(s, mut fx, false, false)
         }
         .None => {
             s.pending = match at { .Some(p) => .Some((path.clone(), p)), .None => .None }
@@ -790,6 +833,7 @@ priv fn loaded(mut s: State, path: str, text: str, mut fx: tca.Effect<Action, Re
     fx.run(.Highlight(path.clone()))
     fx.run(.Sync(path.clone()))
     fx.run(.Compare(path.clone()))
+    request_hints(s, mut fx, true, true)
 }
 
 /// Goes to a definition and selects its name, so that it is easy to see.
@@ -963,6 +1007,8 @@ priv fn typed(mut s: State, text: str, mut fx: tca.Effect<Action, Request, Slot>
             change(mut s.palette) { mut p =>
                 p.query = "${p.query}$text"
                 p.selected = 0
+                p.scroll = 0.0
+                p.limit = PALETTE_PAGE
             }
             refill(mut s)
         }
@@ -988,7 +1034,12 @@ pub fn drop_last(text: str) -> str { if text.is_empty() { "" } else { text[0..te
 priv fn erase(mut s: State, mut fx: tca.Effect<Action, Request, Slot>) {
     match s.focus {
         .Palette => {
-            change(mut s.palette) { mut p => p.query = drop_last(p.query) }
+            change(mut s.palette) { mut p =>
+                p.query = drop_last(p.query)
+                p.selected = 0
+                p.scroll = 0.0
+                p.limit = PALETTE_PAGE
+            }
             refill(mut s)
         }
         .Find => {
@@ -1163,6 +1214,10 @@ priv fn walk_graph(mut s: State, how: Move) {
 
 // ---- Open Quickly and its relatives
 
+pub const PALETTE_ROW: f32 = 44.0
+pub const PALETTE_ROWS: u64 = 9
+pub const PALETTE_PAGE: u64 = 40
+
 priv fn summon(mut s: State, mode: PaletteMode) {
     s.palette = .Some(Palette { mode })
     s.focus = .Palette
@@ -1170,52 +1225,131 @@ priv fn summon(mut s: State, mode: PaletteMode) {
     refill(mut s)
 }
 
-priv fn rank_low(mut picks: Vec<Pick>, low: [u8], move p: Pick) {
+priv fn rank_low(mut picks: Vec<Pick>, low: [u8], limit: u64, mut more: bool, move p: Pick) {
     if low.is_empty() { picks.push(move p); return }
     let .Some(m) = fuzzy_with_low(low, p.title) else { return }
     p.score += m.score
     p.matched = move m.at
-    picks.insert_top_k(move p, 40, { a, b => a.score > b.score })
+    let want = limit + 1
+    if picks.len() >= want && p.score <= picks[picks.len() - 1].score { more = true; return }
+    picks.insert_top_k(move p, want, { a, b => a.score > b.score })
+    if picks.len() > limit { more = true }
 }
 
-priv fn rank(mut picks: Vec<Pick>, query: str, move p: Pick) {
+priv fn rank(mut picks: Vec<Pick>, query: str, limit: u64, mut more: bool, move p: Pick) {
     if query.is_empty() { picks.push(move p); return }
-    rank_low(mut picks, std.text.ascii_lower_str(query), move p)
+    rank_low(mut picks, std.text.ascii_lower_str(query), limit, mut more, move p)
 }
 
 priv fn shell_pick(title: str, detail: str, host: str) -> Pick { Pick { title: title.clone(), detail: detail.clone(), kind: .Target, matched: [], score: 0, does: .Terminal(host.clone()) } }
 
+/// Appends the next page of workspace files (skipping dirs and already-open tabs) for empty-query `.Files`.
+/// Returns whether more workspace files remain after `next_entry`.
+priv fn append_empty_files(s: State, mut picks: Vec<Pick>, mut next_entry: u64, limit: u64) -> bool {
+    let root_prefix = "${s.root}/"
+    let n = s.entries.len()
+    while next_entry < n && picks.len() < limit {
+        let e = s.entries[next_entry]
+        next_entry += 1
+        if e.is_dir || s.find_doc(e.path) is .Some(_) { continue }
+        let detail = if e.path.starts_with(root_prefix) { e.path[root_prefix.len()..].clone() } else { e.path.clone() }
+        picks.push(Pick { title: e.name.clone(), detail, kind: .File, matched: [], score: 0, does: .Open { path: e.path.clone(), at: .None } })
+    }
+    let probe = next_entry
+    while probe < n {
+        let e = s.entries[probe]
+        if !e.is_dir && s.find_doc(e.path) is .None { return true }
+        probe += 1
+    }
+    false
+}
+
+priv fn show_palette_row(mut p: Palette) {
+    let y = p.selected.to_f32() * PALETTE_ROW
+    let h = PALETTE_ROWS.to_f32() * PALETTE_ROW
+    if y < p.scroll { p.scroll = y } else if y + PALETTE_ROW > p.scroll + h { p.scroll = y + PALETTE_ROW - h }
+}
+
+priv fn show_palette_center(mut p: Palette) {
+    let shown = lesser(p.picks.len(), PALETTE_ROWS)
+    let first = lesser(p.selected.saturating_sub(shown / 2), p.picks.len().saturating_sub(shown))
+    p.scroll = first.to_f32() * PALETTE_ROW
+}
+
+priv fn load_more_palette(mut s: State) {
+    let info = match s.palette { .Some(p) => if !p.more { return } else { (p.mode, p.query.is_empty()) }, .None => return }
+    if info.0 is .Files && info.1 {
+        let held = std.mem.replace(mut s.palette, .None)
+        if move held is .Some(p) {
+            let next_limit = p.picks.len() + PALETTE_PAGE
+            let more = append_empty_files(s, mut p.picks, mut p.next_entry, next_limit)
+            p.limit = next_limit
+            p.more = more
+            s.palette = .Some(move p)
+        }
+        return
+    }
+    change(mut s.palette) { mut p => p.limit += PALETTE_PAGE }
+    refill(mut s)
+}
+
+priv fn scroll_palette(mut s: State, dy: f32) {
+    let need_more = false
+    change(mut s.palette) { mut p =>
+        let total = p.picks.len().to_f32() * PALETTE_ROW
+        let room = PALETTE_ROWS.to_f32() * PALETTE_ROW
+        p.scroll = clamp_scroll(p.scroll + dy, total, room)
+        if p.more && dy > 0.0 && p.scroll + room + 6.0 * PALETTE_ROW >= total { need_more = true }
+    }
+    if need_more {
+        load_more_palette(mut s)
+        change(mut s.palette) { mut p =>
+            p.scroll = clamp_scroll(p.scroll, p.picks.len().to_f32() * PALETTE_ROW, PALETTE_ROWS.to_f32() * PALETTE_ROW)
+        }
+    }
+}
+
 /// Recomputes the list for the query.
 priv fn refill(mut s: State) {
-    let (mode, query) = match s.palette { .Some(p) => (p.mode, p.query.clone()), .None => return }
+    let (mode, query, limit) = match s.palette { .Some(p) => (p.mode, p.query.clone(), greater(p.limit, PALETTE_PAGE)), .None => return }
     let picks: Vec<Pick> = []
+    let more = false
+    let next_entry: u64 = 0
     let low = std.text.ascii_lower_str(query)
     match mode {
         .Files => {
             if query.is_empty() {
-                // Nothing typed yet: the open tabs, most useful first.
+                // Nothing typed yet: open tabs first, then lazily paginated workspace files.
                 for d in s.docs {
                     picks.push(Pick { title: d.name.clone(), detail: s.relative(d.path), kind: .File, matched: [], score: 0, does: .Open { path: d.path.clone(), at: .None } })
                 }
+                let page_limit = greater(limit, picks.len())
+                more = append_empty_files(s, mut picks, mut next_entry, page_limit)
             } else {
-                // Pass 1: collect top-40 `(score, is_file, idx)` candidates with zero string/Pick allocations.
-                let top = Vec.with_capacity<(i64, bool, u64)>(40)
+                // Pass 1: collect top-(limit + 1) `(score, is_file, idx)` candidates with zero string/Pick allocations.
+                // Asking for `limit + 1` detects `more` exactly without an extra scan.
+                let want = limit + 1
+                let top = Vec.with_capacity<(i64, bool, u64)>(want)
                 for ei in 0..s.entries.len() {
                     if s.entries[ei].is_dir { continue }
                     let .Some(sc) = fuzzy_score(low, s.entries[ei].name) else { continue }
                     let total = sc + 6
-                    if top.len() >= 40 && total <= top[top.len() - 1].0 { continue }
-                    top.insert_top_k((total, true, ei), 40, { a, b => a.0 > b.0 })
+                    if top.len() >= want && total <= top[top.len() - 1].0 { continue }
+                    top.insert_top_k((total, true, ei), want, { a, b => a.0 > b.0 })
                 }
-                let floor: i64 = if top.len() >= 40 { top[top.len() - 1].0 } else { NO_SCORE }
+                let floor: i64 = if top.len() >= want { top[top.len() - 1].0 } else { NO_SCORE }
                 let scores = s.index.scores_above(low, floor)
                 for ri in 0..s.index.rows.len() {
                     let sc = scores[s.index.rows[ri].name.to_u64()]
                     if sc == NO_SCORE { continue }
-                    if top.len() >= 40 && sc <= top[top.len() - 1].0 { continue }
-                    top.insert_top_k((sc, false, ri), 40, { a, b => a.0 > b.0 })
+                    if top.len() >= want && sc <= top[top.len() - 1].0 { continue }
+                    top.insert_top_k((sc, false, ri), want, { a, b => a.0 > b.0 })
                 }
-                // Pass 2: materialize Picks only for the final <= 40 winners.
+                if top.len() > limit {
+                    more = true
+                    top.truncate(limit)
+                }
+                // Pass 2: materialize Picks only for the final <= limit winners.
                 picks = Vec.with_capacity<Pick>(top.len())
                 let root_prefix = "${s.root}/"
                 for (sc, is_file, idx) in top {
@@ -1241,27 +1375,29 @@ priv fn refill(mut s: State) {
                 let line = d.buffer.lines[x.at.line].clone()
                 // Indented as in the file, so the list shows what holds what.
                 let depth = if query.is_empty() { display_col(line, line.skip_bytes(0, { b => b == ' ' || b == '\t' })) / 4 } else { 0 }
-                rank(mut picks, query, Pick { title: "${std.text.repeat("    ", depth)}${x.name}", detail: "Line ${x.at.line + 1}", kind: x.kind, matched: [], score: 0, does: .Open { path: d.path.clone(), at: .Some(x.at) } })
+                rank(mut picks, query, limit, mut more, Pick { title: "${std.text.repeat("    ", depth)}${x.name}", detail: "Line ${x.at.line + 1}", kind: x.kind, matched: [], score: 0, does: .Open { path: d.path.clone(), at: .Some(x.at) } })
             }
+            if !query.is_empty() && picks.len() > limit { picks.truncate(limit) }
         }
         .Actions => {
             for c in commands() {
                 if c.title.is_empty() || (c.cmd is .Ask && s.frame is .Window) { continue }
-                rank(mut picks, query, Pick { title: c.title.clone(), detail: label_for(s.keymap, c.cmd), kind: .Keyword, matched: [], score: 0, does: .Do(c.cmd) })
+                rank(mut picks, query, limit, mut more, Pick { title: c.title.clone(), detail: label_for(s.keymap, c.cmd), kind: .Keyword, matched: [], score: 0, does: .Do(c.cmd) })
             }
+            if !query.is_empty() && picks.len() > limit { picks.truncate(limit) }
         }
         .Scheme => {
             // What the toolbar's scheme can do for the open file's language.
             let l = tools(s)
             for (title, cmd) in [("Build", Cmd.Build), ("Run", Cmd.Run), ("Test", Cmd.Test)] {
                 let line = s.line_for(cmd, l)
-                if !line.is_empty() { rank(mut picks, query, Pick { title: title.clone(), detail: line, kind: .Target, matched: [], score: 0, does: .Do(cmd) }) }
+                if !line.is_empty() { rank(mut picks, query, limit, mut more, Pick { title: title.clone(), detail: line, kind: .Target, matched: [], score: 0, does: .Do(cmd) }) }
             }
         }
         .Themes => {
             for i in 0..s.themes.len() {
                 let look = if s.themes[i].dark { "Dark" } else { "Light" }
-                rank(mut picks, query, Pick { title: s.themes[i].name.clone(), detail: look, kind: .Type, matched: [], score: 0, does: .Theme(i) })
+                rank(mut picks, query, limit, mut more, Pick { title: s.themes[i].name.clone(), detail: look, kind: .Type, matched: [], score: 0, does: .Theme(i) })
             }
         }
         .Rename => {
@@ -1273,16 +1409,18 @@ priv fn refill(mut s: State) {
         .TermName => picks.push(Pick { title: if query.trim().is_empty() { "Use the name its program gives" } else { "Name this terminal “$query”" }, detail: "", kind: .Text, matched: [], score: 0, does: .TermName(query.clone()) })
         .Refs(head) => {
             let at = if head { "Working Changes" } else { "" }
-            if head { rank(mut picks, query, Pick { title: at, detail: "What is in the folder now, committed or not", kind: .Text, matched: [], score: 0, does: .Ref { name: "", head } }) }
-            for r in s.refs { rank(mut picks, query, Pick { title: r.clone(), detail: "", kind: .Text, matched: [], score: 0, does: .Ref { name: r.clone(), head } }) }
+            if head { rank(mut picks, query, limit, mut more, Pick { title: at, detail: "What is in the folder now, committed or not", kind: .Text, matched: [], score: 0, does: .Ref { name: "", head } }) }
+            for r in s.refs { rank(mut picks, query, limit, mut more, Pick { title: r.clone(), detail: "", kind: .Text, matched: [], score: 0, does: .Ref { name: r.clone(), head } }) }
+            if !query.is_empty() && picks.len() > limit { picks.truncate(limit) }
         }
         .Terminals => {
             if query.is_empty() {
                 if !s.far_host.is_empty() { picks.push(shell_pick(s.far_host, s.far_root, "")) }
                 picks.push(shell_pick("This computer", if s.far_host.is_empty() { s.root.clone() } else { "" }, HERE))
             }
-            for (name, detail) in s.saved_terms { rank(mut picks, query, Pick { title: "Resume $name", detail: detail.clone(), kind: .Text, matched: [], score: 0, does: .Resume(name.clone()) }) }
-            for h in s.hosts { if h != s.far_host { rank(mut picks, query, shell_pick(h, "SSH", h)) } }
+            for (name, detail) in s.saved_terms { rank(mut picks, query, limit, mut more, Pick { title: "Resume $name", detail: detail.clone(), kind: .Text, matched: [], score: 0, does: .Resume(name.clone()) }) }
+            for h in s.hosts { if h != s.far_host { rank(mut picks, query, limit, mut more, shell_pick(h, "SSH", h)) } }
+            if !query.is_empty() && picks.len() > limit { picks.truncate(limit) }
             // Any host SSH knows how to reach will do, but none that it would take for an option.
             if !query.is_empty() && is_host(query) && !s.hosts.contains(query) { picks.push(shell_pick(query, "SSH", query)) }
         }
@@ -1297,7 +1435,8 @@ priv fn refill(mut s: State) {
     let held = std.mem.replace(mut s.palette, .None)
     if move held is .Some(p) {
         let selected = if p.selected >= picks.len() { 0 } else { p.selected }
-        s.palette = .Some(Palette { mode, keep: p.keep, query, selected, picks: move picks })
+        let scroll = clamp_scroll(p.scroll, picks.len().to_f32() * PALETTE_ROW, PALETTE_ROWS.to_f32() * PALETTE_ROW)
+        s.palette = .Some(Palette { query, selected, picks: move picks, limit, next_entry, mode, scroll, keep: p.keep, more })
     }
 }
 
@@ -1402,14 +1541,29 @@ priv fn accept(mut s: State, mut fx: tca.Effect<Action, Request, Slot>) {
 // ---- Commands
 
 /// Moves the selection in whichever list is open. Returns whether one was.
-priv fn list_step(mut s: State, down: bool) -> bool {
+priv fn list_step(mut s: State, down: bool, jump: u64) -> bool {
     if s.palette is .Some(_) {
+        let need_more = match s.palette {
+            .Some(p) => down && p.more && p.selected + jump + 8 >= p.picks.len()
+            .None => false
+        }
+        if need_more { load_more_palette(mut s) }
         change(mut s.palette) { mut p =>
             let n = p.picks.len()
-            if n > 0 { p.selected = if down { (p.selected + 1) % n } else { (p.selected + n - 1) % n } }
+            if n > 0 {
+                if jump > 1 {
+                    p.selected = if down { lesser(p.selected + jump, n - 1) } else { p.selected.saturating_sub(jump) }
+                } else if down {
+                    p.selected = if p.selected + 1 < n { p.selected + 1 } else if p.more { n - 1 } else { 0 }
+                } else {
+                    p.selected = if p.selected > 0 { p.selected - 1 } else if p.more { 0 } else { n - 1 }
+                }
+                show_palette_row(mut p)
+            }
         }
         return true
     }
+    if jump > 1 { return false }
     if s.menu is .Some(_) {
         change(mut s.menu) { mut m =>
             let n = m.rows.len()
@@ -1615,7 +1769,8 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request, Slot
     }
     match cmd {
         .Go { how, extend } => {
-            if how is .Up | .Down && !extend && list_step(mut s, how is .Down) { return }
+            if how is .Up | .Down && !extend && list_step(mut s, how is .Down, 1) { return }
+            if how is .PageUp | .PageDown && !extend && list_step(mut s, how is .PageDown, PALETTE_ROWS) { return }
             if in_editor && s.graph is .Some(_) { walk_graph(mut s, how); return }
             if in_editor && s.on_page() { walk_page(mut s, how); return }
             s.peek = .None
@@ -1772,12 +1927,28 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request, Slot
         }
         .ToggleWrap => s.wrap = !s.wrap
         .ToggleMinimap => s.show_minimap = !s.show_minimap
+        .ToggleInlayHints => {
+            s.show_hints = !s.show_hints
+            if s.show_hints { request_hints(s, mut fx, true, false) }
+            s.notice = if s.show_hints { "Inlay Hints: On" } else { "Inlay Hints: Off" }
+            fx.debounce(.Notice, 1_500_000_000, .NoticeOver)
+        }
+        .CycleErrorHints => {
+            s.error_hints = match s.error_hints { 2 => 1, 1 => 0, _ => 2 }
+            let word = error_hints_word(s.error_hints)
+            if s.error_hints > 0 { s.show_hints = true }
+            for d in mut s.docs { d.hints_from = 0; d.hints_to = 0; if s.error_hints == 0 { d.hints.clear() } }
+            fx.run(.LspConfig("{\"langserve\":{\"hints\":{\"errors\":\"$word\"}}}"))
+            if s.error_hints > 0 { request_hints(s, mut fx, true, false) }
+            s.notice = "Error Inlay Hints: $word"
+            fx.debounce(.Notice, 1_500_000_000, .NoticeOver)
+        }
         .OpenQuickly => summon(mut s, .Files)
         .QuickActions => summon(mut s, .Actions)
         .Themes => {
             summon(mut s, .Themes)
             let now = s.theme
-            change(mut s.palette) { mut p => p.selected = now }
+            change(mut s.palette) { mut p => p.selected = now; show_palette_row(mut p) }
         }
         .GoToLine => summon(mut s, .Line)
         .Definition => if has_doc {
@@ -1794,7 +1965,10 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request, Slot
             summon(mut s, .Symbols)
             // The one around the caret is picked first.
             let at = s.docs[s.active].buffer.cursor.line
-            change(mut s.palette) { mut p => for i in 0..p.picks.len() { if p.picks[i].does is .Open { at: .Some(q), .. } && q.line <= at { p.selected = i } } }
+            change(mut s.palette) { mut p =>
+                for i in 0..p.picks.len() { if p.picks[i].does is .Open { at: .Some(q), .. } && q.line <= at { p.selected = i } }
+                show_palette_center(mut p)
+            }
         }
         .CallHierarchy => if has_doc {
             s.show_navigator = true

@@ -18,6 +18,10 @@ pub enum Severity { Error, Warning, Note }
 @derive(Eq, Show)
 pub struct Diagnostic { pub from: ycode.Pos, pub to: ycode.Pos, pub severity: Severity, pub message: str }
 
+/// One inline hint from a language server (e.g. possible exceptions/errors, inferred types, parameter names).
+@derive(Eq, Show)
+pub struct InlayHint { pub pos: ycode.Pos, pub label: str, pub tooltip: str = "", pub kind: u8 = 0, pub pad_left: bool = false, pub pad_right: bool = false }
+
 pub struct Doc {
     pub path: str
     pub name: str
@@ -43,6 +47,11 @@ pub struct Doc {
     pub wrapped: WrapKey = WrapKey {}
     /// Where the text differs from the last commit.
     pub bars: Vec<Bar> = []
+    /// Inlay hints for the visible line window, sorted by `(pos.line, pos.col)`.
+    pub hints: Vec<InlayHint> = []
+    /// Line range `[hints_from, hints_to)` covered by `hints`.
+    pub hints_from: u64 = 0
+    pub hints_to: u64 = 0
     /// Points scrolled down.
     pub scroll: f32 = 0.0
     /// The tab only shows the file in passing, until it is edited or kept.
@@ -200,7 +209,20 @@ pub struct Pick {
 @derive(Eq, Show)
 pub enum PickAction { Open { path: str, at: Option<ycode.Pos> }, Do(ycode.Cmd), Theme(u64), Line { line: u64, col: u64 }, Rename(str), Terminal(str), Resume(str), TermName(str), Ref { name: str, head: bool } }
 
-pub struct Palette { pub mode: PaletteMode, pub keep: bool = false, pub query: str = "", pub selected: u64 = 0, pub picks: Vec<Pick> = [] }
+pub struct Palette {
+    pub query: str = ""
+    pub selected: u64 = 0
+    pub picks: Vec<Pick> = []
+    /// How many results to load in the current pagination window.
+    pub limit: u64 = 40
+    /// Next `State.entries` index to scan when paginating empty-query `.Files`.
+    pub next_entry: u64 = 0
+    pub mode: PaletteMode
+    pub scroll: f32 = 0.0
+    pub keep: bool = false
+    /// Whether more results can be loaded on scroll/step.
+    pub more: bool = false
+}
 
 @derive(Eq, Show)
 pub struct Item { pub label: str, pub detail: str, pub kind: Kind, pub insert: str, pub sort: str }
@@ -395,6 +417,10 @@ pub struct State {
     pub show_side: bool = false
     /// Set after the first press on Merge; the second one merges.
     pub merging: bool = false
+    /// Whether LSP inlay hints (errors/exceptions, types, parameters) are shown inline.
+    pub show_hints: bool = true
+    /// `langserve` failure/error inlay hint verbosity: 0 = off, 1 = functions, 2 = calls.
+    pub error_hints: u8 = 2
 }
 
 /// What a click does besides putting the caret there. `Context` is the right button.
@@ -445,6 +471,7 @@ pub enum Action {
     Crumb { folder: Option<str>, x: f32 }
     PickCrumb(u64)
     ScrollCrumbs(f32)
+    ScrollPalette(f32)
     /// The window's timer. It changes nothing; the redraw it brings shows what the driver changed.
     Tick
     Command(ycode.Cmd)
@@ -600,6 +627,8 @@ pub enum Action {
     Ended { ok: bool, at: str }
     Server { lang: str, name: str }
     ServerDown(str)
+    InlayHints { path: str, start_line: u64, end_line: u64, hints: Vec<InlayHint> }
+    RefreshInlayHints
 }
 
 /// The name of the connected language server for `lang_id`, if one is running.
@@ -614,7 +643,7 @@ pub struct Tip { pub text: str, pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
 
 /// Typed, zero-allocation cancellation and debounce slots for `tca.Store`.
 @derive(Copy, Eq, Show)
-pub enum Slot { Highlight, Sync(u64), Compare(u64), Notice, Chord, Review, Status, Search, Complete }
+pub enum Slot { Highlight, Sync(u64), Compare(u64), Hints(u64), Notice, Chord, Review, Status, Search, Complete }
 
 pub fn slot_hash(path: str) -> u64 { std.hash.xxh64(std.bytes.of_str(path), 0) }
 
@@ -646,6 +675,10 @@ pub enum Request {
     Highlight(str)
     /// Tells the language server about an edit.
     Sync(str)
+    /// Asks the language server for inlay hints in lines `start_line..end_line`.
+    InlayHints { path: str, start_line: u64, end_line: u64 }
+    /// Pushes `workspace/didChangeConfiguration` JSON settings to running language servers.
+    LspConfig(str)
     Complete { path: str, at: ycode.Pos }
     Define { path: str, at: ycode.Pos }
     Hover { path: str, at: ycode.Pos }

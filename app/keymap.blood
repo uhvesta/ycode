@@ -141,6 +141,8 @@ pub enum Cmd {
     MoveTerminal
     /// A list to open a terminal from: here, on another machine, or one that was ended.
     Terminals
+    ToggleInlayHints
+    CycleErrorHints
 }
 
 pub struct Command { pub name: str, pub title: str, pub cmd: Cmd }
@@ -196,6 +198,7 @@ pub fn commands() -> Vec<Command> {
         ("remark", "Comment on Line…", .Remark), ("copy_remarks", "Copy All Comments", .CopyRemarks), ("drop_remarks", "Delete All Comments", .DropRemarks), ("comments", "Show or Hide Comments", .Comments),
         ("page", "Preview Markdown or Go Back to Its Source", .Page), ("output", "Show or Hide Output", .Output),
         ("move_terminal", "Move Terminal Below or Beside the Code", .MoveTerminal), ("terminals", "Open Terminal Over SSH or Resume One…", .Terminals),
+        ("toggle_inlay_hints", "Show or Hide Inlay Hints", .ToggleInlayHints), ("cycle_error_hints", "Cycle Error Inlay Hints (Calls / Functions / Off)", .CycleErrorHints),
     ]
     for (name, title, cmd) in rest { out.push(Command { name: name.clone(), title: title.clone(), cmd }) }
     out

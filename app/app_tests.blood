@@ -144,9 +144,9 @@ test "a chord names one key" {
 
 test "a server says how it wants changes" {
     let ranged = std.json.Value.parse(r#"{"id":1,"result":{"capabilities":{"textDocumentSync":{"openClose":true,"change":2}}}}"#)?
-    assert understand(ranged, .Some(.Initialize)) == .Some(.Ready { by_range: true })
+    assert understand(ranged, .Some(.Initialize)) == .Some(.Ready { by_range: true, inlay_hints: false })
     let whole = std.json.Value.parse(r#"{"id":1,"result":{"capabilities":{"textDocumentSync":1}}}"#)?
-    assert understand(whole, .Some(.Initialize)) == .Some(.Ready { by_range: false })
+    assert understand(whole, .Some(.Initialize)) == .Some(.Ready { by_range: false, inlay_hints: false })
     assert text_end("ab\nc😀") == (1, 3) && text_end("a\n") == (1, 0) && text_end("") == (0, 0)
 }
 
@@ -2406,4 +2406,86 @@ test "harsh or translucent external theme selections are softened for comment le
     let alpha_plist = "<plist><dict><key>DVTSourceTextBackground</key><string>0.12 0.12 0.14 1</string><key>DVTSourceTextSelectionColor</key><string>0.2 0.45 0.9 0.35</string><key>xcode.syntax.plain</key><string>1 1 1 1</string><key>xcode.syntax.comment</key><string>0.45 0.5 0.55 1</string><key>xcode.syntax.comment.doc</key><string>0.45 0.5 0.55 1</string></dict></plist>"
     let .Some(ta) = (try Theme.parse("AlphaDark", alpha_plist)).ok() else { assert false; return }
     assert ta.selection.a == 1.0 && contrast_ratio(ta.selection, ta.colors[T_COMMENT.to_u64()]) >= 2.0
+}
+
+test "Open Quickly shows open tabs plus paginated workspace files on scroll and query" {
+    let st = opened("hello")
+    // Populate 95 workspace files (plus a dir and the already-open file).
+    let entries: Vec<Entry> = [
+        Entry { path: "/demo/sub", name: "sub", depth: 0, is_dir: true },
+        Entry { path: "/demo/a.txt", name: "a.txt", depth: 0, is_dir: false },
+    ]
+    for i in 0..95 {
+        entries.push(Entry { path: "/demo/sub/file_$i.txt", name: "file_$i.txt", depth: 1, is_dir: false })
+    }
+    st.state.entries = entries
+    send(mut st, .Command(.OpenQuickly))
+    let .Some(p0) = st.state.palette else { assert false; return }
+    // Open tab first, then first page filled up to PALETTE_PAGE (40), with more remaining.
+    assert p0.picks.len() == PALETTE_PAGE && p0.more
+    assert p0.picks[0].title == "a.txt"
+    assert p0.picks[1].title == "file_0.txt"
+    // Scrolling down near the bottom loads page 2 (80 items), then page 3 (all 96 unique files).
+    send(mut st, .ScrollPalette(40.0 * PALETTE_ROW))
+    let .Some(p1) = st.state.palette else { assert false; return }
+    assert p1.picks.len() == PALETTE_PAGE * 2 && p1.more
+    send(mut st, .ScrollPalette(80.0 * PALETTE_ROW))
+    let .Some(p2) = st.state.palette else { assert false; return }
+    assert p2.picks.len() == 96 && !p2.more
+    // Typing a query matching all 95 files starts at 40 with `more = true`, and paginates on PageDown.
+    send(mut st, .Text("file"))
+    let .Some(q0) = st.state.palette else { assert false; return }
+    assert q0.picks.len() == PALETTE_PAGE && q0.more && q0.selected == 0 && q0.scroll == 0.0
+    for _ in 0..5 { send(mut st, .Command(.Go { how: .PageDown, extend: false })) }
+    let .Some(q1) = st.state.palette else { assert false; return }
+    assert q1.picks.len() == PALETTE_PAGE * 2 && q1.more
+    for _ in 0..6 { send(mut st, .Command(.Go { how: .PageDown, extend: false })) }
+    let .Some(q2) = st.state.palette else { assert false; return }
+    assert q2.picks.len() == 95 && !q2.more
+}
+
+test "inlay hints load lazily for visible lines, toggle, cycle error levels, and refresh" {
+    let body = ""
+    for i in 0..160 { body = "${body}line $i\n" }
+    let st = opened(body)
+    st.state.langs = [Lang { id: "python", name: "Python", badge: "Py", extensions: ["py"], filenames: [], grammar: "", query: "", comment: "#", indent: 4, lsp: [["langserve", "serve"]], lsp_id: "python", build: "", run: "", check: "", debug: .None, tint: WHITE, tabs: false }]
+    st.state.docs[0].lang = .Some(0)
+    let lang_id = "python"
+    while st.next_request(0) is .Some(_) {}
+    // Without a connected server, scrolling emits no inlay hint requests.
+    send(mut st, .Scroll(200.0))
+    assert st.next_request(0) is .None
+    // Server comes ready -> requests hints for the visible viewport + 40-line buffer.
+    send(mut st, .Server { lang: lang_id, name: "langserve" })
+    let saw_req = false
+    while st.next_request(0) is .Some(r) {
+        if r is .InlayHints { path, start_line, end_line } && path == "/demo/a.txt" && end_line > start_line { saw_req = true }
+    }
+    assert saw_req
+    // Receiving hints populates Doc.hints and caches hints_range.
+    let hint = InlayHint { pos: Pos { line: 2, col: 6 }, label: "raises Bad", tooltip: "from parse()", kind: 0, pad_left: true, pad_right: false }
+    send(mut st, .InlayHints { path: "/demo/a.txt", start_line: 0, end_line: 100, hints: [hint.clone()] })
+    assert st.state.docs[0].hints == [hint]
+    assert st.state.docs[0].hints_from == 0 && st.state.docs[0].hints_to == 100
+    // RefreshInlayHints clears cached range and requests again.
+    send(mut st, .RefreshInlayHints)
+    assert st.state.docs[0].hints_from == 0 && st.state.docs[0].hints_to == 0
+    let refreshed = false
+    while st.next_request(0) is .Some(r) { if r is .InlayHints { .. } { refreshed = true } }
+    assert refreshed
+    // CycleErrorHints steps calls (2) -> functions (1) -> off (0) -> calls (2) and sends LspConfig.
+    assert st.state.error_hints == 2
+    send(mut st, .Command(.CycleErrorHints))
+    assert st.state.error_hints == 1
+    assert st.next_request(0) == .Some(.LspConfig("{\"langserve\":{\"hints\":{\"errors\":\"functions\"}}}"))
+    while st.next_request(0) is .Some(_) {}
+    send(mut st, .Command(.CycleErrorHints))
+    assert st.state.error_hints == 0 && st.state.docs[0].hints.is_empty()
+    assert st.next_request(0) == .Some(.LspConfig("{\"langserve\":{\"hints\":{\"errors\":\"off\"}}}"))
+    while st.next_request(0) is .Some(_) {}
+    // ToggleInlayHints flips visibility cleanly.
+    send(mut st, .Command(.ToggleInlayHints))
+    assert !st.state.show_hints
+    send(mut st, .Command(.ToggleInlayHints))
+    assert st.state.show_hints
 }

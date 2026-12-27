@@ -3,7 +3,7 @@ namespace ycode
 
 /// What a request asked, kept until its answer comes.
 @derive(Eq, Show)
-pub enum Asked { Initialize, Complete { path: str, at: Pos }, Define, Peek, CallRoot { path: str, at: Pos }, Calls { id: u64, incoming: bool }, Hover { path: str, at: Pos }, Declared { path: str, at: Pos }, Refer(str), Rename }
+pub enum Asked { Initialize, Complete { path: str, at: Pos }, Define, Peek, CallRoot { path: str, at: Pos }, Calls { id: u64, incoming: bool }, Hover { path: str, at: Pos }, Declared { path: str, at: Pos }, Refer(str), Rename, InlayHints { path: str, start_line: u64, end_line: u64 } }
 
 pub struct Server {
     /// Canonical key of the logical server command (shared by languages that use the same server).
@@ -15,6 +15,8 @@ pub struct Server {
 }
 
 pub fn Server.is_ready(s: Server) -> bool { s.client.is_ready() }
+
+pub fn Server.supports_inlay_hints(s: Server) -> bool { s.client.supports_inlay_hints() }
 
 /// Canonical key for a language server command, so languages sharing one server share one process.
 pub fn lsp_key(args: Vec<str>) -> str { lsp.server_key(args) }
@@ -33,7 +35,11 @@ pub fn resolve_lsp_cmd(args: Vec<str>, root: str, folder: str, resources: str) -
 
 /// What a message from a server means to the editor.
 @derive(Eq, Show)
-pub enum Heard { Ready { by_range: bool }, Unfit(str), Diagnosed { path: str, list: Vec<Raw> }, Completed { path: str, at: Pos, items: Vec<Item> }, Defined(Vec<Place>), Declared { path: str, at: Pos, places: Vec<Place> }, Peeked { path: str, line: u64, unit: u64 }, CallRoot(Box<CallItem>), NoCalls, Called { id: u64, items: Vec<CallItem> }, Hovered { path: str, at: Pos, text: str }, Listed { name: str, places: Vec<Place> }, Edits(Vec<FileEdit>), Refused(str), Reply(str) }
+pub enum Heard { Ready { by_range: bool, inlay_hints: bool }, Unfit(str), Diagnosed { path: str, list: Vec<Raw> }, Completed { path: str, at: Pos, items: Vec<Item> }, Defined(Vec<Place>), Declared { path: str, at: Pos, places: Vec<Place> }, Peeked { path: str, line: u64, unit: u64 }, CallRoot(Box<CallItem>), NoCalls, Called { id: u64, items: Vec<CallItem> }, Hovered { path: str, at: Pos, text: str }, Listed { name: str, places: Vec<Place> }, Edits(Vec<FileEdit>), InlayHints { path: str, start_line: u64, end_line: u64, hints: Vec<RawHint> }, RefreshInlayHints, Refused(str), Reply(str) }
+
+/// One inlay hint as sent by a server, with UTF-16 character column.
+@derive(Eq, Show)
+pub struct RawHint { pub line: u64, pub unit: u64, pub label: str, pub tooltip: str, pub kind: u8, pub pad_left: bool, pub pad_right: bool }
 
 /// A function as the server sees it, with where to go for it, and the server's own words.
 @derive(Eq, Show)
@@ -99,7 +105,7 @@ priv fn from_lsp_call(c: lsp.CallItem) -> CallItem { CallItem { name: c.name.clo
 
 priv fn from_lsp_event(e: lsp.Event) -> Heard {
     match e {
-        .Ready { by_range } => .Ready { by_range }
+        .Ready { by_range, inlay_hints } => .Ready { by_range, inlay_hints }
         .Unfit(why) => .Unfit(why.clone())
         .Diagnosed { path, list } => {
             let out = Vec.with_capacity<Raw>(list.len())
@@ -128,6 +134,12 @@ priv fn from_lsp_event(e: lsp.Event) -> Heard {
             for ed in edits { out.push(FileEdit { at: from_lsp_place(ed.at), text: ed.text.clone() }) }
             .Edits(move out)
         }
+        .InlayHints { path, start_line, end_line, hints } => {
+            let out = Vec.with_capacity<RawHint>(hints.len())
+            for h in hints { out.push(RawHint { line: h.line, unit: h.unit, label: h.label.clone(), tooltip: h.tooltip.clone(), kind: h.kind, pad_left: h.pad_left, pad_right: h.pad_right }) }
+            .InlayHints { path: path.clone(), start_line, end_line, hints: move out }
+        }
+        .RefreshInlayHints(_) => .RefreshInlayHints
         .Refused(why) => .Refused(why.clone())
         .Reply(body) => .Reply(body.clone())
     }
@@ -145,17 +157,23 @@ priv fn to_lsp_asked(a: Asked) -> lsp.Asked {
         .Declared { path, at } => .Declared { path: path.clone(), at: to_lsp_pos(at) }
         .Refer(name) => .Refer(name.clone())
         .Rename => .Rename
+        .InlayHints { path, start_line, end_line } => .InlayHints { path: path.clone(), start_line, end_line }
     }
 }
 
 /// Starts the server `args` in `root`, using a bundled executable under `resources/bin/` when available.
 pub fn Server.start(args: Vec<str>, root: str, folder: str, resources: str) -> Server needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    Server.start_with_options(args, root, folder, resources, "")?
+}
+
+/// Starts the server `args` in `root` with optional raw JSON `initializationOptions`.
+pub fn Server.start_with_options(args: Vec<str>, root: str, folder: str, resources: str, init_options: str) -> Server needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let resolved = resolve_lsp_cmd(args, root, folder, resources)
     let cmd = command_at(folder, resolved, root, How { login: true })
     let near = match far_of(folder, root) { .Some((host, _)) => "${uri_of("$folder/$host")}/", .None => "" }
     let key = lsp_key(args)
     let name = base_name(args[0])
-    let client = lsp.Client.start(key, name, cmd, root, near)?
+    let client = lsp.Client.start_with_options(key, name, cmd, root, near, init_options)?
     Server { key, name, client }
 }
 
@@ -188,6 +206,10 @@ pub fn Server.declared(mut s: Server, path: str, at: Pos, unit: u64) { s.client.
 pub fn Server.refer(mut s: Server, name: str, path: str, line: u64, unit: u64) { s.client.refer(name, path, line, unit) }
 
 pub fn Server.rename(mut s: Server, path: str, line: u64, unit: u64, to: str) { s.client.rename(path, line, unit, to) }
+
+pub fn Server.inlay_hints(mut s: Server, path: str, start_line: u64, end_line: u64) { s.client.inlay_hints(path, start_line, end_line) }
+
+pub fn Server.did_change_config(mut s: Server, settings_json: str) { s.client.did_change_config(settings_json) }
 
 pub fn Server.poll(mut s: Server, mut heard: Vec<Heard>) -> bool {
     let raw: Vec<lsp.Event> = []

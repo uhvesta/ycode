@@ -816,6 +816,24 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
             d.synced.insert(path.clone(), rev)
             d.servers[i].sync_buffer(d.store.state.langs[l].lsp_id, path, mut d.store.state.docs[k].buffer, prev)
         }
+        .InlayHints { path, start_line, end_line } => {
+            let .Some(i) = d.server_of(path) else { return }
+            let .Some(k) = d.store.state.find_doc(path) else { return }
+            let rev = d.store.state.docs[k].buffer.rev
+            let prev: u64 = match d.synced.get_view(path) { .Some(r) => r.to_owned(), .None => 0 }
+            if prev != rev {
+                if d.store.state.docs[k].lang is .Some(l) {
+                    d.synced.insert(path.clone(), rev)
+                    d.servers[i].sync_buffer(d.store.state.langs[l].lsp_id, path, mut d.store.state.docs[k].buffer, prev)
+                }
+            }
+            d.servers[i].inlay_hints(path, start_line, end_line)
+        }
+        .LspConfig(settings_json) => {
+            for i in 0..d.servers.len_linear() {
+                if d.servers[i].alive { d.servers[i].did_change_config(settings_json) }
+            }
+        }
         .Complete { path, at } => {
             let .Some(i) = d.server_of(path) else { return }
             let .Some(k) = d.store.state.find_doc(path) else { return }
@@ -1054,7 +1072,8 @@ priv fn Driver.server_of(mut d: Driver, path: str) -> Option<u64> needs { std.sy
             if d.servers[i].alive && d.servers[i].key == key { return .Some(i) }
         }
         let cmd = d.store.state.langs[l].lsp[c].clone()
-        match try Server.start(cmd, d.store.state.root, d.far, d.syntax.resources) {
+        let init_opts = if base_name(cmd[0]) == "langserve" { "{\"hints\":{\"errors\":\"${error_hints_word(d.store.state.error_hints)}\"}}" } else { "" }
+        match try Server.start_with_options(cmd, d.store.state.root, d.far, d.syntax.resources, init_opts) {
             .Ok(s) => {
                 d.servers.push_linear(move s)
                 return .Some(d.servers.len_linear() - 1)
@@ -1302,6 +1321,21 @@ pub fn Driver.listen(mut d: Driver) -> bool needs { ts.Sys, std.sys.Fs, std.sys.
                     d.send(.Referred { name: name.clone(), hits })
                 }
                 .Edits(all) => d.apply(all)
+                .InlayHints { path, start_line, end_line, hints } => {
+                    let out: Vec<InlayHint> = []
+                    if !hints.is_empty() {
+                        let lines = d.lines_of(path)
+                        for h in hints {
+                            out.push(InlayHint { pos: place(lines, (h.line, h.unit)), label: h.label.clone(), tooltip: h.tooltip.clone(), kind: h.kind, pad_left: h.pad_left, pad_right: h.pad_right })
+                        }
+                        out.sort_by { a, b =>
+                            let lo = a.pos.line.cmp(b.pos.line)
+                            if lo == .Equal { a.pos.col.cmp(b.pos.col) } else { lo }
+                        }
+                    }
+                    d.send(.InlayHints { path: path.clone(), start_line, end_line, hints: move out })
+                }
+                .RefreshInlayHints => d.send(.RefreshInlayHints)
                 .Refused(why) => d.send(.Printed("can't rename: $why"))
                 .Reply(_) => ()
             }

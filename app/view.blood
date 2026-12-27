@@ -523,6 +523,42 @@ priv fn paint_code(s: State, c: Chrome, d: Doc, w: f32, h: f32, mut v: ui.View<A
                 write_center(mut v, x - 4.0, y - 2.0, 30.0, lh, "…", t.colors[T_PLAIN], 12.0, 3)
             }
         }
+        if s.show_hints && !d.hints.is_empty() {
+            let has_hint = false
+            for hi in d.hints { if hi.pos.line == line { has_hint = true; break } }
+            if has_hint {
+                let (row, col) = d.spot(line, display_col(text, text.len()))
+                let fold_pad: f32 = if d.folds.find_index({ f => f.0 == line }) is .Some(_) { 28.0 } else { 0.0 }
+                let hx = left + (col.to_f32() + 1.0) * cell + fold_pad
+                let hy = row.to_f32() * lh - d.scroll
+                // Leave room for any right-aligned inline diagnostic banner on this line.
+                let limit_x = code_w - 8.0
+                for issue in issues {
+                    if issue.from.line == line {
+                        let why = issue.message.split("\n")[0]
+                        let long = v.measure_text(why, ink(11.0, 1))
+                        let diag_x = code_w - long - 28.0
+                        if diag_x < limit_x { limit_x = diag_x }
+                        break
+                    }
+                }
+                let hint_font = ink(greater_f(s.font_size - 1.5, 10.0), ui.FACE_MONO)
+                for hi in d.hints {
+                    if hi.pos.line != line { continue }
+                    let lw = v.measure_text(hi.label, hint_font)
+                    let pill_w = lw + 10.0
+                    if hx + pill_w > limit_x { break }
+                    if hx >= gutter {
+                        let is_fail = hi.kind == 0 && (hi.label.starts_with("raises ") || hi.label.starts_with("throws ") || hi.label.starts_with("errors ") || hi.label.starts_with("fails ") || hi.label.starts_with("panics "))
+                        let bg = if is_fail { tint(t.bg, c.warning, 0.16) } else { tint(t.bg, t.colors[T_COMMENT], 0.18) }
+                        let fg = if is_fail { tint(t.colors[T_PLAIN], c.warning, 0.62) } else { t.colors[T_COMMENT] }
+                        fill(mut v, hx, hy + 2.0, pill_w, lh - 4.0, bg, 4.0)
+                        write(mut v, hx + 5.0, hy, lw + 4.0, lh, hi.label, fg, hint_font)
+                    }
+                    hx += pill_w + 5.0
+                }
+            }
+        }
     }
     if s.aim is .Some(a) && a.from.line >= first && a.from.line < last && a.to.col <= d.buffer.lines[a.from.line].len() {
         // Under ⌘ the word is lit; with ⌃ as well it is a link.

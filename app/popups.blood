@@ -24,11 +24,10 @@ priv fn write_matched(mut v: ui.View<Action>, x: f32, y: f32, h: f32, text: str,
 
 pub fn palette(s: State, c: Chrome, p: Palette, mut v: ui.View<Action>) {
     let w: f32 = 640.0
-    let row: f32 = 44.0
-    let shown = lesser(p.picks.len(), 9)
-    // A file's symbols keep the selected one in the middle, among its neighbours.
-    let first = if p.mode is .Symbols { lesser(p.selected.saturating_sub(shown / 2), p.picks.len() - shown) } else if p.selected >= shown { p.selected - shown + 1 } else { 0 }
-    let h = 56.0 + (if shown > 0 { shown.to_f32() * row + 10.0 } else { 0.0 })
+    let row = PALETTE_ROW
+    let shown = lesser(p.picks.len(), PALETTE_ROWS)
+    let list_h = shown.to_f32() * row
+    let h = 56.0 + (if shown > 0 { list_h + 10.0 } else { 0.0 })
     let hint = match p.mode { .Files => if p.keep { "New Tab: Which File?" } else { "Open Quickly" }, .Symbols => "Jump to Symbol", .Actions => "Quick Actions", .Themes => "Change Theme", .Line => "Jump to Line", .Scheme => "Scheme", .Rename => "New name", .Terminals => "Host, user@host, or a terminal to resume", .TermName => "Name of the terminal", .Refs(head) => if head { "What to merge" } else { "Merge into" } }
     v.col("palette", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: (s.width - w) * 0.5, top: s.height * 0.17 } }) { mut v =>
         let style = v.style(popup_style(c, 14.0))
@@ -41,35 +40,50 @@ pub fn palette(s: State, c: Chrome, p: Palette, mut v: ui.View<Action>) {
                 if shown > 0 { rule(mut v, s, 0.0, 55.5, w, 0.5, c.popup_line) }
                 icon(mut v, "i", .Search, 22.0, c.dim)
             }
-            v.spacer("gap", .Fill, fixed(5.0))
-            for i in first..first + shown {
-                let on = i == p.selected
-                v.row_ix(i, ui.Box { w: .Fill, h: fixed(row) }) { mut v =>
-                    if on { fill(mut v, 6.0, 0.0, w - 12.0, row, c.row, 8.0) }
-                    let e = p.picks[i].does.clone()
-                    match e {
-                        .Open { path, .. } if p.picks[i].kind is .File => file_icon(mut v, 18.0, 10.0, 24.0, s.langs, lang_for(s.langs, path))
-                        .Theme(t) => {
-                            fill(mut v, 18.0, 10.0, 24.0, 24.0, s.themes[t].bg, 5.0)
-                            let marks: [u8; 3] = [T_KEYWORD, T_STRING, T_TYPE]
-                            for k in 0..3 { fill(mut v, 22.0, 16.0 + k.to_f32() * 4.5, 8.0 + k.to_f32() * 3.0, 2.0, s.themes[t].colors[marks[k].to_u64()], 1.0) }
+            if shown > 0 {
+                v.spacer("gap", .Fill, fixed(5.0))
+                let (first, top) = first_of(p.scroll, row, 0.0)
+                v.col("box", ui.Box { w: .Fill, h: fixed(list_h) }) { mut v =>
+                    rolling(mut v, "rows", first, top, p.picks.len()) { mut v =>
+                        for i in first..lesser(first + shown + 1, p.picks.len()) {
+                            let on = i == p.selected
+                            v.row_ix(i, ui.Box { w: .Fill, h: fixed(row), style: v.style(ui.Style { hover_bg: if on { .None } else { .Some(c.hover) } }) }) { mut v =>
+                                if on { fill(mut v, 6.0, 0.0, w - 12.0, row, c.row, 8.0) }
+                                let e = p.picks[i].does.clone()
+                                match e {
+                                    .Open { path, .. } if p.picks[i].kind is .File => file_icon(mut v, 18.0, 10.0, 24.0, s.langs, lang_for(s.langs, path))
+                                    .Theme(t) => {
+                                        fill(mut v, 18.0, 10.0, 24.0, 24.0, s.themes[t].bg, 5.0)
+                                        let marks: [u8; 3] = [T_KEYWORD, T_STRING, T_TYPE]
+                                        for k in 0..3 { fill(mut v, 22.0, 16.0 + k.to_f32() * 4.5, 8.0 + k.to_f32() * 3.0, 2.0, s.themes[t].colors[marks[k].to_u64()], 1.0) }
+                                    }
+                                    _ => badge(mut v, 18.0, 10.0, 24.0, p.picks[i].kind)
+                                }
+                                let plain = if on { WHITE } else { c.text }
+                                if p.mode is .Actions | .Symbols {
+                                    write_matched(mut v, 54.0, 0.0, row, p.picks[i].title, p.picks[i].matched, plain, plain, 14.0)
+                                    write_right(mut v, w - 180.0, 0.0, 160.0, row, p.picks[i].detail, if on { WHITE } else { c.dim }, 13.0)
+                                } else {
+                                    write_matched(mut v, 54.0, 5.0, 18.0, p.picks[i].title, p.picks[i].matched, plain, plain, 14.0)
+                                    write(mut v, 54.0, 23.0, w - 80.0, 15.0, p.picks[i].detail, if on { ui.Color.srgb(255, 255, 255, 0.75) } else { c.dim }, ink(11.0, 0))
+                                }
+                                v.spacer("pad", fixed(1.0), .Fill)
+                            }
+                            v.on_click(.Pick(i))
+                            v.describe(0, p.picks[i].title)
                         }
-                        _ => badge(mut v, 18.0, 10.0, 24.0, p.picks[i].kind)
                     }
-                    let plain = if on { WHITE } else { c.text }
-                    if p.mode is .Actions | .Symbols {
-                        write_matched(mut v, 54.0, 0.0, row, p.picks[i].title, p.picks[i].matched, plain, plain, 14.0)
-                        write_right(mut v, w - 180.0, 0.0, 160.0, row, p.picks[i].detail, if on { WHITE } else { c.dim }, 13.0)
-                    } else {
-                        write_matched(mut v, 54.0, 5.0, 18.0, p.picks[i].title, p.picks[i].matched, plain, plain, 14.0)
-                        write(mut v, 54.0, 23.0, w - 80.0, 15.0, p.picks[i].detail, if on { ui.Color.srgb(255, 255, 255, 0.75) } else { c.dim }, ink(11.0, 0))
+                    let total_h = p.picks.len().to_f32() * row
+                    if total_h > list_h {
+                        let thumb_h = greater_f(list_h * (list_h / total_h), 24.0)
+                        let max_scroll = total_h - list_h
+                        let frac = if max_scroll > 0.0 { p.scroll / max_scroll } else { 0.0 }
+                        fill(mut v, w - 6.0, frac * (list_h - thumb_h), 3.0, thumb_h, c.faint.with_alpha(0.5), 1.5)
                     }
-                    v.spacer("pad", fixed(1.0), .Fill)
                 }
-                v.on_click(.Pick(i))
-                v.describe(0, p.picks[i].title)
             }
         }
+        v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.ScrollPalette(dy)), _ => .Pass } }
     }
 }
 
