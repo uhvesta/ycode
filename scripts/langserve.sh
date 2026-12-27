@@ -12,8 +12,8 @@ cd "$(dirname "$0")/.."
 out=$PWD/resources/bin
 mkdir -p "$out"
 
-rev=df8e3d62b614085d8fb5278eb1aa30fcdd745e04
-sha=0581a5fcac13bf3cdea13233ccfdf88885e010fc06a61d4dbccd249a2e220459
+rev=e012f19551781403ec33d46b0bdbe0163b0e4495
+sha=41ea2f3b1a240638b5b584230af5c2fde019981d99d87c05f1344f7361551f19
 
 case $(uname) in
   Darwin) sum="shasum -a 256" ;;

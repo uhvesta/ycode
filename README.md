@@ -33,9 +33,10 @@ that version instead. The tap takes the change from a deploy key in the secret `
 
 ## Build and run
 
-You need Blood 0.0.23, a C compiler, `curl` and, for Blood's own grammar, `npx`.
+You need Blood 0.0.23 for ycode, Blood 0.0.25 for langserve, a C compiler, `curl` and, for Blood's own grammar, `npx`.
 
 ```bash
+blood toolchain install 0.0.25
 scripts/grammars.sh
 scripts/langserve.sh
 scripts/there.sh   # only for projects on other machines

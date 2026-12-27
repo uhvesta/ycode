@@ -68,7 +68,9 @@ jobs:
           path: resources/bin
           key: langserve-both-${{ hashFiles('scripts/langserve.sh', 'scripts/cc', 'scripts/mac-sdk.sh') }}
       - if: steps.langserve.outputs.cache-hit != 'true'
-        run: scripts/langserve.sh
+        run: |
+          blood toolchain install 0.0.25
+          scripts/langserve.sh
       - run: resources/bin/langserve --version
       - run: blood pkg fetch
       - run: blood check
