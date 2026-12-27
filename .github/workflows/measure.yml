@@ -1,0 +1,31 @@
+name: Measure
+on:
+  push:
+    branches: ["claude/**"]
+    paths: [".github/workflows/measure.yml", "scripts/retina.m"]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: macos-26
+    timeout-minutes: 15
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          clang -fobjc-arc -framework Cocoa -framework CoreGraphics -undefined dynamic_lookup scripts/retina.m -o "$RUNNER_TEMP/retina"
+          "$RUNNER_TEMP/retina" & sleep 4
+          system_profiler SPDisplaysDataType | tail -30
+          brew tap uhvesta/tap && brew install --cask uhvesta/tap/ycode
+          big=$RUNNER_TEMP/big; for a in $(seq 45); do mkdir -p "$big/crate$a/src"; for b in $(seq 100); do sed "s/Cache/Cache${a}x$b/g; s/fn /fn m${a}x${b}_/" samples/ember/src/cache.rs > "$big/crate$a/src/m$b.rs"; done; done
+          open -n -a /Applications/ycode.app --args --size 1728x1080 "$big"; sleep 20
+          pid=$(pgrep -x ycode-bin | head -1)
+          see() { echo "== $1"; footprint "$pid" | sed -n 2,24p; }
+          see "at rest"
+          for i in 1 2 3; do ycode "$big/crate$i/src/m$i.rs"; sleep 1; done; see "just opened files"
+          sleep 6; see "at rest again"
+          screencapture -x -D 1 one.png; screencapture -x -D 2 two.png || true; sips -g pixelWidth -g pixelHeight *.png
+          vmmap --summary "$pid" | tail -60
+          heap -s "$pid" | head -60
+          vmmap "$pid" | grep -i "IOSurface\|IOAccel\|graphics" | head -40
