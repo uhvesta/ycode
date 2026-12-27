@@ -172,7 +172,7 @@ pub fn State.spot_at(s: State, name: str, x: f32, y: f32) -> Option<(Landing, ui
 }
 
 /// Takes, moves or lets go of a tab or a terminal.
-pub fn haul(mut s: State, what: Hauled, press: Press, x: f32, y: f32, mut fx: tca.Effect<Action, Request>) {
+pub fn haul(mut s: State, what: Hauled, press: Press, x: f32, y: f32, mut fx: tca.Effect<Action, Request, Slot>) {
     match press {
         .Down { .. } => {
             match what { .Term(name) => show_term(mut s, name), .Tab(i) => fx.send(.SelectTab(i)) }
@@ -213,7 +213,7 @@ pub fn State.tab_width(s: State) -> f32 {
 }
 
 /// Moves terminal `name` to another place in the window.
-pub fn put_term(mut s: State, name: str, spot: Landing, mut fx: tca.Effect<Action, Request>) {
+pub fn put_term(mut s: State, name: str, spot: Landing, mut fx: tca.Effect<Action, Request, Slot>) {
     let .Some(i) = s.term(name) else { return }
     if spot is .Swap(other) {
         let .Some(k) = s.term(other) else { return }
@@ -267,7 +267,7 @@ pub fn put_term(mut s: State, name: str, spot: Landing, mut fx: tca.Effect<Actio
 }
 
 /// Has every terminal's session remember its place.
-pub fn note_places(mut s: State, mut fx: tca.Effect<Action, Request>) {
+pub fn note_places(mut s: State, mut fx: tca.Effect<Action, Request, Slot>) {
     for i in 0..s.terms.len() {
         let spot = i + 1
         if s.terms[i].spot != spot { s.terms[i].spot = spot }

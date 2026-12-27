@@ -20,7 +20,7 @@ priv const SAVED: u64 = 20
 pub fn Driver.bring_back(mut d: Driver) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Process } {
     for a in hold.sessions() {
         if a.group != d.store.state.root || a.ended { continue }
-        if a.pid == 0 && (try hold.begin(a, d.launcher)) is .Err(hold.Failed.Because(why)) { d.store.send(.Printed("can't bring back a terminal: $why")); continue }
+        if a.pid == 0 && (try hold.begin(a, d.launcher)) is .Err(hold.Failed.Because(why)) { d.send(.Printed("can't bring back a terminal: $why")); continue }
         d.watch_session(a, false)
     }
 }
@@ -32,7 +32,7 @@ pub fn Driver.list_saved(mut d: Driver) needs { std.sys.Env, std.sys.Fs, std.sys
     for i in SAVED..greater(SAVED, ended.len()) { hold.forget(ended[i].name) }
     let out: Vec<(str, str)> = []
     for a in ended.slice(0, lesser(SAVED, ended.len())) { if a.group == d.store.state.root { out.push((a.name.clone(), if a.title.is_empty() { a.cwd.clone() } else { "${a.title}  ${a.cwd}" })) } }
-    d.store.send(.TermsSaved(out))
+    d.send(.TermsSaved(out))
 }
 
 priv fn host_of(a: hold.About) -> str { for e in a.env { if e.key == "YCODE_HOST" { return e.value.clone() } } ; "" }
@@ -40,7 +40,7 @@ priv fn host_of(a: hold.About) -> str { for e in a.env { if e.key == "YCODE_HOST
 /// Shows a session that runs. The line to it waits until the pane has a size: a session sends its
 /// screen in the size it is asked for.
 priv fn Driver.watch_session(mut d: Driver, a: hold.About, front: bool) {
-    d.store.send(.TermOpened { name: a.name.clone(), place: place_in(a.note), host: host_of(a), title: a.title.clone(), cwd: a.cwd.clone(), front })
+    d.send(.TermOpened { name: a.name.clone(), place: place_in(a.note), host: host_of(a), title: a.title.clone(), cwd: a.cwd.clone(), front })
 }
 
 /// Asks for a terminal here, even in a project that is on another machine.
@@ -78,7 +78,7 @@ pub fn Driver.resume_term(mut d: Driver, name: str) needs { std.sys.Env, std.sys
 priv fn Driver.start_session(mut d: Driver, a: hold.About) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Process } {
     match try hold.begin(a, d.launcher) {
         .Ok(_) => d.watch_session(a, true)
-        .Err(hold.Failed.Because(why)) => { d.store.state.show_console(); d.store.send(.Printed("terminal: $why")) }
+        .Err(hold.Failed.Because(why)) => { d.store.state.show_console(); d.send(.Printed("terminal: $why")) }
     }
 }
 
@@ -105,9 +105,9 @@ pub fn Driver.hear_terms(mut d: Driver) -> bool needs { std.sys.Net, std.sys.Clo
             any = true
             for w in wishes_in(got.view_of(), mut d.wires[i].held) {
                 let host = match d.store.state.term(name) { .Some(t) => d.store.state.terms[t].host.clone(), .None => "" }
-                d.store.send(.TermWish { host, wish: w.clone() })
+                d.send(.TermWish { host, wish: w.clone() })
             }
-            d.store.send(.TermSaid { name: name.clone(), bytes: got.view_of().to_vec() })
+            d.send(.TermSaid { name: name.clone(), bytes: got.view_of().to_vec() })
         }
         if d.wires[i].client.over {
             any = true
@@ -115,7 +115,7 @@ pub fn Driver.hear_terms(mut d: Driver) -> bool needs { std.sys.Net, std.sys.Clo
                 .Ok(w) => { let Wire { client, .. } = move w; client.close() }
                 .Err(_) => ()
             }
-            d.store.send(.TermOver(name.clone()))
+            d.send(.TermOver(name.clone()))
             continue
         }
         i += 1
@@ -144,7 +144,7 @@ pub fn Driver.tick_terms(mut d: Driver, now: u64) {
         if !d.store.state.shows_terms(side) { continue }
         let due = false
         for i in d.store.state.seen_terms(side) { if d.store.state.terms[i].due(now) is .Some(at) && at <= now { due = true } }
-        if due { d.store.send(.TermTick(side)) }
+        if due { d.send(.TermTick(side)) }
     }
 }
 
@@ -169,7 +169,7 @@ pub fn Driver.size_term(mut d: Driver, name: str, rows: u64, cols: u64) needs { 
             if d.store.state.term(name) is .Some(i) { client.note(note_of(dock_of(d.store.state.terms[i]))) }
             d.wires.push_linear(Wire { client, held: std.bytes.Bytes.new() })
         }
-        .Err(hold.Failed.Because(why)) => { d.store.send(.TermOver(name.clone())); d.store.send(.Printed("terminal: $why")) }
+        .Err(hold.Failed.Because(why)) => { d.send(.TermOver(name.clone())); d.send(.Printed("terminal: $why")) }
     }
 }
 pub fn Driver.end_term(mut d: Driver, name: str) needs { std.sys.Env, std.sys.Unix, std.sys.Net } {

@@ -241,8 +241,9 @@ The editor is also a C library with a Rust crate around it: see [`embed/`](embed
 
 ## How it fits together
 
-- [`tca-blood`](https://github.com/uhvesta/tca-blood) is the state library, after The Composable
-  Architecture: a `Store`, and reducers that take `mut State` and queue effects.
+- [`tca-blood-v2`](https://github.com/uhvesta/tca-blood-v2) is the state library, after The Composable
+  Architecture: a zero-allocation `Store`, `Copy`-keyed debouncing and cancellation, virtual-time
+  `TestStore`/`Probe`, and deterministic state-machine fuzzing (`explore`).
 - `treesitter/` binds the tree-sitter runtime (vendored, MIT) and loads grammars at run time.
 - `app/` is the editor. `reduce.blood` holds all behaviour and does no I/O; it queues `Request`s that the
   driver in `main.blood` performs. Views only read `State`.

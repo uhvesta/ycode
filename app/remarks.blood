@@ -121,7 +121,7 @@ pub fn move_remarks(mut s: State, path: str, kept: u64, old: u64, new: u64) {
 }
 
 /// Runs a command while a comment is written. False if it is one that works the same everywhere.
-pub fn remark_command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) -> bool {
+pub fn remark_command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request, Slot>) -> bool {
     if !(s.focus is .Remark) || s.palette is .Some(_) { return false }
     match cmd {
         .Newline => say_more(mut s, "\n")

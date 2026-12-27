@@ -285,14 +285,14 @@ priv fn typed_by(input: ui.terminal.PaneInput) -> Option<(str, bool)> {
 /// ⌃W and then h, j, k or l goes to the part of the window that way. A shell deletes a word with ⌃W, and
 /// programs there have uses of their own for it, so a terminal still gets it when nothing is that way or
 /// something else comes next. True when that was all there was to `action`.
-pub fn chord(mut s: State, action: Action, mut fx: tca.Effect<Action, Request>) -> bool {
+pub fn chord(mut s: State, action: Action, mut fx: tca.Effect<Action, Request, Slot>) -> bool {
     let input: Option<(str, bool)> = match action { .TermInput { input, .. } => typed_by(input), _ => .None }
     let starts = action is .Command(.Parts) || (input == .Some(("w", true)) && s.keymap.find_index({ b => b.cmd is .Parts && b.mods.ctrl && b.key == ui.KeyIn.Char { ch: 119 } }) is .Some(_))
     if starts {
         if s.palette is .Some(_) { return true }
         let_through(mut s, mut fx)
         s.chord = .Some(match s.keyed_term() { .Some(i) => s.terms[i].name.clone(), .None => "" })
-        fx.debounce("chord", CHORD, .ChordOver)
+        fx.debounce(.Chord, CHORD, .ChordOver)
         return true
     }
     if s.chord is .None { return action is .ChordOver }
@@ -319,7 +319,7 @@ pub fn chord(mut s: State, action: Action, mut fx: tca.Effect<Action, Request>) 
 }
 
 /// Gives the terminal the ⌃W that was kept from it.
-priv fn let_through(mut s: State, mut fx: tca.Effect<Action, Request>) {
+priv fn let_through(mut s: State, mut fx: tca.Effect<Action, Request, Slot>) {
     let .Some(name) = std.mem.replace(mut s.chord, .None) else { return }
     let .Some(i) = s.term(name) else { return }
     act(mut s, i, .Key(vt.KeyEvent { key: .Char(119), mods: vt.KeyMods { shift: false, alt: false, ctrl: true, super_key: false } }), mut fx)
@@ -353,7 +353,7 @@ priv fn new_pane(s: State) -> ui.terminal.PaneState {
 }
 
 /// Gives every terminal on show the size of its place. Cheap when nothing changed.
-pub fn fit_terms(mut s: State, mut fx: tca.Effect<Action, Request>) {
+pub fn fit_terms(mut s: State, mut fx: tca.Effect<Action, Request, Slot>) {
     if s.focus is .Terminal(side) && !s.shows_terms(side) { s.focus = .Editor }
     // A shell writes its prompt again at every size, so it gets the new one when the hand lets go.
     if s.held is .Some(_) { return }
@@ -379,7 +379,7 @@ pub fn fit_terms(mut s: State, mut fx: tca.Effect<Action, Request>) {
 }
 
 /// Blinks the cursor, and takes on a new size once an edge rests.
-pub fn tick_term(mut s: State, i: u64, now: u64, mut fx: tca.Effect<Action, Request>) {
+pub fn tick_term(mut s: State, i: u64, now: u64, mut fx: tca.Effect<Action, Request, Slot>) {
     let told: Vec<ui.terminal.PaneAction> = []
     s.terms[i].pane.tick(now, mut told)
     s.terms[i].ahead.tick(now)
@@ -387,13 +387,13 @@ pub fn tick_term(mut s: State, i: u64, now: u64, mut fx: tca.Effect<Action, Requ
 }
 
 /// Hands input to terminal `i` and does what comes of it.
-pub fn act(mut s: State, i: u64, input: ui.terminal.PaneInput, mut fx: tca.Effect<Action, Request>) {
+pub fn act(mut s: State, i: u64, input: ui.terminal.PaneInput, mut fx: tca.Effect<Action, Request, Slot>) {
     let told: Vec<ui.terminal.PaneAction> = []
     s.terms[i].pane.handle_input(input, s.now, mut told)
     follow(mut s, i, told, mut fx)
 }
 
-pub fn follow(mut s: State, i: u64, told: Vec<ui.terminal.PaneAction>, mut fx: tca.Effect<Action, Request>) {
+pub fn follow(mut s: State, i: u64, told: Vec<ui.terminal.PaneAction>, mut fx: tca.Effect<Action, Request, Slot>) {
     let name = s.terms[i].name.clone()
     for a in told {
         match a {
@@ -417,7 +417,7 @@ pub fn follow(mut s: State, i: u64, told: Vec<ui.terminal.PaneAction>, mut fx: t
     }
 }
 
-pub fn term_said(mut s: State, name: str, bytes: Vec<u8>, mut fx: tca.Effect<Action, Request>) {
+pub fn term_said(mut s: State, name: str, bytes: Vec<u8>, mut fx: tca.Effect<Action, Request, Slot>) {
     let .Some(i) = s.term(name) else { return }
     s.quiet_since = s.now
     let told: Vec<ui.terminal.PaneAction> = []
@@ -484,7 +484,7 @@ pub fn drop_term(mut s: State, name: str) {
 }
 
 /// The key for the terminals at the bottom or at the side: shows them, goes to them, or hides them.
-pub fn toggle_terms(mut s: State, side: bool, mut fx: tca.Effect<Action, Request>) {
+pub fn toggle_terms(mut s: State, side: bool, mut fx: tca.Effect<Action, Request, Slot>) {
     if s.front_term(side) is .None { fx.run(.TermNew { place: Dock { side }, host: "", cwd: "" }); return }
     let on = s.shows_terms(side)
     if on && s.focus is .Terminal(here) && here == side {
@@ -496,14 +496,14 @@ pub fn toggle_terms(mut s: State, side: bool, mut fx: tca.Effect<Action, Request
 }
 
 /// Opens another terminal under the one on show or to its right, on the same machine and in the same folder.
-pub fn split_term(mut s: State, side: bool, down: bool, mut fx: tca.Effect<Action, Request>) {
+pub fn split_term(mut s: State, side: bool, down: bool, mut fx: tca.Effect<Action, Request, Slot>) {
     let .Some(i) = s.front_term(side) else { fx.run(.TermNew { place: Dock { side }, host: "", cwd: "" }); return }
     let host = if s.terms[i].host.is_empty() && !s.far_host.is_empty() { HERE } else { s.terms[i].host.clone() }
     fx.run(.TermNew { place: Dock { side, group: s.terms[i].group.clone(), down, next: s.terms[i].name.clone() }, host, cwd: if s.terms[i].host.is_empty() { s.terms[i].cwd.clone() } else { "" } })
 }
 
 /// Opens or closes the panel at the bottom, with what it showed last.
-pub fn toggle_panel(mut s: State, mut fx: tca.Effect<Action, Request>) {
+pub fn toggle_panel(mut s: State, mut fx: tca.Effect<Action, Request, Slot>) {
     let tab = s.tab
     if s.low_tab() is .None { show_tab(mut s, tab, mut fx) } else { hide_panel(mut s) }
 }
@@ -515,7 +515,7 @@ pub fn hide_panel(mut s: State) {
     if s.focus is .Terminal(false) { s.focus = .Editor }
 }
 
-pub fn show_tab(mut s: State, tab: Tab, mut fx: tca.Effect<Action, Request>) {
+pub fn show_tab(mut s: State, tab: Tab, mut fx: tca.Effect<Action, Request, Slot>) {
     match tab {
         .Terminal => if s.front_term(false) is .Some(i) { show_term(mut s, s.terms[i].name.clone()) } else { fx.run(.TermNew { place: Dock {}, host: "", cwd: "" }) }
         _ => {
@@ -527,7 +527,7 @@ pub fn show_tab(mut s: State, tab: Tab, mut fx: tca.Effect<Action, Request>) {
 }
 
 /// Gives the terminal that was last used a name of its own, or its program's again for "".
-pub fn name_term(mut s: State, to: str, mut fx: tca.Effect<Action, Request>) {
+pub fn name_term(mut s: State, to: str, mut fx: tca.Effect<Action, Request, Slot>) {
     let .Some(i) = s.term(s.naming) else { return }
     s.terms[i].named = std.text.replace(to.trim(), "/", " ")
     note_places(mut s, mut fx)
@@ -537,17 +537,17 @@ pub fn name_term(mut s: State, to: str, mut fx: tca.Effect<Action, Request>) {
 pub fn dock_of(t: Term) -> Dock { Dock { side: t.side, group: t.group.clone(), named: t.named.clone(), down: t.down, spot: t.spot } }
 
 /// Moves the terminal that has the keys, and those it shares its place with, to the other place.
-pub fn move_term(mut s: State, mut fx: tca.Effect<Action, Request>) {
+pub fn move_term(mut s: State, mut fx: tca.Effect<Action, Request, Slot>) {
     let .Some(i) = s.keyed_term() else { return }
     for k in s.group_of(i) { s.terms[k].side = !s.terms[k].side }
     note_places(mut s, mut fx)
     show_term(mut s, s.terms[i].name.clone())
 }
 
-priv fn press(mut s: State, i: u64, key: vt.Key, mut fx: tca.Effect<Action, Request>) { act(mut s, i, .Key(vt.KeyEvent { key }), mut fx) }
+priv fn press(mut s: State, i: u64, key: vt.Key, mut fx: tca.Effect<Action, Request, Slot>) { act(mut s, i, .Key(vt.KeyEvent { key }), mut fx) }
 
 /// A command while a terminal has the keys. False when it is one for the whole window.
-pub fn term_command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) -> bool {
+pub fn term_command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request, Slot>) -> bool {
     let .Some(i) = s.keyed_term() else { return false }
     let side = s.terms[i].side
     match cmd {

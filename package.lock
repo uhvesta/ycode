@@ -73,10 +73,10 @@ Lock {
     }
     LockedDep {
       name: "tca"
-      url: "https://github.com/uhvesta/tca-blood.git"
-      version: "0.1.0"
-      commit: "413bfe8c911a24a7dd4b8b0c22a9a87cc5a679c9"
-      hash: "blake3:9a1366de220e3e62f876cf817578e711c6d5a88c5ed895d9b0a47d7e5a7399e4"
+      url: "https://github.com/uhvesta/tca-blood-v2.git"
+      version: "0.2.0"
+      commit: "51cdb8a9e6ff871ea735c1467b365cdfc920fbc5"
+      hash: "blake3:564fbf282d7524fb07d7f38ffa9dc7b90b087843499bafd86633ad311f87981f"
     }
     LockedDep {
       name: "tls"

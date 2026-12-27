@@ -117,7 +117,7 @@ pub fn State.fresh_lines(s: State, path: str) -> Vec<u64> {
 }
 
 /// Asks about the word last pointed at, if there is one on the selected line.
-priv fn ask_here(mut s: State, wish: Inquiry, mut fx: tca.Effect<Action, Request>) -> bool {
+priv fn ask_here(mut s: State, wish: Inquiry, mut fx: tca.Effect<Action, Request, Slot>) -> bool {
     let .Some(w) = s.about else { return false }
     let here = match s.review { .Some(r) => match r.selected() { .Some((f, i, _)) => w.is_on(r.rows(f)[i]) && s.in_project(r.files[f].path) == w.path, .None => false }, .None => false }
     if !here { return false }
@@ -165,10 +165,10 @@ priv fn seen_menu(mut s: State) {
 }
 
 /// Where the name asked about in the review is defined.
-priv fn defined_here(mut s: State, w: Seen, hits: Vec<Hit>, mut fx: tca.Effect<Action, Request>) {
+priv fn defined_here(mut s: State, w: Seen, hits: Vec<Hit>, mut fx: tca.Effect<Action, Request, Slot>) {
     if hits.is_empty() {
         s.notice = "Symbol Not Found"
-        fx.debounce("notice", NOTICE, .NoticeOver)
+        fx.debounce(.Notice, NOTICE, .NoticeOver)
     } else if hits.len() > 1 {
         let rows: Vec<MenuRow> = []
         for h in hits { rows.push(MenuRow { title: h.text.trim().clone(), detail: "${s.relative(h.path)}:${h.line + 1}", does: .Go { path: h.path.clone(), at: Pos { line: h.line, col: h.from } } }) }
@@ -180,7 +180,7 @@ priv fn defined_here(mut s: State, w: Seen, hits: Vec<Hit>, mut fx: tca.Effect<A
 }
 
 /// Goes to a place in the review, if its file is part of it.
-priv fn land_in_review(mut s: State, path: str, line: u64, mut fx: tca.Effect<Action, Request>) -> bool {
+priv fn land_in_review(mut s: State, path: str, line: u64, mut fx: tca.Effect<Action, Request, Slot>) -> bool {
     if !s.in_review() || !s.is_live() { return false }
     let at: Option<u64> = match s.review { .Some(r) => r.files.find_index({ f => s.in_project(f.path) == path && f.status != "D" && !f.binary }), .None => .None }
     let .Some(f) = at else { return false }
@@ -191,7 +191,7 @@ priv fn land_in_review(mut s: State, path: str, line: u64, mut fx: tca.Effect<Ac
 }
 
 /// Shows a line of one of the review's files, by its number on the new side.
-priv fn go_in_review(mut s: State, f: u64, line: u64, mut fx: tca.Effect<Action, Request>) {
+priv fn go_in_review(mut s: State, f: u64, line: u64, mut fx: tca.Effect<Action, Request, Slot>) {
     let now: u64 = match s.review { .Some(r) => r.file, .None => return }
     if now != f { show_file(mut s, f, mut fx) }
     rework(mut s) { mut r => r.draft = .None; r.reply = .None; r.goal = .Some(line) }
@@ -231,7 +231,7 @@ pub fn State.place_now(s: State) -> Option<(str, Pos)> {
 }
 
 /// Goes back to a place in the review. False if it was none, or its review is over.
-priv fn return_in_review(mut s: State, path: str, at: Pos, mut fx: tca.Effect<Action, Request>) -> bool {
+priv fn return_in_review(mut s: State, path: str, at: Pos, mut fx: tca.Effect<Action, Request, Slot>) -> bool {
     if !path.starts_with(IN_REVIEW) { return false }
     let name = path[IN_REVIEW.len()..].clone()
     let f: Option<u64> = match s.review { .Some(r) => r.files.find_index({ x => x.path == name }), .None => .None }

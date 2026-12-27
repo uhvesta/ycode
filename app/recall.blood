@@ -123,7 +123,7 @@ pub fn Driver.remind(mut d: Driver, until: u64) needs { std.sys.Fs, std.sys.Cloc
     }
     if !d.recall.has_left() { d.recall.left = []; d.recall.at = 0 }
     d.unread.retain { p => left.contains(p) }
-    if !files.is_empty() { d.store.send(.Scanned { files: move files, fresh: true }) }
+    if !files.is_empty() { d.send(.Scanned { files: move files, fresh: true }) }
 }
 
 /// Notes how a file is just before its symbols are read, or that it changed since.

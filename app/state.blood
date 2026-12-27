@@ -610,6 +610,12 @@ pub fn State.server_of_lang(s: State, lang_id: str) -> Option<str> {
 @derive(Eq, Show)
 pub struct Tip { pub text: str, pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
 
+/// Typed, zero-allocation cancellation and debounce slots for `tca.Store`.
+@derive(Copy, Eq, Show)
+pub enum Slot { Highlight, Sync(u64), Compare(u64), Notice, Chord, Review, Status, Search, Complete }
+
+pub fn slot_hash(path: str) -> u64 { std.hash.xxh64(std.bytes.of_str(path), 0) }
+
 @derive(Eq, Show)
 pub enum Request {
     /// Takes back what [[State.notice]] says.

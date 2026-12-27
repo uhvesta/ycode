@@ -8,31 +8,31 @@ priv fn sample() -> State {
     }
 }
 
-priv fn opened(text: str) -> tca.Store<State, Action, Request> {
-    let st = tca.Store.new<State, Action, Request>(sample(), reduce)
-    st.send(.OpenAt { path: "/demo/a.txt", at: Pos {} })
+priv fn opened(text: str) -> tca.Store<State, Action, Request, Slot> {
+    let st = tca.Store.new<State, Action, Request, Slot>(sample())
+    send(mut st, .OpenAt { path: "/demo/a.txt", at: Pos {} })
     while st.next_request(0) is .Some(_) {}
-    st.send(.Loaded { path: "/demo/a.txt", text: text.clone() })
+    send(mut st, .Loaded { path: "/demo/a.txt", text: text.clone() })
     while st.next_request(0) is .Some(_) {}
     st
 }
 
 test "typing, undo and redo go through the reducer" {
     let st = opened("one\ntwo")
-    st.send(.Text("x"))
+    send(mut st, .Text("x"))
     assert st.state.docs[0].buffer.text() == "xone\ntwo"
     assert st.state.docs[0].buffer.is_dirty()
-    st.send(.Command(.Undo))
+    send(mut st, .Command(.Undo))
     assert st.state.docs[0].buffer.text() == "one\ntwo"
-    st.send(.Command(.Redo))
+    send(mut st, .Command(.Redo))
     assert st.state.docs[0].buffer.text() == "xone\ntwo"
 }
 
 test "closing an edited tab saves it" {
     let st = opened("one")
-    st.send(.Text("x"))
+    send(mut st, .Text("x"))
     while st.next_request(0xFFFF_FFFF_FFFF) is .Some(_) {}
-    st.send(.Command(.CloseTab))
+    send(mut st, .Command(.CloseTab))
     assert st.state.docs.is_empty()
     let saved = ""
     while st.next_request(0xFFFF_FFFF_FFFF) is .Some(r) { if r is .Save { text, .. } { saved = text.clone() } }
@@ -41,11 +41,11 @@ test "closing an edited tab saves it" {
 
 test "find counts every match and wraps round" {
     let st = opened("route\nRoute route")
-    st.send(.Command(.Find))
-    for c in ["r", "o", "u"] { st.send(.Text(c.clone())) }
+    send(mut st, .Command(.Find))
+    for c in ["r", "o", "u"] { send(mut st, .Text(c.clone())) }
     let .Some(f) = st.state.find else { assert false; return }
     assert f.hits.len() == 3
-    st.send(.Command(.FindPrev))
+    send(mut st, .Command(.FindPrev))
     let .Some(g) = st.state.find else { assert false; return }
     assert g.current == 2
 }
@@ -61,8 +61,8 @@ test "a finished run is kept as a report" {
     let st = opened("one")
     st.state.command = "make"
     st.state.activity = .Building
-    st.send(.Printed("done"))
-    st.send(.Ended { ok: false, at: "9:41 AM" })
+    send(mut st, .Printed("done"))
+    send(mut st, .Ended { ok: false, at: "9:41 AM" })
     assert st.state.activity is .Failed
     assert st.state.reports[0] == Report { command: "make", ok: false, at: "9:41 AM", output: ["done"] }
 }
@@ -127,10 +127,10 @@ test "the caret pulls a long line into view, and back" {
     let long = Vec.filled(400, "x")
     let st = opened(std.text.join(long, ""))
     st.state.wrap = false
-    st.send(.Command(.Go { how: .LineEnd, extend: false }))
+    send(mut st, .Command(.Go { how: .LineEnd, extend: false }))
     let d = st.state.docs[0].across
     assert d + st.state.columns() >= 400 && d > 0
-    st.send(.Command(.Go { how: .LineStart, extend: false }))
+    send(mut st, .Command(.Go { how: .LineStart, extend: false }))
     assert st.state.docs[0].across == 0
 }
 
@@ -188,10 +188,10 @@ test "a file rewritten on disk reloads around the caret" {
 
 test "a change on disk never replaces unsaved edits" {
     let st = opened("one")
-    st.send(.DiskChanged { path: "/demo/a.txt", text: "two" })
+    send(mut st, .DiskChanged { path: "/demo/a.txt", text: "two" })
     assert st.state.docs[0].buffer.text() == "two"
-    st.send(.Text("x"))
-    st.send(.DiskChanged { path: "/demo/a.txt", text: "three" })
+    send(mut st, .Text("x"))
+    send(mut st, .DiskChanged { path: "/demo/a.txt", text: "three" })
     assert st.state.docs[0].conflict && st.state.docs[0].buffer.text().contains("x")
 }
 
@@ -207,18 +207,18 @@ test "folding hides a block and rows skip it" {
     let st = opened("fn a {\n    x\n\n    y\n}\nfn b {\n    z\n}")
     assert block_of(st.state.docs[0].buffer.lines, 0) == .Some((0, 3))
     assert block_of(st.state.docs[0].buffer.lines, 4) is .None
-    st.send(.Command(.Fold))
+    send(mut st, .Command(.Fold))
     assert st.state.docs[0].folds == [(0, 3)] && st.state.docs[0].rows() == 5
     assert st.state.docs[0].row_of(4) == 1 && st.state.docs[0].row_of(2) == 0 && st.state.docs[0].line_at(1) == 4
-    st.send(.Command(.Go { how: .Down, extend: false }))
+    send(mut st, .Command(.Go { how: .Down, extend: false }))
     assert st.state.docs[0].buffer.cursor.line == 4
-    st.send(.Command(.Go { how: .Up, extend: false }))
+    send(mut st, .Command(.Go { how: .Up, extend: false }))
     assert st.state.docs[0].buffer.cursor.line == 0 && st.state.docs[0].folds.len() == 1
     // An edit above moves the fold; moving into it opens it.
-    st.send(.Command(.Go { how: .DocStart, extend: false }))
-    st.send(.Command(.Newline))
+    send(mut st, .Command(.Go { how: .DocStart, extend: false }))
+    send(mut st, .Command(.Newline))
     assert st.state.docs[0].folds == [(1, 4)]
-    st.send(.OpenAt { path: "/demo/a.txt", at: Pos { line: 3, col: 0 } })
+    send(mut st, .OpenAt { path: "/demo/a.txt", at: Pos { line: 3, col: 0 } })
     assert st.state.docs[0].folds.is_empty()
 }
 
@@ -230,31 +230,31 @@ test "nested folds count each hidden line once" {
 
 test "several carets type, delete and undo together" {
     let st = opened("foo bar\nfoo\n  foo foo")
-    for _ in 0..4 { st.send(.Command(.NextOccurrence)) }
+    for _ in 0..4 { send(mut st, .Command(.NextOccurrence)) }
     assert st.state.docs[0].buffer.more.len() == 3
-    st.send(.Text("a"))
-    st.send(.Text("b"))
+    send(mut st, .Text("a"))
+    send(mut st, .Text("b"))
     assert st.state.docs[0].buffer.text() == "ab bar\nab\n  ab ab"
-    st.send(.Command(.Delete(.Left)))
+    send(mut st, .Command(.Delete(.Left)))
     assert st.state.docs[0].buffer.text() == "a bar\na\n  a a"
-    st.send(.Command(.Undo))
+    send(mut st, .Command(.Undo))
     assert st.state.docs[0].buffer.text() == "ab bar\nab\n  ab ab"
-    st.send(.Command(.Undo))
-    st.send(.Command(.Undo))
+    send(mut st, .Command(.Undo))
+    send(mut st, .Command(.Undo))
     assert st.state.docs[0].buffer.text() == "foo bar\nfoo\n  foo foo"
 }
 
 test "carets stack on lines and brackets close at each" {
     let st = opened("a\nb\nc")
-    st.send(.Command(.Go { how: .LineEnd, extend: false }))
-    st.send(.Command(.CaretDown))
-    st.send(.Command(.CaretDown))
-    st.send(.Text("("))
-    st.send(.Text("x"))
+    send(mut st, .Command(.Go { how: .LineEnd, extend: false }))
+    send(mut st, .Command(.CaretDown))
+    send(mut st, .Command(.CaretDown))
+    send(mut st, .Text("("))
+    send(mut st, .Text("x"))
     assert st.state.docs[0].buffer.text() == "a(x)\nb(x)\nc(x)"
-    st.send(.Command(.Newline))
+    send(mut st, .Command(.Newline))
     assert st.state.docs[0].buffer.lines.len() == 6
-    st.send(.Command(.Escape))
+    send(mut st, .Command(.Escape))
     assert st.state.docs[0].buffer.more.is_empty()
 }
 
@@ -472,7 +472,7 @@ test "a file without an extension is known by its first line" {
     let st = opened("#!/usr/bin/env python3\nx = 1\n")
     st.state.langs = langs
     st.state.docs[0].path = "/p/new"
-    st.send(.Command(.Save))
+    send(mut st, .Command(.Save))
     assert st.state.docs[0].lang == .Some(0)
 }
 
@@ -549,45 +549,45 @@ test "a plain diff without git's headers, and one cut short" {
 
 test "a comment is written, moves with its line and is copied" {
     let st = opened("one")
-    st.send(.Patch { name: "fix.patch", text: PATCH })
+    send(mut st, .Patch { name: "fix.patch", text: PATCH })
     while st.next_request(0) is .Some(_) {}
     assert st.state.in_review()
-    st.send(.Command(.Go { how: .Down, extend: false }))
-    st.send(.Text("c"))
-    for t in ["o", "k", "?"] { st.send(.Text(t.clone())) }
+    send(mut st, .Command(.Go { how: .Down, extend: false }))
+    send(mut st, .Text("c"))
+    for t in ["o", "k", "?"] { send(mut st, .Text(t.clone())) }
     // Typing goes to the comment, never to the file behind the review.
     assert st.state.docs[0].buffer.text() == "one"
-    st.send(.Command(.Submit))
+    send(mut st, .Command(.Submit))
     let .Some(seen) = st.state.review else { assert false; return }
     let count = seen.placed.len()
     let r = seen
     assert r.notes.len() == 1 && r.notes[0].text == "ok?" && r.notes[0].quoted == "new := 1" && r.notes[0].line == 4
     // The comment has a place under its line, in both layouts.
     assert r.placed.find_index({ p => p.what == Band.Note(0) }) is .Some(_)
-    st.send(.ReviewSplit(true))
+    send(mut st, .ReviewSplit(true))
     let .Some(two) = st.state.review else { assert false; return }
     assert two.placed.find_index({ p => p.what == Band.Note(0) }) is .Some(_)
     assert two.placed.len() < count
     // Two lines come in above it.
-    st.send(.Patch { name: "fix.patch", text: "--- a/a.go\n+++ b/a.go\n@@ -3,2 +5,2 @@\n one\n-old := 1\n+new := 1\n" })
+    send(mut st, .Patch { name: "fix.patch", text: "--- a/a.go\n+++ b/a.go\n@@ -3,2 +5,2 @@\n one\n-old := 1\n+new := 1\n" })
     let .Some(after) = st.state.review else { assert false; return }
     assert after.notes[0].line == 6 && after.split
     while st.next_request(0) is .Some(_) {}
-    st.send(.Command(.ReviewDone))
+    send(mut st, .Command(.ReviewDone))
     assert st.next_request(0) == .Some(Request.HandOver("Review of fix.patch\n\n**a.go:6**\n\n```\nnew := 1\n```\n\nok?\n"))
 }
 
 test "commit takes the ticked files, and needs a message" {
     let st = opened("one")
-    st.send(.Changed([FileChange { path: "/demo/a.txt", status: "M" }, FileChange { path: "/demo/b.txt", status: "?" }]))
-    st.send(.StageFile("/demo/b.txt"))
-    st.send(.Commit)
+    send(mut st, .Changed([FileChange { path: "/demo/a.txt", status: "M" }, FileChange { path: "/demo/b.txt", status: "?" }]))
+    send(mut st, .StageFile("/demo/b.txt"))
+    send(mut st, .Commit)
     assert st.next_request(0) is .None
-    st.send(.FocusOn(.Message))
-    st.send(.Text("Fix it"))
-    st.send(.Command(.Submit))
+    send(mut st, .FocusOn(.Message))
+    send(mut st, .Text("Fix it"))
+    send(mut st, .Command(.Submit))
     assert st.next_request(0) == .Some(Request.Commit { paths: ["/demo/a.txt"], message: "Fix it" })
-    st.send(.Committed { ok: true, said: "" })
+    send(mut st, .Committed { ok: true, said: "" })
     assert st.state.message.is_empty() && st.state.left_out.is_empty()
 }
 
@@ -603,22 +603,22 @@ test "one file shows whole, and nothing but a press on another one leaves it" {
     assert rows[4].kind is .Gone && rows[4].old == 4
     assert whole_rows(files[0].rows, ["a", "b", "other", "d", ""]) is .None
     let st = opened("one")
-    st.send(.Patch { name: "p", text: "--- a/x.txt\n+++ b/x.txt\n@@ -3 +3 @@\n-old\n+new\n--- a/y.txt\n+++ b/y.txt\n@@ -1 +1 @@\n-p\n+q\n" })
-    st.send(.Whole { path: "x.txt", rows: whole_rows(parse_diff("--- a/x.txt\n+++ b/x.txt\n@@ -3 +3 @@\n-old\n+new\n")[0].rows, lines) ?? [] })
+    send(mut st, .Patch { name: "p", text: "--- a/x.txt\n+++ b/x.txt\n@@ -3 +3 @@\n-old\n+new\n--- a/y.txt\n+++ b/y.txt\n@@ -1 +1 @@\n-p\n+q\n" })
+    send(mut st, .Whole { path: "x.txt", rows: whole_rows(parse_diff("--- a/x.txt\n+++ b/x.txt\n@@ -3 +3 @@\n-old\n+new\n")[0].rows, lines) ?? [] })
     let first: (u64, u64, u64) = match st.state.review { .Some(r) => (r.file, r.placed.len(), r.changes().len()), .None => (99, 0, 0) }
     // Five lines and the one that went.
     assert first == (0, 6, 1)
-    st.send(.Text("n"))
-    st.send(.Text("n"))
-    st.send(.Command(.NextIssue))
-    st.send(.Viewed)
-    st.send(.Scroll(1.0e6))
+    send(mut st, .Text("n"))
+    send(mut st, .Text("n"))
+    send(mut st, .Command(.NextIssue))
+    send(mut st, .Viewed)
+    send(mut st, .Scroll(1.0e6))
     assert file_on(st.state) == 0
     // Only its hunk, with the line that says where it is.
-    st.send(.Text("f"))
+    send(mut st, .Text("f"))
     let few: u64 = match st.state.review { .Some(r) => r.placed.len(), .None => 0 }
     assert few == 3
-    st.send(.Text("]"))
+    send(mut st, .Text("]"))
     assert file_on(st.state) == 1
 }
 
@@ -629,18 +629,18 @@ test "the tree follows how far a file is scrolled, and the next change is the on
         if i % 100 == 50 { rows.push(DiffRow { kind: .New, new: i, text: "new$i" }); hunks = "$hunks@@ -${i - 1},0 +$i @@\n+new$i\n" } else { rows.push(DiffRow { kind: .Same, old: i, new: i, text: "x" }) }
     }
     let st = opened("one")
-    st.send(.Patch { name: "p", text: "--- a/x.txt\n+++ b/x.txt\n$hunks" })
-    st.send(.Whole { path: "x.txt", rows })
+    send(mut st, .Patch { name: "p", text: "--- a/x.txt\n+++ b/x.txt\n$hunks" })
+    send(mut st, .Whole { path: "x.txt", rows })
     let h = st.state.editor_height()
     let hunk: fn(State, f32) -> u64 = { s, h => match s.review { .Some(r) => match r.hunk_at(r.eye(h)) { .Some((_, row)) => row, .None => 99 }, .None => 99 } }
     assert hunk(st.state, h) == 1
-    st.send(.Scroll(1.0e6))
+    send(mut st, .Scroll(1.0e6))
     assert hunk(st.state, h) == 5
-    st.send(.Scroll(-1.0e6))
+    send(mut st, .Scroll(-1.0e6))
     assert hunk(st.state, h) == 1
-    st.send(.Scroll(150.0 * st.state.line_height() - h * 0.5))
+    send(mut st, .Scroll(150.0 * st.state.line_height() - h * 0.5))
     assert hunk(st.state, h) == 3
-    st.send(.Command(.NextIssue))
+    send(mut st, .Command(.NextIssue))
     let at: Option<(str, bool, u64)> = match st.state.review { .Some(r) => r.anchor(), .None => .None }
     assert at == .Some(("x.txt", false, 250))
     // Changes that git keeps in one hunk are as many as they look.
@@ -650,66 +650,66 @@ test "the tree follows how far a file is scrolled, and the next change is the on
 test "a pull request opens in the window, and its comments and verdicts go to its file" {
     let st = opened("one")
     st.state.top = "/demo"
-    st.send(.Command(.NewPull))
-    st.send(.Refs { names: ["drain-queue", "main"], now: "drain-queue" })
+    send(mut st, .Command(.NewPull))
+    send(mut st, .Refs { names: ["drain-queue", "main"], now: "drain-queue" })
     while st.next_request(0) is .Some(_) {}
     // The title is all it needs, and the branch's name stands in for that.
-    st.send(.Command(.Newline))
+    send(mut st, .Command(.Newline))
     let made = Pull { title: "Drain queue", base: "main", head: "drain-queue" }
     assert st.next_request(0) == .Some(Request.PullDo { number: 0, act: .Open(made.clone()), patch: "" })
     let shelf = Shelf {}
     let _ = try act_on(mut shelf, 0, .Open(made), "claude", 5)
     let _ = try act_on(mut shelf, 1, .Say(Note { path: "x.txt", old_side: false, line: 1, quoted: "new", text: "why?" }), "claude", 5)
-    st.send(.Shelved { shelf, clock: 9 })
-    st.send(.OpenPull(1))
+    send(mut st, .Shelved { shelf, clock: 9 })
+    send(mut st, .OpenPull(1))
     let files = parse_diff("--- a/x.txt\n+++ b/x.txt\n@@ -1 +1 @@\n-old\n+new\n")
-    st.send(.Reviewed { source: .Pull(1), files })
-    st.send(.Logged { number: 1, list: [Commit { id: "a", by: "b", at: 1, title: "c" }] })
+    send(mut st, .Reviewed { source: .Pull(1), files })
+    send(mut st, .Logged { number: 1, list: [Commit { id: "a", by: "b", at: 1, title: "c" }] })
     let seen: Vec<str> = []
     for t in st.state.twigs { seen.push(t.name.clone()) }
     assert seen == ["Pull Requests", "#1 Drain queue", "Working Changes", "#1", "Conversation", "Commits", "x.txt", "new"]
     while st.next_request(0) is .Some(_) {}
-    st.send(.ReviewFile(0))
+    send(mut st, .ReviewFile(0))
     while st.next_request(0) is .Some(_) {}
-    st.send(.AnswerHere(1))
-    st.send(.Text("because"))
-    st.send(.Command(.Submit))
+    send(mut st, .AnswerHere(1))
+    send(mut st, .Text("because"))
+    send(mut st, .Command(.Submit))
     assert st.next_request(0) == .Some(Request.PullDo { number: 1, act: .Reply { note: 1, text: "because" }, patch: "" })
-    st.send(.TurnPage(.Talk))
-    st.send(.FocusOn(.Talk))
-    st.send(.Text("n fine"))
-    st.send(.EndTalk("approve"))
+    send(mut st, .TurnPage(.Talk))
+    send(mut st, .FocusOn(.Talk))
+    send(mut st, .Text("n fine"))
+    send(mut st, .EndTalk("approve"))
     assert st.next_request(0) == .Some(Request.PullDo { number: 1, act: .Say(Note { path: "", old_side: false, line: 0, quoted: "", text: "n fine", verdict: "approve" }), patch: "" })
     // The first press on Merge only asks.
-    st.send(.MergePull)
+    send(mut st, .MergePull)
     assert st.next_request(0) is .None
-    st.send(.MergePull)
+    send(mut st, .MergePull)
     assert st.next_request(0) == .Some(Request.MergePull(1))
 }
 
 test "the tree has folders before files, hunks under files, and a click shows one file" {
     let hunk = "@@ -1 +1 @@\n-a\n+// note\n@@ -9 +9 @@\n-old line\n+new line\n"
     let st = opened("one")
-    st.send(.Patch { name: "p", text: "--- a/z.txt\n+++ b/z.txt\n$hunk--- a/src/deep/er/x.txt\n+++ b/src/deep/er/x.txt\n$hunk--- a/src/deep/er/y/w.txt\n+++ b/src/deep/er/y/w.txt\n$hunk" })
+    send(mut st, .Patch { name: "p", text: "--- a/z.txt\n+++ b/z.txt\n$hunk--- a/src/deep/er/x.txt\n+++ b/src/deep/er/x.txt\n$hunk--- a/src/deep/er/y/w.txt\n+++ b/src/deep/er/y/w.txt\n$hunk" })
     let seen: Vec<str> = []
     for t in st.state.twigs { seen.push("${t.depth} ${t.name}") }
     assert seen == ["0 p", "0 src/deep/er", "1 y", "2 w.txt", "3 // note", "3 new line", "1 x.txt", "2 // note", "2 new line", "0 z.txt", "1 // note", "1 new line"]
     assert file_on(st.state) == 0
-    st.send(.ReviewFile(1))
+    send(mut st, .ReviewFile(1))
     assert file_on(st.state) == 1
-    st.send(.ReviewHunk { file: 2, row: 4 })
+    send(mut st, .ReviewHunk { file: 2, row: 4 })
     let at: Option<(str, bool, u64)> = match st.state.review { .Some(r) => r.anchor(), .None => .None }
     assert at == .Some(("z.txt", false, 9)) && file_on(st.state) == 2
-    st.send(.Turn { path: "src/deep/er/", open: false })
+    send(mut st, .Turn { path: "src/deep/er/", open: false })
     assert st.state.twigs.len() == 5
     // With no review open the tree has the changes, and a click compares them first.
-    st.send(.Command(.CloseTab))
-    st.send(.Changed([FileChange { path: "/demo/b.txt", status: "M" }, FileChange { path: "/demo/a/c.txt", status: "?" }]))
+    send(mut st, .Command(.CloseTab))
+    send(mut st, .Changed([FileChange { path: "/demo/b.txt", status: "M" }, FileChange { path: "/demo/a/c.txt", status: "?" }]))
     assert st.state.twigs.len() == 3 && st.state.twigs[0].name == "a"
     while st.next_request(0) is .Some(_) {}
-    st.send(.ReviewPath("b.txt"))
+    send(mut st, .ReviewPath("b.txt"))
     assert st.next_request(0) == .Some(Request.Review(.Working))
-    st.send(.Reviewed { source: .Working, files: parse_diff("--- a/a/c.txt\n+++ b/a/c.txt\n$hunk--- a/b.txt\n+++ b/b.txt\n$hunk") })
+    send(mut st, .Reviewed { source: .Working, files: parse_diff("--- a/a/c.txt\n+++ b/a/c.txt\n$hunk--- a/b.txt\n+++ b/b.txt\n$hunk") })
     assert file_on(st.state) == 1
 }
 
@@ -732,11 +732,11 @@ test "a file's calls make a graph that a loop doesn't upset" {
     assert g.calls == [(0, 1), (1, 2), (2, 1), (2, 2)]
     assert g.nodes[0].column == 0 && g.nodes[1].column == 1 && g.nodes[2].column == 2
     assert g.nodes[3].column == 0 && g.nodes[3].row == 1
-    st.send(.Command(.CallGraph))
-    st.send(.Text("x"))
+    send(mut st, .Command(.CallGraph))
+    send(mut st, .Text("x"))
     assert !st.state.docs[0].buffer.is_dirty()
-    st.send(.Command(.Go { how: .Right, extend: false }))
-    st.send(.Command(.Newline))
+    send(mut st, .Command(.Go { how: .Right, extend: false }))
+    send(mut st, .Command(.Newline))
     assert st.state.graph is .None && st.state.docs[0].buffer.cursor.line == 4
 }
 
@@ -747,10 +747,10 @@ test "a call tree opens one level at a time" {
     let st = opened("one")
     st.state.calls = .Some(Calls { incoming: true })
     let root = CallNode { id: 0, name: "retry", detail: "", kind: .Function, path: "/demo/a.txt", at: Pos {}, item: "{}" }
-    st.send(.CallRoot(root.clone()))
-    st.send(.Called { id: 0, nodes: [CallNode { name: "work", ..root.clone() }, CallNode { name: "other", ..root.clone() }] })
-    st.send(.OpenCall(1))
-    st.send(.Called { id: 1, nodes: [CallNode { name: "New", ..root.clone() }] })
+    send(mut st, .CallRoot(root.clone()))
+    send(mut st, .Called { id: 0, nodes: [CallNode { name: "work", ..root.clone() }, CallNode { name: "other", ..root.clone() }] })
+    send(mut st, .OpenCall(1))
+    send(mut st, .Called { id: 1, nodes: [CallNode { name: "New", ..root.clone() }] })
     let .Some(k) = st.state.calls else { assert false; return }
     assert k.nodes.len() == 4 && k.nodes[2].name == "New" && k.nodes[2].depth == 2 && k.nodes[3].name == "other"
     assert st.state.visible_calls(k).len() == 4
@@ -758,32 +758,32 @@ test "a call tree opens one level at a time" {
 
 test "a paused program shows its frame, and variables open in place" {
     let st = opened("one\ntwo\nthree")
-    st.send(.Debugging)
-    st.send(.Paused { reason: "breakpoint", thread: 1 })
+    send(mut st, .Debugging)
+    send(mut st, .Paused { reason: "breakpoint", thread: 1 })
     let list: Vec<StackFrame> = [StackFrame { id: 9, name: "lib", path: "", line: 0 }, StackFrame { id: 7, name: "f", path: "/demo/a.txt", line: 2 }]
-    st.send(.Frames { list, show: 1 })
+    send(mut st, .Frames { list, show: 1 })
     assert st.state.stopped_at() == .Some(("/demo/a.txt", 2)) && st.state.docs[0].buffer.cursor.line == 2
-    st.send(.Variables { id: 0, frame: 7, list: [Variable { name: "a", value: "{…}", kind: "T", under: 5 }, Variable { name: "b", value: "2", kind: "int" }] })
+    send(mut st, .Variables { id: 0, frame: 7, list: [Variable { name: "a", value: "{…}", kind: "T", under: 5 }, Variable { name: "b", value: "2", kind: "int" }] })
     // An answer about a frame that no longer shows is dropped.
-    st.send(.Variables { id: 0, frame: 9, list: [Variable { name: "late", value: "", kind: "" }] })
-    st.send(.OpenVariable(1))
-    st.send(.Variables { id: 1, frame: 7, list: [Variable { name: "x", value: "1", kind: "int" }] })
+    send(mut st, .Variables { id: 0, frame: 9, list: [Variable { name: "late", value: "", kind: "" }] })
+    send(mut st, .OpenVariable(1))
+    send(mut st, .Variables { id: 1, frame: 7, list: [Variable { name: "x", value: "1", kind: "int" }] })
     let .Some(k) = st.state.debug else { assert false; return }
     assert k.variables.len() == 3 && k.variables[1].name == "x" && k.variables[1].depth == 1 && k.visible().len() == 3
-    st.send(.Command(.Debug(.Over)))
+    send(mut st, .Command(.Debug(.Over)))
     assert st.state.stopped_at() is .None
 }
 
 test "breakpoints outlive their tab" {
     let st = opened("one\ntwo\nthree")
-    st.send(.Command(.Go { how: .Down, extend: false }))
-    st.send(.Command(.Breakpoint))
-    st.send(.Command(.CloseTab))
+    send(mut st, .Command(.Go { how: .Down, extend: false }))
+    send(mut st, .Command(.Breakpoint))
+    send(mut st, .Command(.CloseTab))
     let kept: Vec<(str, Vec<u64>)> = [("/demo/a.txt", [1])]
     assert st.state.stops() == kept
-    st.send(.Loaded { path: "/demo/a.txt", text: "one\ntwo" })
+    send(mut st, .Loaded { path: "/demo/a.txt", text: "one\ntwo" })
     assert st.state.docs[0].breakpoints == [1] && st.state.parked.is_empty()
-    st.send(.Command(.Breakpoints))
+    send(mut st, .Command(.Breakpoints))
     assert st.state.stops().is_empty()
 }
 
@@ -815,63 +815,63 @@ test "the hosts of an SSH configuration, without its patterns" {
 
 test "a terminal takes the keys, moves beside the code and gives them back" {
     let st = opened("one")
-    st.send(.Resize { w: 1400.0, h: 900.0, scale: 2.0 })
-    st.send(.TermOpened { name: "demo-1", place: Dock {}, host: "", title: "", cwd: "/demo", front: true })
+    send(mut st, .Resize { w: 1400.0, h: 900.0, scale: 2.0 })
+    send(mut st, .TermOpened { name: "demo-1", place: Dock {}, host: "", title: "", cwd: "/demo", front: true })
     assert st.state.shows_terms(false)
     let size: Option<(u64, u64)> = .None
     while st.next_request(0) is .Some(r) { if r is .TermSize { rows, cols, .. } { size = .Some((rows, cols)) } }
     assert size is .Some(_)
-    st.send(.Text("ls"))
+    send(mut st, .Text("ls"))
     let sent = ""
     while st.next_request(0) is .Some(r) { if r is .TermSend { bytes, .. } { sent = "$sent${std.text.from_utf8_lossy(bytes.view_of())}" } }
     assert sent == "ls"
     // None of the code's own commands reach it from here.
-    st.send(.Command(.SelectAll))
-    st.send(.Command(.Undo))
+    send(mut st, .Command(.SelectAll))
+    send(mut st, .Command(.Undo))
     assert st.state.docs[0].buffer.text() == "one"
-    st.send(.Command(.MoveTerminal))
+    send(mut st, .Command(.MoveTerminal))
     assert st.state.shows_terms(true) && !st.state.shows_terms(false)
-    st.send(.Command(.TerminalBeside))
+    send(mut st, .Command(.TerminalBeside))
     assert !st.state.shows_terms(true)
     assert st.state.focus is .Editor
-    st.send(.TermOver("demo-1"))
+    send(mut st, .TermOver("demo-1"))
     assert st.state.terms.is_empty()
 }
 
 test "terminals share a place, and leave it one by one" {
     let st = opened("one")
-    st.send(.Resize { w: 1400.0, h: 900.0, scale: 2.0 })
+    send(mut st, .Resize { w: 1400.0, h: 900.0, scale: 2.0 })
     let open: fn(str, str) -> Action = { name, group => .TermOpened { name: name.clone(), place: Dock { group: group.clone() }, host: "", title: "", cwd: "/demo/$name", front: true } }
-    st.send(open("a", ""))
-    st.send(open("b", ""))
-    st.send(.PickTerm("a"))
+    send(mut st, open("a", ""))
+    send(mut st, open("b", ""))
+    send(mut st, .PickTerm("a"))
     while st.next_request(0) is .Some(_) {}
     // The split is asked for in the same folder and group.
-    st.send(.Command(.Breakpoint))
+    send(mut st, .Command(.Breakpoint))
     let asked: Option<(str, str)> = .None
     while st.next_request(0) is .Some(r) { if r is .TermNew { place, cwd, .. } { asked = .Some((place.group.clone(), cwd.clone())) } }
     assert asked == .Some(("a", "/demo/a")) && st.state.docs[0].breakpoints.is_empty()
-    st.send(open("c", "a"))
+    send(mut st, open("c", "a"))
     assert st.state.terms[1].name == "c" && st.state.seen_terms(false) == [0, 1]
     let wide = st.state.terms[2].pane.term.size().cols
     st.state.now += 1_000_000_000
-    st.send(.TermTick(false))
+    send(mut st, .TermTick(false))
     assert st.state.terms[0].pane.term.size().cols < wide && st.state.terms[0].pane.term.size() == st.state.terms[1].pane.term.size()
     // Keys go to the one chosen, and move along with ⌥⌘← and ⌥⌘→.
     assert st.state.keyed_term() == .Some(1)
-    st.send(.Command(.Fold))
+    send(mut st, .Command(.Fold))
     assert st.state.keyed_term() == .Some(0)
-    st.send(.Command(.NextTab))
+    send(mut st, .Command(.NextTab))
     assert st.state.keyed_term() == .Some(2)
-    st.send(.PickTerm("c"))
-    st.send(.TermOver("c"))
+    send(mut st, .PickTerm("c"))
+    send(mut st, .TermOver("c"))
     assert st.state.keyed_term() == .Some(0)
     // The panel remembers what it showed.
-    st.send(.Command(.TogglePanel))
+    send(mut st, .Command(.TogglePanel))
     assert st.state.low_tab() is .None && st.state.focus is .Editor
-    st.send(.Command(.TogglePanel))
+    send(mut st, .Command(.TogglePanel))
     assert st.state.low_tab() is .Some(.Terminal) && st.state.keyed_term() == .Some(0)
-    st.send(.Command(.Problems))
+    send(mut st, .Command(.Problems))
     assert st.state.low_tab() is .Some(.Problems) && st.state.focus is .Editor
     assert place_in(note_of(Dock { side: true, group: "a", named: "web server" })) == (Dock { side: true, group: "a", named: "web server" })
     assert place_in(note_of(Dock { group: "a", down: true, spot: 2 })) == (Dock { group: "a", down: true, spot: 2 })
@@ -883,49 +883,49 @@ priv fn open_term(name: str, place: Dock) -> Action { .TermOpened { name: name.c
 priv fn drag(name: str, press: Press, at: (f32, f32)) -> Action { .Haul { what: .Term(name.clone()), press: press.clone(), x: at.0, y: at.1 } }
 
 /// Terminals a, b under it, and c to their right at the bottom, with d at the side.
-priv fn four() -> tca.Store<State, Action, Request> {
+priv fn four() -> tca.Store<State, Action, Request, Slot> {
     let st = opened("one\ntwo")
     st.state.keymap.push(Binding { key: .Char { ch: 119 }, mods: ui.Mods { ctrl: true }, cmd: .Parts, label: "⌃W" })
-    st.send(.Resize { w: 1600.0, h: 1000.0, scale: 2.0 })
-    st.send(open_term("a", Dock {}))
-    st.send(open_term("b", Dock { group: "a", down: true, next: "a" }))
-    st.send(open_term("c", Dock { group: "a", next: "a" }))
-    st.send(open_term("d", Dock { side: true }))
+    send(mut st, .Resize { w: 1600.0, h: 1000.0, scale: 2.0 })
+    send(mut st, open_term("a", Dock {}))
+    send(mut st, open_term("b", Dock { group: "a", down: true, next: "a" }))
+    send(mut st, open_term("c", Dock { group: "a", next: "a" }))
+    send(mut st, open_term("d", Dock { side: true }))
     while st.next_request(0) is .Some(_) {}
     st
 }
 
-priv fn keyed(st: tca.Store<State, Action, Request>) -> str { match st.state.keyed_term() { .Some(i) => st.state.terms[i].name.clone(), .None => "code" } }
+priv fn keyed(st: tca.Store<State, Action, Request, Slot>) -> str { match st.state.keyed_term() { .Some(i) => st.state.terms[i].name.clone(), .None => "code" } }
 
 priv fn ctrl_key(name: str, ch: u32) -> Action { .TermInput { name: name.clone(), input: .Key(vt.KeyEvent { key: .Char(ch), mods: vt.KeyMods { shift: false, alt: false, ctrl: true, super_key: false } }) } }
 
 test "control W and a direction goes to what is that way" {
     let st = four()
     assert st.state.term_columns(false) == [[0, 1], [2]] && st.state.term_columns(true) == [[3]]
-    st.send(.Command(.Parts)); st.send(.Command(.Part(.Left)))
+    send(mut st, .Command(.Parts)); send(mut st, .Command(.Part(.Left)))
     assert keyed(st) == "code"
     // The letter alone does too, and isn't typed.
-    st.send(.Command(.Parts)); st.send(.Text("j"))
+    send(mut st, .Command(.Parts)); send(mut st, .Text("j"))
     assert keyed(st) == "c" && st.state.docs[0].buffer.text() == "one\ntwo"
-    st.send(.Command(.Parts)); st.send(.Command(.Part(.Left)))
+    send(mut st, .Command(.Parts)); send(mut st, .Command(.Part(.Left)))
     assert keyed(st) == "a"
-    st.send(ctrl_key("a", 119)); st.send(.TermInput { name: "a", input: .Commit { text: "j", composed: false } })
+    send(mut st, ctrl_key("a", 119)); send(mut st, .TermInput { name: "a", input: .Commit { text: "j", composed: false } })
     assert keyed(st) == "b"
-    st.send(ctrl_key("b", 119)); st.send(ctrl_key("b", 108))
+    send(mut st, ctrl_key("b", 119)); send(mut st, ctrl_key("b", 108))
     assert keyed(st) == "c"
-    st.send(ctrl_key("c", 119)); st.send(.Command(.Part(.Right)))
+    send(mut st, ctrl_key("c", 119)); send(mut st, .Command(.Part(.Right)))
     assert keyed(st) == "d" && st.state.chord is .None
     // With nothing that way, the terminal gets both keys.
     while st.next_request(0) is .Some(_) {}
-    st.send(ctrl_key("d", 119))
+    send(mut st, ctrl_key("d", 119))
     assert !(st.state.chord is .None)
-    st.send(.TermInput { name: "d", input: .Commit { text: "l", composed: false } })
+    send(mut st, .TermInput { name: "d", input: .Commit { text: "l", composed: false } })
     assert st.state.chord is .None && keyed(st) == "d"
     let sent = ""
     while st.next_request(0) is .Some(r) { if r is .TermSend { bytes, .. } { sent.push(std.text.from_utf8_lossy(bytes)) } }
     assert sent == "\u{17}l"
     // And it gets the first alone when nothing follows.
-    st.send(ctrl_key("d", 119)); st.send(.ChordOver)
+    send(mut st, ctrl_key("d", 119)); send(mut st, .ChordOver)
     sent = ""
     while st.next_request(0) is .Some(r) { if r is .TermSend { bytes, .. } { sent.push(std.text.from_utf8_lossy(bytes)) } }
     assert sent == "\u{17}" && st.state.chord is .None
@@ -933,33 +933,33 @@ test "control W and a direction goes to what is that way" {
 
 test "command T makes a tab of what has the keys" {
     let st = four()
-    st.send(.Command(.NewTab))
+    send(mut st, .Command(.NewTab))
     let side: Option<bool> = .None
     while st.next_request(0) is .Some(r) { if r is .TermNew { place, .. } { side = .Some(place.side) } }
     assert side == .Some(true) && st.state.palette is .None
-    st.send(.Command(.Parts)); st.send(.Command(.Part(.Left))); st.send(.Command(.Parts)); st.send(.Command(.Part(.Up)))
+    send(mut st, .Command(.Parts)); send(mut st, .Command(.Part(.Left))); send(mut st, .Command(.Parts)); send(mut st, .Command(.Part(.Up)))
     assert keyed(st) == "code"
-    st.send(.Command(.NewTab))
+    send(mut st, .Command(.NewTab))
     assert st.state.palette is .Some(p) && p.mode is .Files && p.keep
 }
 
 test "edges move, and go back with two clicks" {
     let st = four()
     let was = st.state.term_places(false)
-    st.send(.MoveEdge { edge: .Column { a: "a", b: "c" }, press: .Down { clicks: 1, how: .Plain }, x: 0.0, y: 0.0 })
-    st.send(.MoveEdge { edge: .Column { a: "a", b: "c" }, press: .Drag, x: st.state.nav_width + 200.0, y: 0.0 })
+    send(mut st, .MoveEdge { edge: .Column { a: "a", b: "c" }, press: .Down { clicks: 1, how: .Plain }, x: 0.0, y: 0.0 })
+    send(mut st, .MoveEdge { edge: .Column { a: "a", b: "c" }, press: .Drag, x: st.state.nav_width + 200.0, y: 0.0 })
     let now = st.state.term_places(false)
     assert (now[0].w - 200.0).abs() < 3.0 && now[1].w == now[0].w && now[2].w > was[2].w
-    st.send(.MoveEdge { edge: .Column { a: "a", b: "c" }, press: .Up, x: 0.0, y: 0.0 })
+    send(mut st, .MoveEdge { edge: .Column { a: "a", b: "c" }, press: .Up, x: 0.0, y: 0.0 })
     assert st.state.held is .None
-    st.send(.MoveEdge { edge: .Column { a: "a", b: "c" }, press: .Down { clicks: 2, how: .Plain }, x: 0.0, y: 0.0 })
+    send(mut st, .MoveEdge { edge: .Column { a: "a", b: "c" }, press: .Down { clicks: 2, how: .Plain }, x: 0.0, y: 0.0 })
     assert st.state.term_places(false) == was
-    st.send(.MoveEdge { edge: .Navigator, press: .Down { clicks: 1, how: .Plain }, x: 268.0, y: 9.0 })
-    st.send(.MoveEdge { edge: .Navigator, press: .Drag, x: 330.0, y: 9.0 })
+    send(mut st, .MoveEdge { edge: .Navigator, press: .Down { clicks: 1, how: .Plain }, x: 268.0, y: 9.0 })
+    send(mut st, .MoveEdge { edge: .Navigator, press: .Drag, x: 330.0, y: 9.0 })
     assert st.state.nav_width == 330.0
     // By key, the edge of what has the keys.
     let d = st.state.side_room()
-    st.send(.Command(.Grow(.Left)))
+    send(mut st, .Command(.Grow(.Left)))
     assert st.state.side_room() == d + 30.0
 }
 
@@ -978,24 +978,24 @@ test "a terminal is dragged next to another, into its place, or out on its own" 
         out
     }
     let to = spot(st.state, "c", 0.5, 0.9)
-    st.send(drag("d", .Down { clicks: 1, how: .Plain }, (1500.0, 10.0)))
-    st.send(drag("d", .Drag, to))
+    send(mut st, drag("d", .Down { clicks: 1, how: .Plain }, (1500.0, 10.0)))
+    send(mut st, drag("d", .Drag, to))
     assert st.state.haul is .Some(h) && h.on
-    st.send(drag("d", .Up, to))
+    send(mut st, drag("d", .Up, to))
     assert names(st.state, false) == [["a", "b"], ["c", "d"]] && !st.state.shows_terms(true) && keyed(st) == "d" && st.state.haul is .None
     // The first of a column leaves it to the next.
     let left = spot(st.state, "c", 0.1, 0.5)
-    st.send(drag("a", .Down { clicks: 1, how: .Plain }, (0.0, 0.0))); st.send(drag("a", .Drag, left)); st.send(drag("a", .Up, left))
+    send(mut st, drag("a", .Down { clicks: 1, how: .Plain }, (0.0, 0.0))); send(mut st, drag("a", .Drag, left)); send(mut st, drag("a", .Up, left))
     assert names(st.state, false) == [["b"], ["a"], ["c", "d"]]
     let middle = spot(st.state, "b", 0.5, 0.5)
-    st.send(drag("d", .Down { clicks: 1, how: .Plain }, (0.0, 0.0))); st.send(drag("d", .Drag, middle)); st.send(drag("d", .Up, middle))
+    send(mut st, drag("d", .Down { clicks: 1, how: .Plain }, (0.0, 0.0))); send(mut st, drag("d", .Drag, middle)); send(mut st, drag("d", .Up, middle))
     assert names(st.state, false) == [["d"], ["a"], ["c", "b"]]
     // Out of the group that has its name, to the right of the code.
     let out: (f32, f32) = (st.state.nav_width + st.state.editor_width() - 20.0, 200.0)
-    st.send(drag("a", .Down { clicks: 1, how: .Plain }, (0.0, 0.0))); st.send(drag("a", .Drag, out)); st.send(drag("a", .Up, out))
+    send(mut st, drag("a", .Down { clicks: 1, how: .Plain }, (0.0, 0.0))); send(mut st, drag("a", .Drag, out)); send(mut st, drag("a", .Up, out))
     assert names(st.state, false) == [["d"], ["c", "b"]] && names(st.state, true) == [["a"]]
     // A click only picks it.
-    st.send(drag("c", .Down { clicks: 1, how: .Plain }, (0.0, 0.0))); st.send(drag("c", .Up, (1.0, 1.0)))
+    send(mut st, drag("c", .Down { clicks: 1, how: .Plain }, (0.0, 0.0))); send(mut st, drag("c", .Up, (1.0, 1.0)))
     assert names(st.state, false) == [["d"], ["c", "b"]] && keyed(st) == "c"
 }
 
@@ -1055,7 +1055,7 @@ test "folds hide the rows of wrapped lines" {
 
 test "down goes by rows and keeps its column, and home rows don't stick" {
     let st = opened("one two three four five six seven\nab\nend")
-    st.send(.Resize { w: 900.0, h: 600.0, scale: 1.0 })
+    send(mut st, .Resize { w: 900.0, h: 600.0, scale: 1.0 })
     st.state.docs[0].wrap_to(12, [])
     let d = st.state.docs[0]
     let p = d.step(Pos { line: 0, col: 2 }, 2, true, 1)
@@ -1072,40 +1072,40 @@ test "wide characters take two cells" {
 
 test "composed text is not in the file until it is done" {
     let st = opened("ab")
-    st.send(.Compose { text: "に", caret: 3 })
+    send(mut st, .Compose { text: "に", caret: 3 })
     assert st.state.docs[0].buffer.lines == ["ab"] && st.state.composing is .Some(_)
-    st.send(.Text("日"))
+    send(mut st, .Text("日"))
     assert st.state.docs[0].buffer.lines == ["日ab"] && st.state.composing is .None
 }
 
 test "a jump selects the name, and several definitions are offered" {
     let st = opened("one two\nfn thing() {}\nthing()")
-    st.send(.Defined([Hit { path: "/demo/a.txt", line: 1, text: "fn thing() {}", from: 3, to: 8 }]))
+    send(mut st, .Defined([Hit { path: "/demo/a.txt", line: 1, text: "fn thing() {}", from: 3, to: 8 }]))
     assert st.state.docs[0].buffer.selected() == "thing"
-    st.send(.Command(.Back))
+    send(mut st, .Command(.Back))
     assert st.state.docs[0].buffer.cursor == Pos {}
-    st.send(.Defined([Hit { path: "/demo/a.txt", line: 0, text: "one two", from: 0, to: 3 }, Hit { path: "/demo/a.txt", line: 0, text: "one two", from: 4, to: 7 }]))
-    st.send(.Command(.Go { how: .Down, extend: false }))
-    st.send(.Command(.Newline))
+    send(mut st, .Defined([Hit { path: "/demo/a.txt", line: 0, text: "one two", from: 0, to: 3 }, Hit { path: "/demo/a.txt", line: 0, text: "one two", from: 4, to: 7 }]))
+    send(mut st, .Command(.Go { how: .Down, extend: false }))
+    send(mut st, .Command(.Newline))
     assert st.state.menu is .None && st.state.docs[0].buffer.selected() == "two"
     assert st.state.docs[0].buffer.text() == "one two\nfn thing() {}\nthing()"
-    st.send(.Defined([]))
+    send(mut st, .Defined([]))
     assert !st.state.notice.is_empty()
 }
 
 test "a project's own commands go before its language's" {
     let st = opened("{}")
-    st.send(.Owned((try parse_own("{\"build\": \"just build\", \"test\": \"just test\"}")).ok() ?? Own {}))
+    send(mut st, .Owned((try parse_own("{\"build\": \"just build\", \"test\": \"just test\"}")).ok() ?? Own {}))
     assert st.state.line_for(.Build, .None) == "just build" && st.state.line_for(.Run, .None).is_empty()
-    st.send(.Command(.Build))
+    send(mut st, .Command(.Build))
     assert st.state.activity is .Building && st.state.command == "just build"
-    st.send(.Command(.Test))
+    send(mut st, .Command(.Test))
     assert st.state.activity is .Testing && st.state.command == "just test"
     // The file itself counts from the moment it is saved.
     st.state.docs[0].path = "${st.state.root}/$OWN_FILE"
     st.state.docs[0].buffer = Buffer.from_text("{\"build\": \"make it\"}")
-    st.send(.Command(.Save))
-    st.send(.Command(.Build))
+    send(mut st, .Command(.Save))
+    send(mut st, .Command(.Build))
     assert st.state.command == "make it"
 }
 
@@ -1135,15 +1135,15 @@ test "a name's own declaration offers its uses, not a jump to itself" {
 
 test "a tab that was only looked at gives way to the next file" {
     let st = opened("one")
-    st.send(.Loaded { path: "/demo/b.txt", text: "two" })
+    send(mut st, .Loaded { path: "/demo/b.txt", text: "two" })
     assert st.state.docs.len() == 1 && st.state.docs[0].path == "/demo/b.txt"
-    st.send(.Text("x"))
-    st.send(.Loaded { path: "/demo/c.txt", text: "three" })
+    send(mut st, .Text("x"))
+    send(mut st, .Loaded { path: "/demo/c.txt", text: "three" })
     assert st.state.docs.len() == 2 && st.state.active == 1
-    st.send(.Keep("/demo/c.txt"))
-    st.send(.Keep("/demo/d.txt"))
-    st.send(.Loaded { path: "/demo/d.txt", text: "four" })
-    st.send(.Loaded { path: "/demo/e.txt", text: "five" })
+    send(mut st, .Keep("/demo/c.txt"))
+    send(mut st, .Keep("/demo/d.txt"))
+    send(mut st, .Loaded { path: "/demo/d.txt", text: "four" })
+    send(mut st, .Loaded { path: "/demo/e.txt", text: "five" })
     assert st.state.docs.len() == 4
 }
 
@@ -1157,28 +1157,28 @@ priv fn bytes_of(text: str) -> Vec<u8> {
     out
 }
 
-priv fn far_term() -> tca.Store<State, Action, Request> {
+priv fn far_term() -> tca.Store<State, Action, Request, Slot> {
     let st = opened("")
     st.state.now = 1_000_000_000
     add_term(mut st.state, "t", Dock {}, "box", "", "")
     show_term(mut st.state, "t")
-    st.send(.TermSaid { name: "t", bytes: bytes_of("$$ ") })
+    send(mut st, .TermSaid { name: "t", bytes: bytes_of("$$ ") })
     st
 }
 
-priv fn echoed(mut st: tca.Store<State, Action, Request>, text: str) {
+priv fn echoed(mut st: tca.Store<State, Action, Request, Slot>, text: str) {
     st.state.now += 80_000_000
-    st.send(.TermSaid { name: "t", bytes: bytes_of(text) })
+    send(mut st, .TermSaid { name: "t", bytes: bytes_of(text) })
 }
 
 test "typing far away shows ahead of its echo, once the line has echoed" {
     let st = far_term()
-    st.send(.Text("l"))
+    send(mut st, .Text("l"))
     assert !st.state.terms[0].ahead.shows()
     echoed(mut st, "l")
     assert st.state.terms[0].ahead.trusted
-    st.send(.Text("s"))
-    st.send(.Text(" "))
+    send(mut st, .Text("s"))
+    send(mut st, .Text(" "))
     assert st.state.terms[0].ahead.shows()
     // The terminal itself has only what came.
     assert st.state.terms[0].pane.term.row_text(0).trim() == "$$ l"
@@ -1190,52 +1190,52 @@ test "typing far away shows ahead of its echo, once the line has echoed" {
 
 test "a terminal that was near and is now far still shows typing at once" {
     let st = far_term()
-    st.send(.Text("l"))
+    send(mut st, .Text("l"))
     st.state.now += 1_000_000
-    st.send(.TermSaid { name: "t", bytes: bytes_of("l") })
-    st.send(.Text("s"))
+    send(mut st, .TermSaid { name: "t", bytes: bytes_of("l") })
+    send(mut st, .Text("s"))
     assert !st.state.terms[0].ahead.shows()
     st.state.now += 2_000_000_000
-    st.send(.TermSaid { name: "t", bytes: bytes_of("s") })
-    st.send(.Text("x"))
+    send(mut st, .TermSaid { name: "t", bytes: bytes_of("s") })
+    send(mut st, .Text("x"))
     st.state.now += 2_100_000_000
-    st.send(.TermTick(false))
+    send(mut st, .TermTick(false))
     assert st.state.terms[0].ahead.shows()
 }
 
 test "nothing typed at a password prompt shows, and a wrong guess goes" {
     let st = far_term()
-    st.send(.Text("s"))
+    send(mut st, .Text("s"))
     echoed(mut st, "s")
-    st.send(.Command(.Newline))
+    send(mut st, .Command(.Newline))
     echoed(mut st, "\r\nPassword: ")
-    for c in ["h", "u", "n"] { st.send(.Text(c.clone())); assert !st.state.terms[0].ahead.shows() }
-    st.send(.Command(.Newline))
+    for c in ["h", "u", "n"] { send(mut st, .Text(c.clone())); assert !st.state.terms[0].ahead.shows() }
+    send(mut st, .Command(.Newline))
     echoed(mut st, "\r\n$$ ")
-    st.send(.Text("a"))
+    send(mut st, .Text("a"))
     echoed(mut st, "a")
-    st.send(.Text("b"))
+    send(mut st, .Text("b"))
     assert st.state.terms[0].ahead.shows()
     echoed(mut st, "*")
     assert !st.state.terms[0].ahead.shows() && !st.state.terms[0].ahead.trusted
     // One that never comes goes after a while.
-    st.send(.Text("c"))
+    send(mut st, .Text("c"))
     echoed(mut st, "c")
-    st.send(.Text("d"))
+    send(mut st, .Text("d"))
     assert st.state.terms[0].ahead.shows()
     st.state.now += 6_000_000_000
-    st.send(.TermTick(false))
+    send(mut st, .TermTick(false))
     assert !st.state.terms[0].ahead.shows()
 }
 
 test "erasing far away stops where typing began" {
     let st = far_term()
-    st.send(.Text("a"))
+    send(mut st, .Text("a"))
     echoed(mut st, "a")
-    st.send(.Command(.Delete(.Left)))
+    send(mut st, .Command(.Delete(.Left)))
     assert st.state.terms[0].ahead.shows()
-    st.send(.Command(.Delete(.Left)))
-    st.send(.Text("x"))
+    send(mut st, .Command(.Delete(.Left)))
+    send(mut st, .Text("x"))
     echoed(mut st, "\x08 \x08")
     assert !st.state.terms[0].ahead.shows()
 }
@@ -1334,13 +1334,13 @@ test "remembered symbols come back as they were" {
     }
 }
 
-priv fn said(mut st: tca.Store<State, Action, Request>, mut c: Caller, method: str, params: str) -> str needs { std.sys.Fs } { answer_call(mut st, mut c, "{\"id\":1,\"method\":\"$method\",\"params\":$params}") }
+priv fn said(mut st: tca.Store<State, Action, Request, Slot>, mut c: Caller, method: str, params: str) -> str needs { std.sys.Fs } { answer_call(mut st, mut c, "{\"id\":1,\"method\":\"$method\",\"params\":$params}") }
 
 test "another tool sets breakpoints and shows where its program stopped" {
     provide { std.os.Libc, std.sys.Host } {
         let root = (try std.sys.Fs.resolve("samples/ember")).ok() ?? ""
         let path = "$root/src/cache.rs"
-        let st = tca.Store.new<State, Action, Request>(State { root: root.clone(), ..sample() }, reduce)
+        let st = tca.Store.new<State, Action, Request, Slot>(State { root: root.clone(), ..sample() })
         let c = Caller {}
         let mine = Caller { watches: true }
         assert said(mut st, mut c, "hello", "{\"name\":\"claude\",\"root\":${quote("$root/src")}}") == "{\"id\":1,\"result\":{\"name\":\"ycode\",\"api\":1,\"root\":${quote(root)}}}\n"
@@ -1353,17 +1353,17 @@ test "another tool sets breakpoints and shows where its program stopped" {
         for bad in ["{\"file\":\"src/cache.rs\"}", "{\"file\":\"src/none.rs\",\"line\":1}", "{\"file\":\"../../README.md\",\"line\":1}", "{\"breakpoints\":7}", "[]", "null"] { assert said(mut st, mut c, "add", bad).contains("\"error\"") }
         assert said(mut st, mut c, "fly", "{}").contains("no method fly") && answer_call(mut st, mut c, "nonsense").contains("\"error\"")
         // They move with the text, and the person can take one away.
-        st.send(.OpenAt { path: path.clone(), at: Pos {} })
+        send(mut st, .OpenAt { path: path.clone(), at: Pos {} })
         while st.next_request(0) is .Some(_) {}
-        st.send(.Loaded { path: path.clone(), text: "a\nb\nc\nd\ne" })
+        send(mut st, .Loaded { path: path.clone(), text: "a\nb\nc\nd\ne" })
         assert st.state.docs[0].breakpoints == [2, 4] && st.state.docs[0].placed.len() == 2
-        st.send(.Command(.Newline))
+        send(mut st, .Command(.Newline))
         assert st.state.docs[0].breakpoints == [3, 5] && st.state.docs[0].placed[0] == (3, "claude")
-        st.send(.Command(.Go { how: .Down, extend: false }))
-        st.send(.Command(.Go { how: .Down, extend: false }))
-        st.send(.Command(.Breakpoint))
+        send(mut st, .Command(.Go { how: .Down, extend: false }))
+        send(mut st, .Command(.Go { how: .Down, extend: false }))
+        send(mut st, .Command(.Breakpoint))
         assert st.state.docs[0].breakpoints == [5] && st.state.docs[0].placed.len() == 1
-        st.send(.Command(.Breakpoint))
+        send(mut st, .Command(.Breakpoint))
         // It can comment too, and take that back.
         assert said(mut st, mut c, "comment", "{\"file\":\"src/cache.rs\",\"line\":2,\"text\":\" why? \"}").contains("\"line\":2,\"count\":1,\"text\":\"why?\",\"by\":\"claude\"")
         assert said(mut st, mut c, "comment", "{\"file\":\"src/cache.rs\",\"line\":2}").contains("\"error\"")
@@ -1396,16 +1396,16 @@ test "Markdown is coloured, with its headings as symbols and its fences apart" {
 
 test "a comment stays with its line, takes rows, and is told with the code" {
     let st = opened("one\ntwo\nthree\nfour\nfive")
-    st.send(.Resize { w: 1400.0, h: 900.0, scale: 2.0 })
+    send(mut st, .Resize { w: 1400.0, h: 900.0, scale: 2.0 })
     st.state.docs[0].buffer.place(Pos { line: 1, col: 0 }, false)
     st.state.docs[0].buffer.place(Pos { line: 3, col: 0 }, true)
-    st.send(.Command(.Remark))
+    send(mut st, .Command(.Remark))
     assert st.state.focus is .Remark
-    st.send(.Text("Why"))
-    st.send(.Command(.Newline))
-    st.send(.Text("two?!"))
-    st.send(.Command(.Delete(.Left)))
-    st.send(.Command(.Submit))
+    send(mut st, .Text("Why"))
+    send(mut st, .Command(.Newline))
+    send(mut st, .Text("two?!"))
+    send(mut st, .Command(.Delete(.Left)))
+    send(mut st, .Command(.Submit))
     let path = st.state.docs[0].path.clone()
     // A selection that ends where a line begins doesn't have that line.
     assert st.state.remarks == [Remark { path: path.clone(), line: 2, count: 2, text: "Why\ntwo?", quote: "two\nthree" }] && st.state.focus is .Editor
@@ -1414,41 +1414,41 @@ test "a comment stays with its line, takes rows, and is told with the code" {
     let below = st.state.docs[0].row_of(3)
     assert below > 5 && st.state.docs[0].row_of(2) == 2
     st.state.docs[0].buffer.place(Pos { line: 2, col: 1 }, false)
-    st.send(.Command(.Go { how: .Down, extend: false }))
+    send(mut st, .Command(.Go { how: .Down, extend: false }))
     assert st.state.docs[0].buffer.cursor == Pos { line: 3, col: 1 }
-    st.send(.Command(.Go { how: .Up, extend: false }))
+    send(mut st, .Command(.Go { how: .Up, extend: false }))
     assert st.state.docs[0].buffer.cursor == Pos { line: 2, col: 1 }
     // A press on the card itself is on its line.
     for row in 0..below { assert st.state.docs[0].place_at(row, 0).line <= 2 }
     st.state.docs[0].buffer.place(Pos { line: 0, col: 0 }, false)
-    st.send(.Text("\n"))
+    send(mut st, .Text("\n"))
     assert st.state.remarks[0].line == 3
     assert st.state.remarks_text(["two\nthree"]).contains(":3-4**\n\n```\ntwo\nthree\n```\n\nWhy\ntwo?\n")
     assert remarks_from(remarks_json(st.state)) == st.state.remarks
     // Changing it and thinking better of it leaves it as it was; emptied, it is gone.
-    st.send(.EditRemark(0))
+    send(mut st, .EditRemark(0))
     assert st.state.remarks.is_empty()
-    st.send(.Text(" more"))
-    st.send(.Command(.Escape))
+    send(mut st, .Text(" more"))
+    send(mut st, .Command(.Escape))
     assert st.state.remarks[0].text == "Why\ntwo?"
-    st.send(.EditRemark(0))
-    for _ in 0..10 { st.send(.Command(.Delete(.Left))) }
-    st.send(.EndRemark(true))
+    send(mut st, .EditRemark(0))
+    for _ in 0..10 { send(mut st, .Command(.Delete(.Left))) }
+    send(mut st, .EndRemark(true))
     assert st.state.remarks.is_empty() && st.state.draft is .None
 }
 
 test "a page takes no typing, and a press in it is about its lines" {
     let st = opened("# One\n\nText\n")
-    st.send(.Command(.Page))
+    send(mut st, .Command(.Page))
     assert !st.state.on_page()
     st.state.langs = (try parse_languages("[{\"id\":\"markdown\",\"name\":\"Markdown\",\"extensions\":[\"md\"],\"prose\":true}]")).ok() ?? []
     st.state.docs[0].lang = .Some(0)
-    st.send(.Command(.Page))
+    send(mut st, .Command(.Page))
     assert st.state.on_page()
-    st.send(.Text("x"))
-    st.send(.Command(.Delete(.Left)))
+    send(mut st, .Text("x"))
+    send(mut st, .Command(.Delete(.Left)))
     assert st.state.docs[0].buffer.text() == "# One\n\nText\n"
-    st.send(.ScrollPage { from: 0.0, dy: 500.0, most: 90.0 })
+    send(mut st, .ScrollPage { from: 0.0, dy: 500.0, most: 90.0 })
     assert st.state.docs[0].page is .Some(p) && p.scroll == 90.0
     // What the view would have set: ten points a letter.
     let gauge = Gauge { rows: [GaugeRow { size: 10.0, face: 0, w: Vec.filled<f32>(95, 10.0) }] }
@@ -1458,28 +1458,28 @@ test "a page takes no typing, and a press in it is about its lines" {
     two.to = 3
     st.state.page_box = std.hot.box_new(Setting { gauge, slabs: [words("One"), move two], tops: [0.0, 20.0], scroll: 90.0, most: 90.0 })
     // Nothing is selected, so there is nothing to comment on.
-    st.send(.PressPage { press: .Down { clicks: 1, how: .Plain }, x: 21.0, y: 5.0 })
-    st.send(.Command(.Remark))
+    send(mut st, .PressPage { press: .Down { clicks: 1, how: .Plain }, x: 21.0, y: 5.0 })
+    send(mut st, .Command(.Remark))
     assert st.state.draft is .None
-    st.send(.PressPage { press: .Drag, x: 21.0, y: 28.0 })
+    send(mut st, .PressPage { press: .Drag, x: 21.0, y: 28.0 })
     assert !st.state.offer
-    st.send(.PressPage { press: .Up, x: 21.0, y: 28.0 })
+    send(mut st, .PressPage { press: .Up, x: 21.0, y: 28.0 })
     assert st.state.offer && st.state.page_text() == "e\n\nTe"
-    st.send(.PressPage { press: .Down { clicks: 2, how: .Plain }, x: 21.0, y: 28.0 })
-    st.send(.PressPage { press: .Up, x: 21.0, y: 28.0 })
+    send(mut st, .PressPage { press: .Down { clicks: 2, how: .Plain }, x: 21.0, y: 28.0 })
+    send(mut st, .PressPage { press: .Up, x: 21.0, y: 28.0 })
     assert st.state.page_text() == "Text"
-    st.send(.Command(.Remark))
-    st.send(.Text("ok"))
-    st.send(.Command(.Submit))
+    send(mut st, .Command(.Remark))
+    send(mut st, .Text("ok"))
+    send(mut st, .Command(.Submit))
     let r = st.state.remarks[0].clone()
     assert r.line == 2 && r.count == 1 && r.quote == "Text" && st.state.on_page()
     assert remarks_from(remarks_json(st.state)) == st.state.remarks
     assert st.state.remarked(st.state.docs[0]) == [(2, 0, 4)]
     // Going back to the source goes to what is selected.
-    st.send(.Command(.SelectAll))
+    send(mut st, .Command(.SelectAll))
     assert st.state.page_text() == "One\n\nText"
-    st.send(.PressPage { press: .Down { clicks: 3, how: .Plain }, x: 1.0, y: 28.0 })
-    st.send(.Command(.Page))
+    send(mut st, .PressPage { press: .Down { clicks: 3, how: .Plain }, x: 1.0, y: 28.0 })
+    send(mut st, .Command(.Page))
     assert !st.state.on_page() && st.state.docs[0].buffer.cursor.line == 2
 }
 
@@ -1501,19 +1501,19 @@ test "the path above the editor opens menus" {
     let st = opened("fn a\nfn b\n")
     let root = st.state.root.clone()
     st.state.entries = [Entry { path: "$root/src", name: "src", depth: 0, is_dir: true }, Entry { path: "$root/src/x.go", name: "x.go", depth: 1, is_dir: false }, Entry { path: "$root/a.go", name: "a.go", depth: 0, is_dir: false }]
-    st.send(.Crumb { folder: .Some(root), x: 10.0 })
+    send(mut st, .Crumb { folder: .Some(root), x: 10.0 })
     assert st.state.crumbs is .Some(m) && m.rows.len() == 2
-    st.send(.Text("SR"))
+    send(mut st, .Text("SR"))
     assert st.state.crumbs is .Some(m) && m.rows.len() == 1 && st.state.docs[0].buffer.text() == "fn a\nfn b\n"
-    st.send(.Command(.Newline))
+    send(mut st, .Command(.Newline))
     assert st.state.crumbs is .Some(m) && m.rows[0].0 == "x.go"
-    st.send(.Command(.Go { how: .Left, extend: false }))
+    send(mut st, .Command(.Go { how: .Left, extend: false }))
     assert st.state.crumbs is .Some(m) && m.rows.len() == 2
-    st.send(.Command(.Escape))
+    send(mut st, .Command(.Escape))
     assert st.state.crumbs is .None
     st.state.docs[0].symbols = [Symbol { name: "a", kind: .Function, at: Pos { line: 0, col: 3 } }, Symbol { name: "b", kind: .Function, at: Pos { line: 1, col: 3 } }]
-    st.send(.Crumb { folder: .None, x: 10.0 })
-    st.send(.PickCrumb(1))
+    send(mut st, .Crumb { folder: .None, x: 10.0 })
+    send(mut st, .PickCrumb(1))
     assert st.state.crumbs is .None && st.state.docs[0].buffer.selected() == "b"
 }
 
@@ -1559,8 +1559,8 @@ test "a name in a review can be asked about, and its definition is gone to insid
     let st = opened("one")
     // Two files, so that a definition in the other one has somewhere to be.
     let patch = "--- a/x.txt\n+++ b/x.txt\n@@ -1 +1 @@\n-old call\n+new call\n--- a/y.txt\n+++ b/y.txt\n@@ -4,2 +4,3 @@\n a\n+call\n b\n"
-    st.send(.ReviewOf(.Working))
-    st.send(.Reviewed { source: .Working, files: parse_diff(patch) })
+    send(mut st, .ReviewOf(.Working))
+    send(mut st, .Reviewed { source: .Working, files: parse_diff(patch) })
     while st.next_request(0) is .Some(_) {}
     // The rows are the hunk's header, the line that went and the one that came.
     let lh = st.state.line_height()
@@ -1573,61 +1573,61 @@ test "a name in a review can be asked about, and its definition is gone to insid
     assert st.state.seen_at(x + 40.0 * st.state.cell(), lh * 2.5 + 6.0) is .None
     assert st.state.seen_at(x, 4.0) is .None
 
-    st.send(.ReviewPress { press: .Down { clicks: 1, how: .Jump }, x, y: lh * 2.5 + 6.0 })
+    send(mut st, .ReviewPress { press: .Down { clicks: 1, how: .Jump }, x, y: lh * 2.5 + 6.0 })
     assert st.next_request(0) == .Some(Request.AskHere { seen: new.clone(), wish: .Define })
-    st.send(.Defined([Hit { path: "/demo/y.txt", line: 4, text: "call", from: 0, to: 4 }]))
+    send(mut st, .Defined([Hit { path: "/demo/y.txt", line: 4, text: "call", from: 0, to: 4 }]))
     let place: fn(State) -> Option<(str, bool, u64)> = { s => match s.review { .Some(r) => r.anchor(), .None => .None } }
     assert st.state.in_review() && place(st.state) == .Some(("y.txt", false, 5))
-    st.send(.Command(.Back))
+    send(mut st, .Command(.Back))
     assert st.state.in_review() && place(st.state) == .Some(("x.txt", false, 1))
-    st.send(.Command(.Forward))
+    send(mut st, .Command(.Forward))
     assert place(st.state) == .Some(("y.txt", false, 5))
     // One that isn't part of the change opens as a file, and going back returns to the review.
-    st.send(.Command(.Back))
-    st.send(.ReviewPress { press: .Down { clicks: 1, how: .Jump }, x, y: lh * 2.5 + 6.0 })
-    st.send(.Defined([Hit { path: "/demo/a.txt", line: 0, text: "one", from: 0, to: 3 }]))
+    send(mut st, .Command(.Back))
+    send(mut st, .ReviewPress { press: .Down { clicks: 1, how: .Jump }, x, y: lh * 2.5 + 6.0 })
+    send(mut st, .Defined([Hit { path: "/demo/a.txt", line: 0, text: "one", from: 0, to: 3 }]))
     assert !st.state.in_review()
-    st.send(.Command(.Back))
+    send(mut st, .Command(.Back))
     assert st.state.in_review() && place(st.state) == .Some(("x.txt", false, 1))
     // A name on its own declaration has only its uses to show.
-    st.send(.ReviewPress { press: .Down { clicks: 1, how: .Jump }, x, y: lh * 2.5 + 6.0 })
+    send(mut st, .ReviewPress { press: .Down { clicks: 1, how: .Jump }, x, y: lh * 2.5 + 6.0 })
     while st.next_request(0) is .Some(_) {}
-    st.send(.Defined([Hit { path: "/demo/x.txt", line: 0, text: "new call", from: 4, to: 8 }]))
+    send(mut st, .Defined([Hit { path: "/demo/x.txt", line: 0, text: "new call", from: 4, to: 8 }]))
     assert st.next_request(0) == .Some(Request.AskHere { seen: new.clone(), wish: .Uses })
 }
 
 test "a peek from a peek goes on top, and they close one at a time or all at once" {
     let st = opened("one")
-    let peek: fn(mut tca.Store<State, Action, Request>, str, u64, str) = { mut st, path, n, text => st.send(.Peeked { path: path.clone(), at: Pos { line: n, col: 3 }, from: n, lines: [HelpLine { text: text.clone(), code: true }] }) }
+    let peek: fn(mut tca.Store<State, Action, Request, Slot>, str, u64, str) = { mut st, path, n, text => send(mut st, .Peeked { path: path.clone(), at: Pos { line: n, col: 3 }, from: n, lines: [HelpLine { text: text.clone(), code: true }] }) }
     let depth: fn(State) -> Option<(str, u64)> = { s => match s.peek { .Some(p) => .Some((p.path.clone(), p.under.len())), .None => .None } }
     let x = PEEK_CODE + 3.5 * st.state.cell()
     peek(mut st, "/demo/b.txt", 4, "fn two")
     // With nothing picked in it, a new one takes its place.
     peek(mut st, "/demo/c.txt", 1, "fn three")
     assert depth(st.state) == .Some(("/demo/c.txt", 0))
-    st.send(.PeekPress { x, y: 8.0, how: .Some(.Plain) })
+    send(mut st, .PeekPress { x, y: 8.0, how: .Some(.Plain) })
     while st.next_request(0) is .Some(_) {}
-    st.send(.Command(.PeekDefinition))
+    send(mut st, .Command(.PeekDefinition))
     let seen = Seen { path: "/demo/c.txt", gone: false, left: false, at: Pos { line: 1, col: 3 }, to: 8, text: "fn three" }
     assert st.next_request(0) == .Some(Request.AskHere { seen, wish: .Peek })
     // The same place again adds nothing.
     peek(mut st, "/demo/c.txt", 1, "fn three")
     assert depth(st.state) == .Some(("/demo/c.txt", 0))
     peek(mut st, "/demo/d.txt", 2, "fn four")
-    st.send(.PeekPress { x, y: 8.0, how: .Some(.Plain) })
+    send(mut st, .PeekPress { x, y: 8.0, how: .Some(.Plain) })
     peek(mut st, "/demo/e.txt", 2, "fn five")
-    st.send(.PeekPress { x, y: 8.0, how: .Some(.Plain) })
+    send(mut st, .PeekPress { x, y: 8.0, how: .Some(.Plain) })
     peek(mut st, "/demo/f.txt", 2, "fn six")
     assert depth(st.state) == .Some(("/demo/f.txt", 3))
-    st.send(.Command(.Escape))
+    send(mut st, .Command(.Escape))
     assert depth(st.state) == .Some(("/demo/e.txt", 2))
-    st.send(.PeekBack(0))
+    send(mut st, .PeekBack(0))
     assert depth(st.state) == .Some(("/demo/c.txt", 0))
     peek(mut st, "/demo/d.txt", 2, "fn four")
-    st.send(.Command(.ClosePeeks))
+    send(mut st, .Command(.ClosePeeks))
     assert depth(st.state) is .None
     peek(mut st, "/demo/b.txt", 4, "fn two")
-    st.send(.Command(.Escape))
+    send(mut st, .Command(.Escape))
     assert depth(st.state) is .None
 }
 
@@ -1642,22 +1642,22 @@ test "a right click offers what a command-click does and the clipboard, and keep
     let st = opened("alpha beta\n\nlast")
     let x = st.state.gutter() + 7.0 * st.state.cell()
     let low = 1.5 * st.state.line_height()
-    st.send(.Editor { press: .Down { clicks: 1, how: .Context }, x, y: 5.0 })
-    st.send(.Editor { press: .Up, x, y: 5.0 })
+    send(mut st, .Editor { press: .Down { clicks: 1, how: .Context }, x, y: 5.0 })
+    send(mut st, .Editor { press: .Up, x, y: 5.0 })
     assert titles(st.state) == "Jump to Definition|Peek Definition|Show Quick Help|Find References|Rename…|Fold|Paste|Toggle Comment"
     assert st.state.docs[0].buffer.cursor == (Pos { line: 0, col: 7 }) && !st.state.dragging
     // Where there is no name.
-    st.send(.Editor { press: .Down { clicks: 1, how: .Context }, x, y: low })
+    send(mut st, .Editor { press: .Down { clicks: 1, how: .Context }, x, y: low })
     assert titles(st.state) == "Paste|Select All|Toggle Breakpoint|Toggle Comment"
     // In a selection it stays, and outside it goes.
     st.state.docs[0].buffer.anchor = Pos { line: 0, col: 2 }
     st.state.docs[0].buffer.cursor = Pos { line: 0, col: 9 }
-    st.send(.Editor { press: .Down { clicks: 1, how: .Context }, x, y: 5.0 })
+    send(mut st, .Editor { press: .Down { clicks: 1, how: .Context }, x, y: 5.0 })
     assert titles(st.state) == "Find in Project|Cut|Copy|Paste|Toggle Comment" && st.state.docs[0].buffer.selected() == "pha bet"
-    st.send(.Editor { press: .Down { clicks: 1, how: .Context }, x, y: low })
+    send(mut st, .Editor { press: .Down { clicks: 1, how: .Context }, x, y: low })
     assert !st.state.docs[0].buffer.has_selection()
     // The gutter's breakpoints are for the left button.
-    st.send(.Editor { press: .Down { clicks: 1, how: .Context }, x: 2.0, y: 5.0 })
+    send(mut st, .Editor { press: .Down { clicks: 1, how: .Context }, x: 2.0, y: 5.0 })
     assert st.state.menu is .None && st.state.docs[0].breakpoints.is_empty()
 }
 
@@ -1690,56 +1690,56 @@ test "places to fill in, paths and directives have colours, and a name keeps to 
 test "text in a review is selected by dragging, copied and commented on" {
     let st = opened("one")
     // The rows: the header, one, old := 1, new := 1, more(), two, an empty line, and another hunk.
-    st.send(.Patch { name: "fix.patch", text: PATCH })
+    send(mut st, .Patch { name: "fix.patch", text: PATCH })
     while st.next_request(0) is .Some(_) {}
     let lh = st.state.line_height()
     let x: fn(State, f32) -> f32 = { s, col => s.review_gutter() + col * s.cell() + 1.0 }
     let y: fn(State, f32) -> f32 = { s, row => s.line_height() * (row + 0.5) + 6.0 }
     let text: fn(State) -> str = { s => match s.review { .Some(r) => r.picked_text(), .None => "" } }
     // From the middle of one line to the middle of a later one. Hovering afterwards changes nothing.
-    st.send(.ReviewPress { press: .Down { clicks: 1, how: .Plain }, x: x(st.state, 4.0), y: y(st.state, 3.0) })
+    send(mut st, .ReviewPress { press: .Down { clicks: 1, how: .Plain }, x: x(st.state, 4.0), y: y(st.state, 3.0) })
     assert text(st.state).is_empty() && !st.state.offer
-    st.send(.ReviewPress { press: .Drag, x: x(st.state, 4.0), y: y(st.state, 4.0) })
-    st.send(.ReviewPress { press: .Up, x: x(st.state, 4.0), y: y(st.state, 4.0) })
-    st.send(.ReviewPress { press: .Drag, x: x(st.state, 0.0), y: y(st.state, 5.0) })
+    send(mut st, .ReviewPress { press: .Drag, x: x(st.state, 4.0), y: y(st.state, 4.0) })
+    send(mut st, .ReviewPress { press: .Up, x: x(st.state, 4.0), y: y(st.state, 4.0) })
+    send(mut st, .ReviewPress { press: .Drag, x: x(st.state, 0.0), y: y(st.state, 5.0) })
     assert text(st.state) == ":= 1\nmore" && st.state.offer && st.state.pick_place() is .Some(_)
-    st.send(.Command(.Copy))
+    send(mut st, .Command(.Copy))
     assert st.next_request(0) == .Some(Request.Copy(":= 1\nmore"))
     // The comment goes under its last line and keeps the text.
-    st.send(.Command(.Remark))
-    st.send(.Text("ok?"))
-    st.send(.Command(.Submit))
+    send(mut st, .Command(.Remark))
+    send(mut st, .Text("ok?"))
+    send(mut st, .Command(.Submit))
     while st.next_request(0) is .Some(_) {}
     let .Some(r) = st.state.review else { assert false; return }
     assert r.notes.len() == 1 && r.notes[0].line == 5 && r.notes[0].about == ":= 1\nmore" && r.pick is .None
     assert r.marked() == [(4, false, 0, 4), (3, false, 4, 8)]
-    st.send(.Command(.ReviewDone))
+    send(mut st, .Command(.ReviewDone))
     assert st.next_request(0) == .Some(Request.HandOver("Review of fix.patch\n\n**a.go:5**\n\n```\n:= 1\nmore\n```\n\nok?\n"))
     // A press alone, beside the text or on it, writes nothing; beside it, it takes the line.
-    st.send(.ReviewPress { press: .Down { clicks: 1, how: .Plain }, x: 20.0, y: y(st.state, 1.0) })
-    st.send(.ReviewPress { press: .Up, x: 20.0, y: y(st.state, 1.0) })
+    send(mut st, .ReviewPress { press: .Down { clicks: 1, how: .Plain }, x: 20.0, y: y(st.state, 1.0) })
+    send(mut st, .ReviewPress { press: .Up, x: 20.0, y: y(st.state, 1.0) })
     assert text(st.state) == "one" && (match st.state.review { .Some(k) => k.draft is .None, .None => false })
     // A drag along the numbers takes whole lines, down or up, wherever the hand strays to.
-    st.send(.ReviewPress { press: .Down { clicks: 1, how: .Plain }, x: 20.0, y: y(st.state, 2.0) })
-    st.send(.ReviewPress { press: .Drag, x: 20.0, y: y(st.state, 4.0) })
+    send(mut st, .ReviewPress { press: .Down { clicks: 1, how: .Plain }, x: 20.0, y: y(st.state, 2.0) })
+    send(mut st, .ReviewPress { press: .Drag, x: 20.0, y: y(st.state, 4.0) })
     assert text(st.state) == "old := 1\nnew := 1\nmore()"
-    st.send(.ReviewPress { press: .Drag, x: x(st.state, 2.0), y: y(st.state, 1.0) })
+    send(mut st, .ReviewPress { press: .Drag, x: x(st.state, 2.0), y: y(st.state, 1.0) })
     assert text(st.state) == "one\nold := 1"
-    st.send(.ReviewPress { press: .Up, x: 20.0, y: y(st.state, 2.0) })
+    send(mut st, .ReviewPress { press: .Up, x: 20.0, y: y(st.state, 2.0) })
     assert st.state.offer
-    st.send(.Command(.Escape))
+    send(mut st, .Command(.Escape))
     assert text(st.state).is_empty()
     // Two presses take a word, and it is still a review afterwards.
-    st.send(.ReviewPress { press: .Down { clicks: 2, how: .Plain }, x: x(st.state, 1.0), y: y(st.state, 2.0) })
-    st.send(.ReviewPress { press: .Up, x: x(st.state, 1.0), y: y(st.state, 2.0) })
+    send(mut st, .ReviewPress { press: .Down { clicks: 2, how: .Plain }, x: x(st.state, 1.0), y: y(st.state, 2.0) })
+    send(mut st, .ReviewPress { press: .Up, x: x(st.state, 1.0), y: y(st.state, 2.0) })
     assert text(st.state) == "old" && st.state.in_review()
     // Side by side, only the column that was pressed is selected in, dragged up as well as down.
-    st.send(.ReviewSplit(true))
+    send(mut st, .ReviewSplit(true))
     assert text(st.state).is_empty()
-    st.send(.ReviewPress { press: .Down { clicks: 1, how: .Plain }, x: x(st.state, 3.0), y: y(st.state, 2.0) })
-    st.send(.ReviewPress { press: .Drag, x: x(st.state, 0.0), y: y(st.state, 1.0) })
+    send(mut st, .ReviewPress { press: .Down { clicks: 1, how: .Plain }, x: x(st.state, 3.0), y: y(st.state, 2.0) })
+    send(mut st, .ReviewPress { press: .Drag, x: x(st.state, 0.0), y: y(st.state, 1.0) })
     assert text(st.state) == "one\nold"
-    st.send(.ReviewPress { press: .Up, x: 0.0, y: 0.0 })
+    send(mut st, .ReviewPress { press: .Up, x: 0.0, y: 0.0 })
     assert !st.state.dragging && lh > 0.0
 }
 
@@ -1825,4 +1825,199 @@ test "bundled langserve answers LSP requests and is shared across languages" {
         d.shut_down()
         assert connected
     }
+}
+
+/// Checks core structural invariants across open buffers, carets, folds, review, terminals, and servers.
+priv fn editor_invariants(s: State) -> Option<str> {
+    if !s.docs.is_empty() && s.active >= s.docs.len() { return .Some("active ${s.active} >= docs ${s.docs.len()}") }
+    for di in 0..s.docs.len() {
+        let d = s.docs[di]
+        let lines = d.buffer.lines
+        if lines.is_empty() { return .Some("doc $di has empty lines") }
+        let c = d.buffer.cursor
+        if c.line >= lines.len() || c.col > lines[c.line].len() || !lines[c.line].is_char_boundary(c.col) {
+            return .Some("doc $di cursor out of bounds: ${c.line}:${c.col}")
+        }
+        let a = d.buffer.anchor
+        if a.line >= lines.len() || a.col > lines[a.line].len() || !lines[a.line].is_char_boundary(a.col) {
+            return .Some("doc $di anchor out of bounds: ${a.line}:${a.col}")
+        }
+        for (p, ma) in d.buffer.more {
+            if p.line >= lines.len() || p.col > lines[p.line].len() || !lines[p.line].is_char_boundary(p.col) {
+                return .Some("doc $di extra caret out of bounds: ${p.line}:${p.col}")
+            }
+            if ma.line >= lines.len() || ma.col > lines[ma.line].len() || !lines[ma.line].is_char_boundary(ma.col) {
+                return .Some("doc $di extra anchor out of bounds: ${ma.line}:${ma.col}")
+            }
+        }
+        for f in d.folds {
+            if !(f.0 < f.1 && f.1 < lines.len()) { return .Some("doc $di invalid fold (${f.0}, ${f.1}) for ${lines.len()} lines") }
+        }
+        if d.rows() == 0 { return .Some("doc $di has 0 display rows") }
+        if di == s.active && d.hidden_by(c.line) is .Some(_) {
+            return .Some("doc $di cursor line ${c.line} is hidden inside a fold")
+        }
+        if d.hidden_by(c.line) is .None && d.line_at(d.row_of(c.line)) != c.line {
+            return .Some("doc $di row_of/line_at mismatch at line ${c.line}")
+        }
+    }
+    if s.review is .Some(r) && !r.files.is_empty() && r.file >= r.files.len() {
+        return .Some("review file ${r.file} >= ${r.files.len()}")
+    }
+    let seen_langs: Vec<str> = []
+    for (id, _) in s.servers {
+        if seen_langs.contains(id) { return .Some("duplicate server entry for $id") }
+        seen_langs.push(id.clone())
+    }
+    let seen_terms: Vec<u64> = []
+    for side in [false, true] {
+        for col in s.term_columns(side) {
+            for idx in col {
+                if idx >= s.terms.len() || seen_terms.contains(idx) { return .Some("invalid or duplicate term column index $idx") }
+                seen_terms.push(idx)
+            }
+        }
+    }
+    if seen_terms.len() != s.terms.len() { return .Some("term_columns covers ${seen_terms.len()} of ${s.terms.len()} terms") }
+    .None
+}
+
+test "Probe verifies debounced Sync/Compare coalescing with virtual time" {
+    let p = tca.Probe.new<State, Action, Request, Slot>(sample())
+    p.send(.OpenAt { path: "/demo/a.txt", at: Pos {} }, reduce)
+    p.send(.Loaded { path: "/demo/a.txt", text: "hello" }, reduce)
+    p.clear_requests()
+
+    // Five rapid keystrokes 40ms apart coalesce into one Highlight and one Complete now,
+    // plus one Compare and one Sync after SYNC_AFTER.
+    for ch in ["a", "b", "c", "d", "e"] {
+        p.send(.Text(ch.clone()), reduce)
+        p.check(editor_invariants)?
+        p.advance(40_000_000)
+    }
+    p.requested(.Highlight("/demo/a.txt"))?
+    p.requested(.Complete { path: "/demo/a.txt", at: Pos { line: 0, col: 5 } })?
+    p.assert_none_due()?
+    p.advance(SYNC_AFTER - 40_000_000)
+    p.requested(.Compare("/demo/a.txt"))?
+    p.requested(.Sync("/demo/a.txt"))?
+    p.finish()?
+}
+
+test "Probe verifies in-flight project search cancellation on newer keystrokes" {
+    let p = tca.Probe.new<State, Action, Request, Slot>(sample())
+    p.send(.Command(.FindInProject), reduce)
+    for ch in ["f", "o", "o"] {
+        p.send(.Text(ch.clone()), reduce)
+        p.advance(20_000_000)
+    }
+    p.assert_none_due()?
+    p.advance(SYNC_AFTER)
+    p.requested(.Search("foo"))?
+
+    // Typing another letter while `.Search("foo")` is in-flight cancels it immediately.
+    p.send(.Text("b"), reduce)
+    p.cancelled(.Search)?
+    p.assert_none_due()?
+    p.advance(SYNC_AFTER)
+    p.requested(.Search("foob"))?
+    p.finish()?
+}
+
+@derive(Eq, Show)
+priv struct LspSlice {
+    go_server: Option<str>
+    errors: u64
+    notice: str
+}
+
+priv fn project_lsp(s: State) -> LspSlice {
+    LspSlice { go_server: s.server_of_lang("go"), errors: s.issue_counts().0, notice: s.notice.clone() }
+}
+
+test "Probe exhaustively checks LSP server lifecycle and notice timeout via projected slice" {
+    let p = tca.Probe.new<State, Action, Request, Slot>(sample())
+    p.send_slice(.Server { lang: "go", name: "langserve" }, reduce, project_lsp) { mut sl =>
+        sl.go_server = .Some("langserve")
+    }?
+    p.send_slice(.Diagnosed { path: "/demo/a.go", list: [Diagnostic { from: Pos {}, to: Pos { line: 0, col: 3 }, severity: .Error, message: "bad" }] }, reduce, project_lsp) { mut sl =>
+        sl.errors = 1
+    }?
+    p.send_slice(.ServerDown("go"), reduce, project_lsp) { mut sl =>
+        sl.go_server = .None
+    }?
+    p.send_slice(.Defined([]), reduce, project_lsp) { mut sl =>
+        sl.notice = "Symbol Not Found"
+    }?
+    p.assert_none_due()?
+    p.advance(NOTICE)
+    p.requested(.NoticeOver)?
+    p.send_slice(.NoticeOver, reduce, project_lsp) { mut sl =>
+        sl.notice = ""
+    }?
+    p.check(editor_invariants)?
+    p.finish()?
+}
+
+priv fn random_editor_action(s: State, mut rng: tca.Rng) -> Action {
+    let lines = if s.active < s.docs.len() { s.docs[s.active].buffer.lines.len() } else { 0 }
+    let carets = if s.active < s.docs.len() { s.docs[s.active].buffer.more.len() } else { 0 }
+    let pick = rng.below(20)
+    if pick == 0 && lines < 80 {
+        let bits: Vec<str> = ["a", "x", " ", "{", "}", "\n", "é", "😀", "fn "]
+        return .Text(bits[rng.below(bits.len())].clone())
+    }
+    if pick == 1 && lines < 80 { return .Command(.Newline) }
+    if pick == 2 { return .Command(.Delete(if rng.chance(70) { .Left } else { .Right })) }
+    if pick == 3 { return .Command(if rng.chance(60) { .Undo } else { .Redo }) }
+    if pick == 4 {
+        let how: Move = match rng.below(8) {
+            0 => .Left, 1 => .Right, 2 => .Up, 3 => .Down,
+            4 => .LineStart, 5 => .LineEnd, 6 => .DocStart, _ => .DocEnd
+        }
+        return .Command(.Go { how, extend: rng.chance(30) })
+    }
+    if pick == 5 { return .Command(if rng.chance(50) { .Fold } else { .Unfold }) }
+    if pick == 6 { return .Command(.ToggleWrap) }
+    if pick == 7 { return .Command(if carets < 4 && rng.chance(50) { .CaretDown } else { .Escape }) }
+    if pick == 8 && carets < 4 { return .Command(.NextOccurrence) }
+    if pick == 9 { return .Scroll(if rng.chance(50) { 36.0 } else { -36.0 }) }
+    if pick == 10 { return .Command(if rng.chance(50) { .ShiftRight } else { .ShiftLeft }) }
+    if pick == 11 { return .Command(if rng.chance(50) { .MoveUp } else { .MoveDown }) }
+    if pick == 12 && lines < 40 && carets == 0 { return .Command(.Duplicate) }
+    if pick == 13 { return .Command(.Breakpoint) }
+    if pick == 14 { return .Server { lang: "go", name: "langserve" } }
+    if pick == 15 { return .ServerDown("go") }
+    if pick == 16 { return .Diagnosed { path: "/demo/a.txt", list: if rng.chance(50) { [Diagnostic { from: Pos {}, to: Pos {}, severity: .Warning, message: "w" }] } else { [] } } }
+    if pick == 17 && lines < 40 { return .Command(.SelectAll) }
+    if pick == 18 && s.docs.len() < 3 {
+        let p = "/demo/f${rng.below(3)}.txt"
+        return .Loaded { path: p, text: "fn a() {\n    x\n}\n" }
+    }
+    .Command(.NextTab)
+}
+
+test "seeded state-machine explorer preserves editor invariants across 1500 random actions" {
+    let st = opened("fn one() {\n    let x = 1\n    let y = \"é😀\"\n}\nfn two() {\n    one()\n}\n")
+    send(mut st, .Resize { w: 960.0, h: 640.0, scale: 2.0 })
+    while st.next_request(0xFFFF_FFFF_FFFF) is .Some(_) {}
+    tca.explore(mut st, 42, 1500, 25_000_000, random_editor_action, reduce, { _, move _ => () }, editor_invariants)?
+    tca.explore(mut st, 9001, 500, 100_000_000, random_editor_action, reduce, { _, move _ => () }, editor_invariants)?
+}
+
+test "hot-path navigation and scroll perform zero heap allocations in Store.send" {
+    let st = opened("one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n")
+    send(mut st, .Resize { w: 1200.0, h: 800.0, scale: 2.0 })
+    // Warm up once.
+    send(mut st, .Command(.Go { how: .Down, extend: false }))
+    send(mut st, .Scroll(20.0))
+    let before = std.perf.heap_allocs()
+    for _ in 0..20 {
+        send(mut st, .Command(.Go { how: .Down, extend: false }))
+        send(mut st, .Command(.Go { how: .Up, extend: false }))
+        send(mut st, .Scroll(12.0))
+        send(mut st, .Scroll(-12.0))
+    }
+    let allocs = std.perf.heap_allocs() - before
+    assert allocs == 0
 }

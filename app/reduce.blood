@@ -3,9 +3,14 @@
 namespace ycode
 
 /// How long typing pauses before the language server hears about it.
-priv const SYNC_AFTER: u64 = 150_000_000
+pub const SYNC_AFTER: u64 = 150_000_000
 
-pub fn reduce(mut s: State, move action: Action, mut fx: tca.Effect<Action, Request>) {
+/// Dispatches `action` through [[reduce]] with zero-allocation direct dispatch.
+pub fn send(mut st: tca.Store<State, Action, Request, Slot>, move action: Action) {
+    st.send(move action, reduce)
+}
+
+pub fn reduce(mut s: State, move action: Action, mut fx: tca.Effect<Action, Request, Slot>) {
     change_state(mut s, move action, mut fx)
     fit_terms(mut s, mut fx)
     s.fit_rows()
@@ -21,7 +26,7 @@ priv fn fit_review(mut s: State) {
     if r.letters != n { rework(mut s) { mut r => r.letters = n } }
 }
 
-priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Action, Request>) {
+priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Action, Request, Slot>) {
     if chord(mut s, action, mut fx) { return }
     match move action {
         .Command(cmd) => { s.offer = false; if s.crumbs is .Some(_) && crumb_command(mut s, cmd, mut fx) { return }; if peek_command(mut s, cmd, mut fx) { return }; if !pull_command_in(mut s, cmd, mut fx) && !(s.in_review() && s.focus is .Editor && s.palette is .None && s.menu is .None && review_command(mut s, cmd, mut fx)) && !remark_command(mut s, cmd, mut fx) && !term_command(mut s, cmd, mut fx) { command(mut s, cmd, mut fx) } }
@@ -201,7 +206,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         .SheetDraft => change(mut s.sheet) { mut p => p.draft = !p.draft }
         .EndSheet(keep) => end_sheet(mut s, keep, mut fx)
         .Shelved { shelf, clock } => shelved(mut s, move shelf, clock)
-        .PullMoved(n) => if s.pull_number() == .Some(n) { fx.run_as("review", .Review(.Pull(n))); fx.run(.Commits(n)) }
+        .PullMoved(n) => if s.pull_number() == .Some(n) { fx.run_as(.Review, .Review(.Pull(n))); fx.run(.Commits(n)) }
         .Clock(at) => s.clock = at
         .Refs { names, now } => take_refs(mut s, names, now)
         .Logged { number, list } => {
@@ -246,7 +251,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             show_twigs(mut s)
             regrow(mut s)
             s.focus = .Editor
-            fx.run_as("review", .Review(move source))
+            fx.run_as(.Review, .Review(move source))
         }
         .Commit => commit(mut s, mut fx)
         .Reviewed { source, files } => {
@@ -266,7 +271,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         .Committed { ok, said } => {
             for line in said.split("\n") { if !line.is_empty() { s.console.push(printable(line)) } }
             if ok { s.message = ""; s.left_out.clear() } else { s.show_console() }
-            fx.run_as("status", .Status)
+            fx.run_as(.Status, .Status)
         }
         .Loaded { path, text } => loaded(mut s, path, text, mut fx)
         .Saved { path, rev } => {
@@ -274,7 +279,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
                 s.docs[i].buffer.saved_rev = rev
                 s.docs[i].conflict = false
             }
-            fx.run_as("status", .Status)
+            fx.run_as(.Status, .Status)
         }
         .Highlighted { path, rev, paint } => {
             if s.find_doc(path) is .Some(i) && s.docs[i].buffer.rev == rev { s.docs[i].painted += 1; paint.lay(mut s.docs[i].spans, mut s.docs[i].symbols) }
@@ -307,7 +312,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
                 command(mut s, .References, mut fx)
             } else if hits.is_empty() {
                 s.notice = "Symbol Not Found"
-                fx.debounce("notice", NOTICE, .NoticeOver)
+                fx.debounce(.Notice, NOTICE, .NoticeOver)
             } else if hits.len() == 1 {
                 jump_to(mut s, hits[0].path, Pos { line: hits[0].line, col: hits[0].from }, mut fx)
             } else if s.active < s.docs.len() {
@@ -463,13 +468,13 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             s.entries = move list
             s.find_languages()
             for e in mut s.entries { e.open = e.is_dir && open.contains(e.path) }
-            fx.run_as("status", .Status)
+            fx.run_as(.Status, .Status)
         }
         .Changed(list) => {
             s.changes = move list
             s.changes.sort_by { a, b => tree_key(a.path).cmp(tree_key(b.path)) }
             if s.review is .None { regrow(mut s) }
-            if (s.reviewing || s.show_navigator && s.navigator == 1) && s.review is .Some(r) && !(r.source is .Patch(_)) { fx.run_as("review", .Review(r.source.clone())) }
+            if (s.reviewing || s.show_navigator && s.navigator == 1) && s.review is .Some(r) && !(r.source is .Patch(_)) { fx.run_as(.Review, .Review(r.source.clone())) }
         }
         .ShowReport(i) => if i < s.reports.len() {
             s.show_console()
@@ -493,7 +498,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             let _ = try s.reports.insert(0, Report { command: s.command.clone(), ok, at: at.clone(), output: s.console.clone() })
             if s.reports.len() > 50 { s.reports.truncate(50) }
             s.activity_at = move at
-            fx.run_as("status", .Status)
+            fx.run_as(.Status, .Status)
         }
         .Server { lang, name } => {
             s.servers.retain { x => x.0 != lang }
@@ -577,11 +582,12 @@ pub fn show_caret(mut s: State) {
 }
 
 /// Follows an edit: recolours the file at once, and tells the language server after a pause.
-priv fn edited(mut s: State, mut fx: tca.Effect<Action, Request>) {
+priv fn edited(mut s: State, mut fx: tca.Effect<Action, Request, Slot>) {
     let path = s.docs[s.active].path.clone()
-    fx.run_as("highlight", .Highlight(path.clone()))
-    fx.debounce("compare:$path", SYNC_AFTER, .Compare(path.clone()))
-    fx.debounce("sync:$path", SYNC_AFTER, .Sync(path))
+    let key = slot_hash(path)
+    fx.run_as(.Highlight, .Highlight(path.clone()))
+    fx.debounce(.Compare(key), SYNC_AFTER, .Compare(path.clone()))
+    fx.debounce(.Sync(key), SYNC_AFTER, .Sync(path))
     refresh_find(mut s)
     show_caret(mut s)
 }
@@ -609,7 +615,7 @@ pub fn toggled(marks: Vec<u64>, line: u64) -> Vec<u64> {
 }
 
 /// Runs `change` on the active buffer, and follows it when the text moved on.
-priv fn edit(mut s: State, mut fx: tca.Effect<Action, Request>, change: (mut Buffer) -> ()) {
+priv fn edit(mut s: State, mut fx: tca.Effect<Action, Request, Slot>, change: (mut Buffer) -> ()) {
     if s.active >= s.docs.len() { return }
     // The text behind the graph isn't in sight, so nothing edits it.
     if s.graph is .Some(_) || s.on_page() { return }
@@ -718,7 +724,7 @@ priv fn without(lines: Vec<u64>, placed: Vec<(u64, str)>, by: str) -> (Vec<u64>,
 }
 
 /// Closes a tab, saving it first so no edit is lost.
-priv fn close(mut s: State, i: u64, mut fx: tca.Effect<Action, Request>) {
+priv fn close(mut s: State, i: u64, mut fx: tca.Effect<Action, Request, Slot>) {
     if i < s.docs.len() && s.docs[i].buffer.is_dirty() {
         fx.run(.Save { path: s.docs[i].path.clone(), text: s.docs[i].buffer.text(), rev: s.docs[i].buffer.rev })
     }
@@ -733,7 +739,7 @@ priv fn close(mut s: State, i: u64, mut fx: tca.Effect<Action, Request>) {
 }
 
 /// Shows a file, asking the driver for it when no tab has it yet.
-pub fn open(mut s: State, path: str, at: Option<Pos>, mut fx: tca.Effect<Action, Request>) {
+pub fn open(mut s: State, path: str, at: Option<Pos>, mut fx: tca.Effect<Action, Request, Slot>) {
     s.palette = .None
     s.crumbs = .None
     s.offer = false
@@ -753,7 +759,7 @@ pub fn open(mut s: State, path: str, at: Option<Pos>, mut fx: tca.Effect<Action,
     }
 }
 
-priv fn loaded(mut s: State, path: str, text: str, mut fx: tca.Effect<Action, Request>) {
+priv fn loaded(mut s: State, path: str, text: str, mut fx: tca.Effect<Action, Request, Slot>) {
     if s.find_doc(path) is .None {
         let passing = !s.keeps.contains(path)
         s.keeps.retain { p => p != path }
@@ -785,7 +791,7 @@ priv fn loaded(mut s: State, path: str, text: str, mut fx: tca.Effect<Action, Re
 }
 
 /// Goes to a definition and selects its name, so that it is easy to see.
-priv fn jump_to(mut s: State, path: str, at: Pos, mut fx: tca.Effect<Action, Request>) {
+priv fn jump_to(mut s: State, path: str, at: Pos, mut fx: tca.Effect<Action, Request, Slot>) {
     remember(mut s)
     s.menu = .None
     s.peek = .None
@@ -871,7 +877,7 @@ priv fn code_menu(mut s: State) {
     s.menu = .Some(CodeMenu { at: s.docs[i].buffer.cursor, rows })
 }
 
-priv fn pick_row(mut s: State, mut fx: tca.Effect<Action, Request>) {
+priv fn pick_row(mut s: State, mut fx: tca.Effect<Action, Request, Slot>) {
     let .Some(m) = std.mem.replace(mut s.menu, .None) else { return }
     if m.selected >= m.rows.len() { return }
     match m.rows[m.selected].does.clone() {
@@ -888,7 +894,7 @@ priv fn aim(mut s: State, x: f32, y: f32, jump: bool) {
 }
 
 /// Asks about the name that the pointer rests on, unless something else is open or going on.
-priv fn rest(mut s: State, x: f32, y: f32, mut fx: tca.Effect<Action, Request>) {
+priv fn rest(mut s: State, x: f32, y: f32, mut fx: tca.Effect<Action, Request, Slot>) {
     if s.dragging || s.completion is .Some(_) || s.palette is .Some(_) || s.menu is .Some(_) || s.peek is .Some(_) || s.help is .Some(_) || s.graph is .Some(_) { return }
     if s.in_review() {
         if drafting(s) { return }
@@ -922,7 +928,7 @@ pub fn word_under(s: State, x: f32, y: f32) -> Option<(Pos, Pos)> {
 const NOTICE: u64 = 1_200_000_000
 
 /// Steps through history, putting where we are on the other stack.
-priv fn travel(mut s: State, forward: bool, mut fx: tca.Effect<Action, Request>) {
+priv fn travel(mut s: State, forward: bool, mut fx: tca.Effect<Action, Request, Slot>) {
     let step = if forward { s.forward.try_pop() } else { s.back.try_pop() }
     let .Some(to) = move step else { return }
     if s.place_now() is .Some(here) {
@@ -935,7 +941,7 @@ priv fn travel(mut s: State, forward: bool, mut fx: tca.Effect<Action, Request>)
 
 // ---- Typing
 
-priv fn typed(mut s: State, text: str, mut fx: tca.Effect<Action, Request>) {
+priv fn typed(mut s: State, text: str, mut fx: tca.Effect<Action, Request, Slot>) {
     match s.focus {
         .Message => s.message = "${s.message}$text"
         .Remark => say_more(mut s, text)
@@ -969,7 +975,7 @@ priv fn typed(mut s: State, text: str, mut fx: tca.Effect<Action, Request>) {
         }
         .Search => {
             s.search = "${s.search}$text"
-            fx.debounce("search", SYNC_AFTER, .Search(s.search.clone()))
+            fx.debounce(.Search, SYNC_AFTER, .Search(s.search.clone()))
         }
     }
 }
@@ -977,7 +983,7 @@ priv fn typed(mut s: State, text: str, mut fx: tca.Effect<Action, Request>) {
 pub fn drop_last(text: str) -> str { if text.is_empty() { "" } else { text[0..text.prev_grapheme(text.len())].clone() } }
 
 /// Backspace in a text field; the editor's own is [[Buffer.delete]].
-priv fn erase(mut s: State, mut fx: tca.Effect<Action, Request>) {
+priv fn erase(mut s: State, mut fx: tca.Effect<Action, Request, Slot>) {
     match s.focus {
         .Palette => {
             change(mut s.palette) { mut p => p.query = drop_last(p.query) }
@@ -990,7 +996,7 @@ priv fn erase(mut s: State, mut fx: tca.Effect<Action, Request>) {
         .Filter => s.filter = drop_last(s.filter)
         .Search => {
             s.search = drop_last(s.search)
-            fx.debounce("search", SYNC_AFTER, .Search(s.search.clone()))
+            fx.debounce(.Search, SYNC_AFTER, .Search(s.search.clone()))
         }
         .Message => s.message = drop_last(s.message)
         .Editor | .Terminal(_) | .Remark | .Sheet | .Talk => ()
@@ -999,7 +1005,7 @@ priv fn erase(mut s: State, mut fx: tca.Effect<Action, Request>) {
 
 // ---- The pointer
 
-priv fn pointer(mut s: State, press: Press, x: f32, y: f32, mut fx: tca.Effect<Action, Request>) {
+priv fn pointer(mut s: State, press: Press, x: f32, y: f32, mut fx: tca.Effect<Action, Request, Slot>) {
     if s.active >= s.docs.len() { return }
     if press is .Drag && !s.dragging { return }
     // A press in the code ends a comment that has nothing in it yet.
@@ -1118,7 +1124,7 @@ priv fn next_hit(mut s: State, step: i64) {
 // ---- The call graph
 
 /// Leaves the graph for the selected function.
-priv fn open_node(mut s: State, mut fx: tca.Effect<Action, Request>) {
+priv fn open_node(mut s: State, mut fx: tca.Effect<Action, Request, Slot>) {
     let to: Option<(str, Pos)> = match s.graph { .Some(g) => if g.selected < g.nodes.len() { .Some((g.path.clone(), g.nodes[g.selected].at)) } else { .None }, .None => .None }
     if to is .Some((path, at)) {
         remember(mut s)
@@ -1268,7 +1274,7 @@ priv fn refill(mut s: State) {
     }
 }
 
-priv fn pick(mut s: State, mut fx: tca.Effect<Action, Request>) {
+priv fn pick(mut s: State, mut fx: tca.Effect<Action, Request, Slot>) {
     let keep = false
     let does = match s.palette {
         .Some(p) => {
@@ -1308,14 +1314,14 @@ priv fn pick(mut s: State, mut fx: tca.Effect<Action, Request>) {
 // ---- Completion
 
 /// After typing: narrows an open list, or asks for one at the start of a word or after a dot.
-priv fn follow_completion(mut s: State, text: str, mut fx: tca.Effect<Action, Request>) {
+priv fn follow_completion(mut s: State, text: str, mut fx: tca.Effect<Action, Request, Slot>) {
     if s.active >= s.docs.len() || text.len() != 1 { s.completion = .None; return }
     let c = text.byte(0)
     if !is_word(c) && c != '.' && c != ':' { s.completion = .None; return }
     if c == '.' || c == ':' { s.completion = .None }
     if s.completion is .Some(_) { narrow(mut s); return }
     let at = s.docs[s.active].buffer.cursor
-    fx.run_as("complete", .Complete { path: s.docs[s.active].path.clone(), at })
+    fx.run_as(.Complete, .Complete { path: s.docs[s.active].path.clone(), at })
 }
 
 /// Shows what matches the word before the caret.
@@ -1351,7 +1357,7 @@ priv fn completed(mut s: State, path: str, at: Pos, move items: Vec<Item>) {
     narrow(mut s)
 }
 
-priv fn accept(mut s: State, mut fx: tca.Effect<Action, Request>) {
+priv fn accept(mut s: State, mut fx: tca.Effect<Action, Request, Slot>) {
     let (from, text) = match s.completion {
         .Some(c) => {
             if c.selected >= c.shown.len() { return }
@@ -1394,7 +1400,7 @@ priv fn list_step(mut s: State, down: bool) -> bool {
     false
 }
 
-priv fn start(mut s: State, activity: Activity, line: str, mut fx: tca.Effect<Action, Request>) {
+priv fn start(mut s: State, activity: Activity, line: str, mut fx: tca.Effect<Action, Request, Slot>) {
     if line.is_empty() { return }
     s.activity = activity
     s.show_console()
@@ -1406,7 +1412,7 @@ priv fn start(mut s: State, activity: Activity, line: str, mut fx: tca.Effect<Ac
 }
 
 /// Runs the project: under a debugger if there are breakpoints for it to stop at.
-priv fn run_or_debug(mut s: State, lang: Option<u64>, mut fx: tca.Effect<Action, Request>) {
+priv fn run_or_debug(mut s: State, lang: Option<u64>, mut fx: tca.Effect<Action, Request, Slot>) {
     let line = s.line_for(.Run, lang)
     let stops = !s.stops().is_empty()
     let .Some(l) = lang else { start(mut s, .Running, line, mut fx); return }
@@ -1426,7 +1432,7 @@ priv fn run_or_debug(mut s: State, lang: Option<u64>, mut fx: tca.Effect<Action,
 }
 
 /// Shows a frame's line, and asks for its variables.
-priv fn show_frame(mut s: State, i: u64, mut fx: tca.Effect<Action, Request>) {
+priv fn show_frame(mut s: State, i: u64, mut fx: tca.Effect<Action, Request, Slot>) {
     let to: Option<StackFrame> = .None
     change(mut s.debug) { mut k =>
         if i >= k.frames.len() { return }
@@ -1477,7 +1483,7 @@ priv fn tools(s: State) -> Option<u64> {
     best
 }
 
-priv fn save(mut s: State, mut fx: tca.Effect<Action, Request>) {
+priv fn save(mut s: State, mut fx: tca.Effect<Action, Request, Slot>) {
     if s.active >= s.docs.len() { return }
     let b = s.docs[s.active].buffer.text()
     // The build that this save may be for goes by the new commands.
@@ -1557,7 +1563,7 @@ priv fn step_rows(mut s: State, how: Move, extend: bool, page: u64) {
 }
 
 /// Finds a text in the whole project.
-priv fn search_for(mut s: State, text: str, mut fx: tca.Effect<Action, Request>) {
+priv fn search_for(mut s: State, text: str, mut fx: tca.Effect<Action, Request, Slot>) {
     s.search = text.clone()
     s.calls = .None
     s.show_navigator = true
@@ -1566,7 +1572,7 @@ priv fn search_for(mut s: State, text: str, mut fx: tca.Effect<Action, Request>)
     fx.run(.Search(text.clone()))
 }
 
-priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
+priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request, Slot>) {
     let in_editor = s.focus is .Editor
     let has_doc = s.active < s.docs.len()
     let page = s.page()
@@ -1661,12 +1667,12 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
             } else if in_editor && has_doc && !s.docs[s.active].buffer.more.is_empty() {
                 s.docs[s.active].buffer.more.clear()
             } else if in_editor && has_doc {
-                fx.run_as("complete", .Complete { path: s.docs[s.active].path.clone(), at: s.docs[s.active].buffer.cursor })
+                fx.run_as(.Complete, .Complete { path: s.docs[s.active].path.clone(), at: s.docs[s.active].buffer.cursor })
             }
             s.focus = .Editor
         }
         .Complete => if in_editor && has_doc {
-            fx.run_as("complete", .Complete { path: s.docs[s.active].path.clone(), at: s.docs[s.active].buffer.cursor })
+            fx.run_as(.Complete, .Complete { path: s.docs[s.active].path.clone(), at: s.docs[s.active].buffer.cursor })
         }
         .Undo => edit(mut s, mut fx) { mut b => b.undo_last() }
         .Redo => edit(mut s, mut fx) { mut b => b.redo_last() }
@@ -1700,7 +1706,7 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
                 s.list_scroll = 0.0
             }
             if i == 3 { s.focus = .Search }
-            if i == 1 && !s.reviewing && s.review is .Some(r) && !(r.source is .Patch(_)) { fx.run_as("review", .Review(r.source.clone())) }
+            if i == 1 && !s.reviewing && s.review is .Some(r) && !(r.source is .Patch(_)) { fx.run_as(.Review, .Review(r.source.clone())) }
         }
         .ToggleNavigator => s.show_navigator = !s.show_navigator
         .ToggleInspector => s.show_inspector = !s.show_inspector
@@ -1834,7 +1840,7 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
         }
         .Remark => if has_doc && s.graph is .None {
             start_remark(mut s)
-            if s.draft is .None { s.notice = "Select Some Text First"; fx.debounce("notice", NOTICE, .NoticeOver) }
+            if s.draft is .None { s.notice = "Select Some Text First"; fx.debounce(.Notice, NOTICE, .NoticeOver) }
         }
         .CopyRemarks => if !s.remarks.is_empty() { fx.run(.HandRemarks) }
         .DropRemarks => { s.remarks.clear(); fx.run(.KeepRemarks) }
@@ -1896,7 +1902,7 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) {
             show_twigs(mut s)
             regrow(mut s)
             s.focus = .Editor
-            if s.review is .Some(r) && !(r.source is .Patch(_)) { fx.run_as("review", .Review(r.source.clone())) }
+            if s.review is .Some(r) && !(r.source is .Patch(_)) { fx.run_as(.Review, .Review(r.source.clone())) }
         }
         .ReviewPatch => if has_doc {
             let name = s.docs[s.active].name.clone()

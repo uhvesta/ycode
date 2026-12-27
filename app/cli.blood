@@ -186,7 +186,7 @@ pub fn Driver.greet(mut d: Driver, door: Door, mut guests: Vec<Guest>, mut calls
         }
         if !folder {
             let number: fn(Vec<str>, u64) -> u64 = { lines, i => ((try std.text.parse_u64(lines[i])).ok() ?? 0).saturating_sub(1) }
-            d.store.send(.Keep(path.clone())); d.store.send(.OpenAt { path: path.clone(), at: Pos { line: number(lines, 1), col: number(lines, 2) } })
+            d.send(.Keep(path.clone())); d.send(.OpenAt { path: path.clone(), at: Pos { line: number(lines, 1), col: number(lines, 2) } })
         }
         let _ = try std.sys.Net.send(fd, std.bytes.of_str("y"))
         if lines[3] == "wait" && !folder { guests.push_linear(Guest { fd, path, until: std.sys.Clock.now() + 10_000_000_000 }) } else { std.sys.Net.close_quiet(move fd) }

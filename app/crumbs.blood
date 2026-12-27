@@ -69,7 +69,7 @@ priv fn enter_crumb(mut s: State, folder: str) {
     fill_crumbs(mut s)
 }
 
-pub fn pick_crumb(mut s: State, i: u64, mut fx: tca.Effect<Action, Request>) {
+pub fn pick_crumb(mut s: State, i: u64, mut fx: tca.Effect<Action, Request, Slot>) {
     let .Some(m) = s.crumbs else { return }
     if i >= m.rows.len() { return }
     let to = m.rows[i].1.clone()
@@ -86,7 +86,7 @@ pub fn pick_crumb(mut s: State, i: u64, mut fx: tca.Effect<Action, Request>) {
 }
 
 /// Runs a command while a menu is open. False if it is one that closes it and goes on.
-pub fn crumb_command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) -> bool {
+pub fn crumb_command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request, Slot>) -> bool {
     let .Some(m) = s.crumbs else { return false }
     let n = m.rows.len()
     match cmd {

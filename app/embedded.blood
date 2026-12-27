@@ -3,7 +3,7 @@
 namespace ycode
 
 pub struct Embedded {
-    driver: ParkedDriver
+    driver: Driver
     window: ui.Window
     scene: ui.Scene<Action>
     /// JSON messages the host has not taken yet, oldest first.
@@ -23,15 +23,15 @@ pub struct Embedded {
 pub enum Mouse { Move, Down { clicks: u32 }, Up, Context }
 
 pub fn Embedded.open(o: Options) -> Embedded needs { std.sys.Clock, ui.WindowHost, ts.Sys, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Unix, std.sys.Net } fails { NotReady } {
-    let d = prepare(o)?
-    d.store.state.frame = .Panel
-    let (window, scene) = surface(mut d.store.state)
+    let driver = prepare(o)?
+    driver.store.state.frame = .Panel
+    let (window, scene) = surface(mut driver.store.state)
     if !window.is_open() {
         window.close()
-        d.shut_down()
+        driver.shut_down()
         fail NotReady.Because("can't open an offscreen surface")
     }
-    Embedded { driver: d.park(), window, scene }
+    Embedded { driver, window, scene }
 }
 
 /// An offscreen surface of the state's size. One that is open can't change size.
@@ -41,26 +41,18 @@ priv fn surface(mut s: State) -> (ui.Window, ui.Scene<Action>) needs { ui.Window
     (move sh, ui.Scene.open<Action>(NODES, s.width, s.height))
 }
 
-/// Runs `work` on the driver, then notes what the host should hear about.
-priv fn Embedded.with(move e: Embedded, work: (mut Driver) -> ()) -> Embedded {
-    let Embedded { driver, window, scene, events, drawn, told_path, told_dirty, told_at, stale } = move e
-    let d = driver.wake()
-    work(mut d)
-    Embedded { driver: d.park(), window, scene, events, drawn, told_path, told_dirty, told_at, stale }
-}
-
 pub fn Embedded.send(move e: Embedded, move a: Action) -> Embedded {
-    e.with { mut d => d.store.send(a.clone()) }
+    e.driver.send(move a)
+    move e
 }
 
 pub fn Embedded.resize(move e: Embedded, w: f32, h: f32) -> Embedded needs { ui.WindowHost } {
     let Embedded { driver, window, events, drawn, told_path, told_dirty, told_at, .. } = move e
-    let d = driver.wake()
     // Offscreen surfaces have two pixels a point.
-    d.store.send(.Resize { w, h, scale: 2.0 })
+    driver.send(.Resize { w, h, scale: 2.0 })
     window.close()
-    let (window, scene) = surface(mut d.store.state)
-    Embedded { driver: d.park(), window, scene, events, drawn, told_path, told_dirty, told_at, stale: true }
+    let (window, scene) = surface(mut driver.store.state)
+    Embedded { driver, window, scene, events, drawn, told_path, told_dirty, told_at, stale: true }
 }
 
 /// Routes the pointer through the last frame, as a window would, and sends what it hit.
@@ -80,8 +72,7 @@ priv fn hits(mut scene: ui.Scene<Action>, s: State, move input: ui.Input) -> Vec
 
 priv fn Embedded.route(move e: Embedded, move input: ui.Input, what: Mouse, mods: ui.Mods) -> Embedded {
     let Embedded { driver, window, scene, events, drawn, told_path, told_dirty, told_at, .. } = move e
-    let d = driver.wake()
-    let got = hits(mut scene, d.store.state, move input)
+    let got = hits(mut scene, driver.store.state, move input)
     let how = click_with(if what is .Context { .Right } else { .Left }, mods)
     let clicks: u32 = if what is .Down { clicks } { clicks } else { 1 }
     for a in got {
@@ -94,9 +85,9 @@ priv fn Embedded.route(move e: Embedded, move input: ui.Input, what: Mouse, mods
             // The right button is only for the code.
             _ => if what is .Context { continue } else { a.clone() }
         }
-        d.store.send(move sent)
+        driver.send(move sent)
     }
-    Embedded { driver: d.park(), window, scene, events, drawn, told_path, told_dirty, told_at, stale: true }
+    Embedded { driver, window, scene, events, drawn, told_path, told_dirty, told_at, stale: true }
 }
 
 /// Runs the command bound to a key named as in `keymap.json`. False if there is none, so the host
@@ -104,14 +95,13 @@ priv fn Embedded.route(move e: Embedded, move input: ui.Input, what: Mouse, mods
 pub fn Embedded.key(move e: Embedded, chord: str) -> (Embedded, bool) {
     let .Some((key, mods, _)) = parse_chord(chord) else { return (move e, false) }
     let used = false
-    let next = e.with { mut d =>
-        let at = d.store.state.keymap.find_index({ b => b.key == key && b.mods == mods })
-        if at is .Some(i) {
-            used = true
-            d.store.send(.Command(d.store.state.keymap[i].cmd))
-        }
+    let at = e.driver.store.state.keymap.find_index({ b => b.key == key && b.mods == mods })
+    if at is .Some(i) {
+        used = true
+        let cmd = e.driver.store.state.keymap[i].cmd
+        e.driver.send(.Command(cmd))
     }
-    (move next, used)
+    (move e, used)
 }
 
 /// Runs a command by the name `keymap.json` gives it. False if there is no such command.
@@ -123,49 +113,44 @@ pub fn Embedded.command(move e: Embedded, name: str) -> (Embedded, bool) {
 
 pub fn Embedded.set_theme(move e: Embedded, name: str) -> (Embedded, bool) {
     let found = false
-    let next = e.with { mut d =>
-        if d.store.state.themes.find_index({ t => t.name == name }) is .Some(i) {
-            d.store.state.theme = i
-            d.store.send(.Tick)
-            found = true
-        }
+    if e.driver.store.state.themes.find_index({ t => t.name == name }) is .Some(i) {
+        e.driver.store.state.theme = i
+        e.driver.send(.Tick)
+        found = true
     }
-    (move next, found)
+    (move e, found)
 }
 
 pub fn Embedded.open_file(move e: Embedded, path: str, line: u64, col: u64) -> Embedded {
-    e.with { mut d =>
-        let whole = if path.starts_with("/") { path.clone() } else { "${d.store.state.root}/$path" }
-        d.store.send(.Keep(whole.clone())); d.store.send(.OpenAt { path: whole, at: Pos { line: line.saturating_sub(1), col: col.saturating_sub(1) } })
-    }
+    let whole = if path.starts_with("/") { path.clone() } else { "${e.driver.store.state.root}/$path" }
+    e.driver.send(.Keep(whole.clone()))
+    e.driver.send(.OpenAt { path: whole, at: Pos { line: line.saturating_sub(1), col: col.saturating_sub(1) } })
+    move e
 }
 
 /// The text of an open file, with the edits it hasn't saved.
 pub fn Embedded.text(move e: Embedded, path: str) -> (Embedded, Option<str>) {
     let got: Option<str> = .None
-    let next = e.with { mut d =>
-        let whole = if path.starts_with("/") { path.clone() } else { "${d.store.state.root}/$path" }
-        if d.store.state.find_doc(whole) is .Some(i) { got = .Some(d.store.state.docs[i].buffer.text()) }
-    }
-    (move next, move got)
+    let whole = if path.starts_with("/") { path.clone() } else { "${e.driver.store.state.root}/$path" }
+    if e.driver.store.state.find_doc(whole) is .Some(i) { got = .Some(e.driver.store.state.docs[i].buffer.text()) }
+    (move e, move got)
 }
 
 /// Does the work that is due and draws if anything changed. True when there is a new frame.
 pub fn Embedded.tick(move e: Embedded) -> (Embedded, bool) needs { ui.WindowHost, ts.Sys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Unix, std.sys.Net } {
     let Embedded { driver, window, scene, events, drawn, told_path, told_dirty, told_at, stale } = move e
-    let d = driver.wake()
     let now = std.sys.Clock.now()
-    d.watch(now)
-    d.settle(now)
-    d.work(now + 4_000_000)
-    let _ = d.listen()
-    d.settle(now)
-    for p in std.mem.replace(mut d.saved, []) { events.push("{\"event\":\"saved\",\"path\":${quote(p)}}") }
-    for e in std.mem.replace(mut d.asks, []) { events.push(e.clone()) }
-    if d.take_clip() is .Some(text) { events.push("{\"event\":\"copy\",\"text\":${quote(text)}}") }
-    if d.take_paste() { events.push("{\"event\":\"paste\"}") }
+    driver.watch(now)
+    driver.settle(now)
+    driver.work(now + 4_000_000)
+    let _ = driver.listen()
+    driver.settle(now)
+    for p in std.mem.replace(mut driver.saved, []) { events.push("{\"event\":\"saved\",\"path\":${quote(p)}}") }
+    for ev in std.mem.replace(mut driver.asks, []) { events.push(ev.clone()) }
+    if driver.take_clip() is .Some(text) { events.push("{\"event\":\"copy\",\"text\":${quote(text)}}") }
+    if driver.take_paste() { events.push("{\"event\":\"paste\"}") }
     {
-        let s = d.store.state
+        let s = driver.store.state
         let path = if s.active < s.docs.len() { s.docs[s.active].path.clone() } else { "" }
         let dirty = s.active < s.docs.len() && s.docs[s.active].buffer.is_dirty()
         let at = if s.active < s.docs.len() { s.docs[s.active].buffer.cursor } else { Pos {} }
@@ -176,17 +161,17 @@ pub fn Embedded.tick(move e: Embedded) -> (Embedded, bool) needs { ui.WindowHost
             told_at = at
         }
     }
-    let fresh = stale || d.store.rev != drawn
+    let fresh = stale || driver.store.rev != drawn
     if fresh {
-        drawn = d.store.rev
+        drawn = driver.store.rev
         scene.invalidate()
         // The second pass has the text sizes that the first asked for.
         for _ in 0..2 {
-            let kind = scene.step_host_with(d.store.state, mut window, draw)
+            let kind = scene.step_host_with(driver.store.state, mut window, draw)
             let _ = window.present_offscreen(mut scene, kind, scene.wants_frame())
         }
     }
-    (Embedded { driver: d.park(), window, scene, events, drawn, told_path, told_dirty, told_at, stale: false }, fresh)
+    (Embedded { driver, window, scene, events, drawn, told_path, told_dirty, told_at, stale: false }, fresh)
 }
 
 /// The frame's size in pixels.
@@ -205,5 +190,5 @@ pub fn Embedded.drop_event(mut e: Embedded) { let _ = e.events.try_remove(0) }
 pub fn Embedded.close(move e: Embedded) needs { ui.WindowHost, ts.Sys, std.sys.Process, std.sys.Env, std.sys.Unix, std.sys.Net } {
     let Embedded { driver, window, .. } = move e
     window.close()
-    driver.wake().shut_down()
+    driver.shut_down()
 }

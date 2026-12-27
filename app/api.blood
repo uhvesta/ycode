@@ -57,7 +57,7 @@ priv fn targets(s: State, v: std.json.Value) -> Vec<(str, u64)> needs { std.sys.
 }
 
 /// Does what `method` asks, and returns the result as JSON.
-priv fn carry_out(mut st: tca.Store<State, Action, Request>, mut c: Caller, method: str, v: std.json.Value) -> str needs { std.sys.Fs } fails { Lost } {
+priv fn carry_out(mut st: tca.Store<State, Action, Request, Slot>, mut c: Caller, method: str, v: std.json.Value) -> str needs { std.sys.Fs } fails { Lost } {
     match method {
         "hello" => {
             let root = field_str(v, "root")
@@ -70,8 +70,8 @@ priv fn carry_out(mut st: tca.Store<State, Action, Request>, mut c: Caller, meth
             return "{\"name\":\"ycode\",\"api\":$API_VERSION,\"root\":${quote(st.state.root)}}"
         }
         "breakpoints" => ()
-        "add" | "remove" => for t in targets(st.state, v)? { st.send(.Mark { path: t.0.clone(), line: t.1, by: c.name.clone(), on: method == "add" }) }
-        "clear" => st.send(.Unmark(c.name.clone()))
+        "add" | "remove" => for t in targets(st.state, v)? { send(mut st, .Mark { path: t.0.clone(), line: t.1, by: c.name.clone(), on: method == "add" }) }
+        "clear" => send(mut st, .Unmark(c.name.clone()))
         "watch" => c.watches = true
         "comments" => return "{\"comments\":${remarks_json(st.state)}}"
         "comment" => {
@@ -79,29 +79,29 @@ priv fn carry_out(mut st: tca.Store<State, Action, Request>, mut c: Caller, meth
             let text = field_str(v, "text").trim().clone()
             if text.is_empty() { fail Lost.Because("a comment needs a text") }
             let count = if v.get_view("count") is .Some(n) { n.as_u64() ?? 1 } else { 1 }
-            st.send(.Remarked(Remark { path, line, count: lesser(greater(count, 1), line + 1), text, by: c.name.clone() }))
+            send(mut st, .Remarked(Remark { path, line, count: lesser(greater(count, 1), line + 1), text, by: c.name.clone() }))
             return "{\"comments\":${remarks_json(st.state)}}"
         }
         "resolve" => {
             let (path, line) = target(st.state, v)?
-            st.send(.Resolved { path, line })
+            send(mut st, .Resolved { path, line })
             return "{\"comments\":${remarks_json(st.state)}}"
         }
-        "open" => { let (path, line) = target(st.state, v)?; st.send(.OpenAt { path, at: Pos { line, col: 0 } }); return "{}" }
+        "open" => { let (path, line) = target(st.state, v)?; send(mut st, .OpenAt { path, at: Pos { line, col: 0 } }); return "{}" }
         "stopped" => {
             let (path, line) = target(st.state, v)?
-            st.send(.Visited(Visit { by: c.name.clone(), path: path.clone(), line, reason: printable(field_str(v, "reason")) }))
-            if v.get_view("show") is .Some(x) && (x.as_bool() ?? false) { st.send(.OpenAt { path, at: Pos { line, col: 0 } }) }
+            send(mut st, .Visited(Visit { by: c.name.clone(), path: path.clone(), line, reason: printable(field_str(v, "reason")) }))
+            if v.get_view("show") is .Some(x) && (x.as_bool() ?? false) { send(mut st, .OpenAt { path, at: Pos { line, col: 0 } }) }
             return "{}"
         }
-        "running" => { st.send(.VisitOver(c.name.clone())); return "{}" }
+        "running" => { send(mut st, .VisitOver(c.name.clone())); return "{}" }
         _ => fail Lost.Because("there is no method $method; there is: hello, breakpoints, add, remove, clear, watch, stopped, running, open, comments, comment, resolve")
     }
     breakpoints_json(st.state)
 }
 
 /// Answers one line that a caller sent.
-pub fn answer_call(mut st: tca.Store<State, Action, Request>, mut c: Caller, line: str) -> str needs { std.sys.Fs } {
+pub fn answer_call(mut st: tca.Store<State, Action, Request, Slot>, mut c: Caller, line: str) -> str needs { std.sys.Fs } {
     let v = (try std.json.Value.parse(line)).ok() ?? .Null
     let id = match v.get_view("id") { .Some(x) => x.encode(), .None => "null" }
     if !v.is_object() { return "{\"id\":null,\"error\":\"not a JSON object\"}\n" }
@@ -123,9 +123,9 @@ pub fn news_for(s: State, mut c: Caller) -> Option<str> {
 }
 
 /// Forgets what only stood while the caller was there.
-pub fn see_out(mut st: tca.Store<State, Action, Request>, c: Caller) {
-    st.send(.VisitOver(c.name.clone()))
-    if !c.keeps { st.send(.Unmark(c.name.clone())) }
+pub fn see_out(mut st: tca.Store<State, Action, Request, Slot>, c: Caller) {
+    send(mut st, .VisitOver(c.name.clone()))
+    if !c.keeps { send(mut st, .Unmark(c.name.clone())) }
 }
 
 // ---- The window's side of the socket

@@ -225,7 +225,7 @@ pub fn turn(mut s: State, path: str, open: bool) {
 }
 
 /// Shows the file of a hunk alone, with the hunk in sight.
-priv fn show_hunk(mut s: State, f: u64, row: u64, mut fx: tca.Effect<Action, Request>) {
+priv fn show_hunk(mut s: State, f: u64, row: u64, mut fx: tca.Effect<Action, Request, Slot>) {
     let at: Option<(str, bool, u64)> = match s.review {
         .Some(r) => if f < r.files.len() && row < r.files[f].rows.len() { let (old, line, _, _) = hunk_start(r.files[f].rows, row); .Some((r.files[f].path.clone(), old, line)) } else { .None }
         .None => .None
@@ -237,7 +237,7 @@ priv fn show_hunk(mut s: State, f: u64, row: u64, mut fx: tca.Effect<Action, Req
 }
 
 /// Shows one of the changed files alone, comparing it first if no review is open.
-priv fn show_change(mut s: State, path: str, mut fx: tca.Effect<Action, Request>) {
+priv fn show_change(mut s: State, path: str, mut fx: tca.Effect<Action, Request, Slot>) {
     s.wanted = path.clone()
     if s.review is .None { reduce(mut s, .Command(.Review), mut fx) }
 }

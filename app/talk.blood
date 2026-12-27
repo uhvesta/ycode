@@ -59,7 +59,7 @@ pub fn shelved(mut s: State, move shelf: Shelf, clock: u64) {
     regrow(mut s)
 }
 
-pub fn open_pull(mut s: State, number: u64, mut fx: tca.Effect<Action, Request>) {
+pub fn open_pull(mut s: State, number: u64, mut fx: tca.Effect<Action, Request, Slot>) {
     let .Some(i) = find_pull(s.pulls, number) else { return }
     s.say = ""
     s.answering = .None
@@ -73,7 +73,7 @@ pub fn open_pull(mut s: State, number: u64, mut fx: tca.Effect<Action, Request>)
     s.focus = .Editor
     show_twigs(mut s)
     regrow(mut s)
-    fx.run_as("review", .Review(.Pull(number)))
+    fx.run_as(.Review, .Review(.Pull(number)))
     fx.run(.Commits(number))
 }
 
@@ -84,7 +84,7 @@ pub fn turn_page(mut s: State, to: Leafed) {
 }
 
 /// Starts a pull request from what is on show: a patch and its comments, a branch or the changes.
-pub fn new_pull(mut s: State, mut fx: tca.Effect<Action, Request>) {
+pub fn new_pull(mut s: State, mut fx: tca.Effect<Action, Request, Slot>) {
     let sheet = Sheet {}
     if s.review is .Some(r) {
         if !(r.source is .Pull(_)) { sheet.notes = r.notes.clone() }
@@ -125,7 +125,7 @@ pub fn title_from(branch: str) -> str {
 
 pub fn Sheet.named(p: Sheet) -> str { if p.title.trim().is_empty() { title_from(p.head) } else { p.title.trim().clone() } }
 
-pub fn end_sheet(mut s: State, keep: bool, mut fx: tca.Effect<Action, Request>) {
+pub fn end_sheet(mut s: State, keep: bool, mut fx: tca.Effect<Action, Request, Slot>) {
     let .Some(p) = s.sheet else { return }
     let title = p.named()
     if keep && (title.is_empty() || !p.ready) { return }
@@ -152,7 +152,7 @@ pub fn cut_back(text: str, how: Move) -> str {
 
 /// Runs a command while a pull request or a comment on one is written. False if it is one that
 /// works the same everywhere.
-pub fn pull_command_in(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) -> bool {
+pub fn pull_command_in(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request, Slot>) -> bool {
     if s.palette is .Some(_) { return false }
     if s.focus is .Sheet {
         match cmd {
@@ -202,7 +202,7 @@ pub fn pull_command_in(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Reques
 }
 
 /// Says what was written on the conversation: a comment, an answer to one, or a verdict.
-pub fn end_talk(mut s: State, verdict: str, mut fx: tca.Effect<Action, Request>) {
+pub fn end_talk(mut s: State, verdict: str, mut fx: tca.Effect<Action, Request, Slot>) {
     let .Some(n) = s.pull_number() else { return }
     let text = s.say.trim().clone()
     if text.is_empty() && verdict.is_empty() { return }
@@ -217,7 +217,7 @@ pub fn end_talk(mut s: State, verdict: str, mut fx: tca.Effect<Action, Request>)
 }
 
 /// Goes to the line that a comment is on.
-pub fn go_to_note(mut s: State, id: u64, mut fx: tca.Effect<Action, Request>) {
+pub fn go_to_note(mut s: State, id: u64, mut fx: tca.Effect<Action, Request, Slot>) {
     let .Some(r) = s.review else { return }
     let .Some(k) = r.notes.find_index({ n => n.id == id }) else { return }
     let n = r.notes[k].clone()

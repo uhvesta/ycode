@@ -27,7 +27,7 @@ pub fn State.peek_word_place(s: State, p: Peek, w: Seen) -> Option<(f32, f32, f3
 }
 
 /// A click in a peek, or with no click the pointer passing with ⌘ held.
-priv fn press_peek(mut s: State, x: f32, y: f32, how: Option<Click>, mut fx: tca.Effect<Action, Request>) {
+priv fn press_peek(mut s: State, x: f32, y: f32, how: Option<Click>, mut fx: tca.Effect<Action, Request, Slot>) {
     let word: Option<Seen> = match s.peek { .Some(p) => s.peek_word_at(p, x, y), .None => return }
     if how is .None && s.menu is .Some(_) { return }
     change(mut s.peek) { mut p => p.word = word.clone() }
@@ -53,7 +53,7 @@ priv fn press_peek(mut s: State, x: f32, y: f32, how: Option<Click>, mut fx: tca
 }
 
 /// Runs a command on the peek on top. False if it isn't about that.
-priv fn peek_command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) -> bool {
+priv fn peek_command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request, Slot>) -> bool {
     if s.peek is .None || !(s.focus is .Editor) || s.palette is .Some(_) || s.menu is .Some(_) || s.completion is .Some(_) { return false }
     if cmd is .Escape {
         if s.help is .Some(_) { s.help = .None } else { pop_peek(mut s) }

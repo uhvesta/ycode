@@ -40,7 +40,7 @@ pub fn bench(mut d: Driver, o: Options, began: u64) -> u8 needs { std.sys.Env, s
     for needle in ["zqxjkv", "return"] {
         let from = std.sys.Clock.now()
         let first: u64 = 0
-        d.store.send(.Command(.FindInProject))
+        d.send(.Command(.FindInProject))
         d.perform(.Search(needle.clone()))
         while d.has_work() {
             d.work(std.sys.Clock.now() + 12_000_000)
@@ -48,13 +48,13 @@ pub fn bench(mut d: Driver, o: Options, began: u64) -> u8 needs { std.sys.Env, s
         }
         say_out("search for ${pad(needle, 16, false)}${tenths(std.sys.Clock.now() - from)} ms, first result after ${tenths(first)} ms, ${d.store.state.hits.len()} results")
     }
-    d.store.send(.Command(.Navigator(0)))
+    d.send(.Command(.Navigator(0)))
     let sh = ui.Window.open(o.width, o.height, "ycode", .Dark, .Headless {})
     if !sh.is_open() { return 2 }
     d.store.state.advance = code_font(mut sh).1
     let scene = ui.Scene.open<Action>(NODES, o.width, o.height)
     let opened = std.sys.Clock.now()
-    d.store.send(.OpenAt { path: "${d.store.state.root}/${o.bench}", at: Pos {} })
+    d.send(.OpenAt { path: "${d.store.state.root}/${o.bench}", at: Pos {} })
     d.settle(std.sys.Clock.now())
     paint(d, mut sh, mut scene)
     let first = std.sys.Clock.now() - opened
@@ -71,7 +71,7 @@ pub fn bench(mut d: Driver, o: Options, began: u64) -> u8 needs { std.sys.Env, s
         ("page down", [.Command(.Go { how: .PageDown, extend: false })], 20), ("switch the navigator", [.Command(.Navigator(1)), .Command(.Navigator(0))], 10),
     ]
     for (name, does, times) in runs {
-        d.store.send(.OpenAt { path: d.store.state.docs[i].path.clone(), at: half })
+        d.send(.OpenAt { path: d.store.state.docs[i].path.clone(), at: half })
         d.settle(std.sys.Clock.now())
         paint(d, mut sh, mut scene)
         let t = Timing { name: name.clone() }
@@ -79,15 +79,15 @@ pub fn bench(mut d: Driver, o: Options, began: u64) -> u8 needs { std.sys.Env, s
         say_out(t.line())
     }
     let t = Timing { name: "type in Open Quickly" }
-    d.store.send(.Command(.OpenQuickly))
+    d.send(.Command(.OpenQuickly))
     for _ in 0..6 {
         for c in ["q", "u", "e", "u", "e"] { t.measure(mut d, mut sh, mut scene, .Text(c.clone())) }
-        for _ in 0..5 { d.store.send(.Command(.Delete(.Left))) }
+        for _ in 0..5 { d.send(.Command(.Delete(.Left))) }
     }
     say_out(t.line())
-    d.store.send(.Command(.Escape))
+    d.send(.Command(.Escape))
     // What waits for a pause in the typing.
-    d.store.send(.Text("y"))
+    d.send(.Text("y"))
     d.settle(std.sys.Clock.now())
     let from = std.sys.Clock.now()
     while d.store.next_deadline() is .Some(due) { d.settle(due) }
@@ -111,7 +111,7 @@ priv fn build_frame(d: Driver, mut sh: ui.Window, mut scene: ui.Scene<Action>) -
 priv fn Timing.measure(mut t: Timing, mut d: Driver, mut sh: ui.Window, mut scene: ui.Scene<Action>, move a: Action) needs { ui.WindowHost, ts.Sys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Unix, std.sys.Net } {
     let taken = std.perf.heap_allocs()
     let t0 = std.sys.Clock.now()
-    d.store.send(move a)
+    d.send(move a)
     let t1 = std.sys.Clock.now()
     d.settle(t1)
     let t2 = std.sys.Clock.now()

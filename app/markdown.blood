@@ -653,7 +653,7 @@ pub fn State.page_pointer(s: State, x: f32, y: f32) -> ui.PointerCursor {
 }
 
 /// Selects by the pointer. A press on a link that selects nothing follows it.
-pub fn press_page(mut s: State, press: Press, x: f32, y: f32, mut fx: tca.Effect<Action, Request>) {
+pub fn press_page(mut s: State, press: Press, x: f32, y: f32, mut fx: tca.Effect<Action, Request, Slot>) {
     if s.page_box == 0 || press is .Drag && !s.dragging { return }
     let set = std.hot.box_take<Setting>(s.page_box)
     let spot = set.spot(set.gauge, x, y)
@@ -821,7 +821,7 @@ pub fn leave_page(mut s: State, line: u64) {
 }
 
 /// Follows a link on the page: to the web, to a file, or to a heading here.
-pub fn follow_link(mut s: State, link: str, mut fx: tca.Effect<Action, Request>) {
+pub fn follow_link(mut s: State, link: str, mut fx: tca.Effect<Action, Request, Slot>) {
     let i = s.active
     if link.starts_with("https://") || link.starts_with("http://") || link.starts_with("mailto:") { fx.run(.Browse(link.clone())); return }
     if link.starts_with("#") {

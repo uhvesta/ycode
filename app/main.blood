@@ -103,7 +103,7 @@ priv fn start_up() -> u8 needs { Host } {
         let at = spot_of(o.open)
         // From the folder it was typed in, as any program takes a name.
         if !at.path.starts_with("/") && (try std.sys.Fs.resolve(at.path)).ok() is .Some(full) { at.path = full }
-        d.store.send(.Keep(at.path.clone())); d.store.send(.OpenAt { path: at.path, at: Pos { line: at.line.saturating_sub(1), col: at.col.saturating_sub(1) } })
+        d.send(.Keep(at.path.clone())); d.send(.OpenAt { path: at.path, at: Pos { line: at.line.saturating_sub(1), col: at.col.saturating_sub(1) } })
     }
     if std.os.macos() { d.store.state.title_inset = 74.0 }
     if o.review is .Some(what) {
@@ -121,12 +121,12 @@ priv fn begin_review(mut d: Driver, what: str) needs { std.sys.Fs, std.sys.Proce
     if patch is .Some(text) {
         let name = if what == "-" { "Standard Input" } else { base_name(what) }
         if parse_diff(text).is_empty() { fail NotReady.Because("$name holds no patch") }
-        d.store.send(.Patch { name, text })
+        d.send(.Patch { name, text })
         return
     }
     if d.top.is_empty() { fail NotReady.Because("${d.store.state.root} is not in a git repository") }
     if what.starts_with("-") { fail NotReady.Because("no patch or branch named $what") }
-    d.store.send(.ReviewOf(if what.is_empty() { .Working } else { .Base(what.clone()) }))
+    d.send(.ReviewOf(if what.is_empty() { .Working } else { .Base(what.clone()) }))
 }
 
 pub enum NotReady { Because(str) }
@@ -163,7 +163,7 @@ pub fn prepare(o: Options) -> Driver needs { std.sys.Clock, ts.Sys, std.sys.Fs, 
     let far = far_folder()
     if far_of(far, state.root) is .Some((host, path)) { state.far_host = host; state.far_root = path }
     let top = state.top.clone()
-    let d = Driver { top, store: tca.Store.new(move state, reduce), syntax: Syntax.new(resources), servers: Vec.new_linear(), running: Vec.new_linear(), partial: std.bytes.Bytes.new(), debuggers: Vec.new_linear(), bases: Map.new(), stamps: Map.new(), synced: Map.new(), git: Vec.new_linear(), git_out: std.bytes.Bytes.new(), crew: ts.Crew.new(), asked: Map.new(), jobs: Vec.new_linear(), wires: Vec.new_linear(), far, helpers: Vec.new_linear(), recall: Recall { noted: Map.new() } }
+    let d = Driver { top, store: tca.Store.new(move state), syntax: Syntax.new(resources), servers: Vec.new_linear(), running: Vec.new_linear(), partial: std.bytes.Bytes.new(), debuggers: Vec.new_linear(), bases: Map.new(), stamps: Map.new(), synced: Map.new(), git: Vec.new_linear(), git_out: std.bytes.Bytes.new(), crew: ts.Crew.new(), asked: Map.new(), jobs: Vec.new_linear(), wires: Vec.new_linear(), far, helpers: Vec.new_linear(), recall: Recall { noted: Map.new() } }
     // A window goes on without colours; a picture waits for them.
     if o.snapshot.is_empty() { d.syntax.patience = 25 }
     // Reversed, because the next file comes off the end.
@@ -188,7 +188,7 @@ priv fn files_in(entries: Vec<Entry>) -> Vec<str> {
 
 /// Everything outside the state: grammars, language servers and the running command.
 pub struct Driver {
-    pub store: tca.Store<State, Action, Request>
+    pub store: tca.Store<State, Action, Request, Slot>
     pub syntax: Syntax
     priv servers: Vec<Server>
     /// Languages whose server could not start, so it isn't tried on every keystroke.
@@ -280,9 +280,9 @@ pub fn Driver.work(mut d: Driver, until: u64) needs { std.sys.Net, std.sys.Env, 
         while more && std.sys.Clock.now() < until { more = h.step(d.store.state.entries) }
         if h.hits.len() != h.told || !more {
             h.told = h.hits.len()
-            d.store.send(.Found(h.hits.clone()))
+            d.send(.Found(h.hits.clone()))
         }
-        if more { d.hunt = .Some(move h) }
+        if more { d.hunt = .Some(move h) } else { d.store.finish(.Search) }
     }
     if d.syntax.late() is .Some(path) { d.perform(.Highlight(path)) }
     if d.syntax.arrived() {
@@ -327,10 +327,10 @@ pub fn Driver.work(mut d: Driver, until: u64) needs { std.sys.Net, std.sys.Env, 
         let lang = d.store.state.langs[l]
         if first { d.syntax.sort_out(lang, d.crew, move answer, path, mut fresh) } else { d.syntax.sort_out(lang, d.crew, move answer, path, mut again) }
     }
-    if !fresh.is_empty() { d.store.send(.Scanned { files: move fresh, fresh: true }) }
-    if !again.is_empty() { d.store.send(.Scanned { files: move again, fresh: false }) }
+    if !fresh.is_empty() { d.send(.Scanned { files: move fresh, fresh: true }) }
+    if !again.is_empty() { d.send(.Scanned { files: move again, fresh: false }) }
     let left = d.unread.len() + d.asked.len() + d.reread.len()
-    if (due || left == 0) && d.store.state.unread != left { d.store.send(.Indexing(left)) }
+    if (due || left == 0) && d.store.state.unread != left { d.send(.Indexing(left)) }
     if d.recolour && left == 0 {
         // Now that every name is known, the open files can be coloured right.
         d.recolour = false
@@ -346,7 +346,7 @@ priv fn Driver.colour_all(mut d: Driver) needs { ts.Sys, std.sys.Fs } {
         let paint = d.syntax.follow(d.store.state.langs[l], doc, d.store.state.docs[i].buffer.lines, 0, d.store.state.index)
         paint.old_to = d.store.state.docs[i].spans.len()
         let rev = d.store.state.docs[i].buffer.rev
-        if !paint.is_shown(d.store.state.docs[i].spans, d.store.state.docs[i].symbols) { d.store.send(.Highlighted { path: doc, rev, paint }) }
+        if !paint.is_shown(d.store.state.docs[i].spans, d.store.state.docs[i].symbols) { d.send(.Highlighted { path: doc, rev, paint }) }
     }
 }
 
@@ -383,7 +383,7 @@ priv fn Driver.hear_git(mut d: Driver) -> bool needs { std.sys.Process } {
             d.bases = Map.new()
             for i in 0..d.store.state.docs.len() { d.compare(d.store.state.docs[i].path.clone()) }
         }
-        d.store.send(.Changed(list))
+        d.send(.Changed(list))
     }
     if d.git_again { d.git_again = false; d.status() }
     true
@@ -433,7 +433,7 @@ priv fn Driver.compare_pull(mut d: Driver, n: u64) needs { std.sys.Process, std.
         let raw: str = (try std.sys.Fs.read_text("${d.pulls_at}/$n.patch")).ok() ?? ""
         let files = parse_diff(raw)
         sort_tree(mut files)
-        d.store.send(.Reviewed { source: .Pull(n), files })
+        d.send(.Reviewed { source: .Pull(n), files })
         return
     }
     if p.head.is_empty() && p.range.is_empty() && d.store.state.pull_folder() is .Some(at) {
@@ -461,23 +461,23 @@ priv fn Driver.read_pulls(mut d: Driver) needs { std.sys.Fs, std.sys.Clock } {
     if stamp == d.pulled { return }
     d.pulled = stamp
     match try read_shelf(d.pulls_at) {
-        .Ok(shelf) => d.store.send(.Shelved { shelf, clock: wall_ms() })
-        .Err(Lost.Because(why)) => d.store.send(.Printed(why))
+        .Ok(shelf) => d.send(.Shelved { shelf, clock: wall_ms() })
+        .Err(Lost.Because(why)) => d.send(.Printed(why))
     }
 }
 
 /// Writes to the pull requests as the person, and shows what the file has then.
 priv fn Driver.do_pull(mut d: Driver, number: u64, act: PullAct, patch: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
-    if d.pulls_at.is_empty() { d.store.state.show_console(); d.store.send(.Printed("${d.store.state.root} is not in a git repository")); return }
+    if d.pulls_at.is_empty() { d.store.state.show_console(); d.send(.Printed("${d.store.state.root} is not in a git repository")); return }
     let does = act.clone()
     if act is .Turn { to: .Closed, .. } && find_pull(d.store.state.pulls, number) is .Some(i) { does = .Turn { to: .Closed, range: range_of(d.top, d.store.state.pulls[i]) } }
     match try change_pull(d.pulls_at, number, does, "", patch) {
         .Ok((n, shelf)) => {
             d.pulled = stamp_of("${d.pulls_at}/pulls.json")
-            d.store.send(.Shelved { shelf, clock: wall_ms() })
-            if act is .Open(_) { d.store.send(.OpenPull(n)) }
+            d.send(.Shelved { shelf, clock: wall_ms() })
+            if act is .Open(_) { d.send(.OpenPull(n)) }
         }
-        .Err(Lost.Because(why)) => { d.store.state.show_console(); d.store.send(.Printed(why)) }
+        .Err(Lost.Because(why)) => { d.store.state.show_console(); d.send(.Printed(why)) }
     }
 }
 
@@ -485,7 +485,7 @@ priv fn Driver.ask_git(mut d: Driver, what: JobKind, args: Vec<str>) needs { std
 
 /// Starts a job in the repository's folder.
 priv fn Driver.run_job(mut d: Driver, program: str, what: JobKind, args: Vec<str>) needs { std.sys.Process } {
-    if d.top.is_empty() { d.store.send(.Printed("${d.store.state.root} is not in a git repository")); return }
+    if d.top.is_empty() { d.send(.Printed("${d.store.state.root} is not in a git repository")); return }
     let all: Vec<str> = [program.clone()]
     for a in args { all.push(a.clone()) }
     d.begin_job(what, command_at(d.far, all, d.top, How { settled: true }))
@@ -494,7 +494,7 @@ priv fn Driver.run_job(mut d: Driver, program: str, what: JobKind, args: Vec<str
 priv fn Driver.begin_job(mut d: Driver, what: JobKind, cmd: std.sys.Command) needs { std.sys.Process } {
     match try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true }) {
         .Ok(c) => d.jobs.push_linear(Job { child: move c, out: std.bytes.Bytes.new(), what: what.clone() })
-        .Err(_) => d.store.send(.Printed("can't run ${cmd.program}"))
+        .Err(_) => d.send(.Printed("can't run ${cmd.program}"))
     }
 }
 
@@ -526,7 +526,7 @@ priv fn Driver.hear_helper(mut d: Driver) -> bool {
     let text = std.text.from_utf8_lossy(d.helper_said.view_of())
     if !text.ends_with("\n") { return false }
     d.helper_said.clear()
-    for line in text.trim().split("\n") { d.store.send(.Printed(line.clone())) }
+    for line in text.trim().split("\n") { d.send(.Printed(line.clone())) }
     true
 }
 
@@ -550,20 +550,20 @@ priv fn Driver.hear_jobs(mut d: Driver) -> bool needs { ts.Sys, std.sys.Clock, s
         let ok = match exit { .Some(e) => e == .Code { code: 0 }, .None => false }
         let said = std.text.from_utf8_lossy(out.view_of())
         match what {
-            .Commit => d.store.send(.Committed { ok, said })
+            .Commit => d.send(.Committed { ok, said })
             .Send(path) => {
-                if !ok { d.store.state.show_console(); d.store.send(.Printed("${said.trim()}. ${base_name(path)} is kept here, and sent when the connection is back.")) }
+                if !ok { d.store.state.show_console(); d.send(.Printed("${said.trim()}. ${base_name(path)} is kept here, and sent when the connection is back.")) }
                 d.sends.retain { x => x != path }
                 d.send_next()
                 d.status()
             }
-            .Window => if !ok { d.store.state.show_console(); d.store.send(.Printed(said.trim())) }
+            .Window => if !ok { d.store.state.show_console(); d.send(.Printed(said.trim())) }
             .Fetch { path, at } => {
-                if !ok { d.store.state.show_console(); d.store.send(.Printed(said.trim())); continue }
-                if at is .Some(p) { d.store.send(.Keep(path.clone())); d.store.send(.OpenAt { path: path.clone(), at: p }) }
-                if (try std.sys.Fs.read_text(path)).ok() is .Some(text) { d.store.send(.Loaded { path: path.clone(), text }) } else { d.store.send(.Printed("can't read $path as text")) }
+                if !ok { d.store.state.show_console(); d.send(.Printed(said.trim())); continue }
+                if at is .Some(p) { d.send(.Keep(path.clone())); d.send(.OpenAt { path: path.clone(), at: p }) }
+                if (try std.sys.Fs.read_text(path)).ok() is .Some(text) { d.send(.Loaded { path: path.clone(), text }) } else { d.send(.Printed("can't read $path as text")) }
             }
-            .Refs => { let (names, now) = read_refs(if ok { said } else { "" }); d.store.send(.Refs { names, now }) }
+            .Refs => { let (names, now) = read_refs(if ok { said } else { "" }); d.send(.Refs { names, now }) }
             .Log(number) => if ok {
                 let list: Vec<Commit> = []
                 for line in said.split("\n") {
@@ -571,11 +571,11 @@ priv fn Driver.hear_jobs(mut d: Driver) -> bool needs { ts.Sys, std.sys.Clock, s
                     if part.len() < 4 { continue }
                     list.push(Commit { id: part[0].clone(), by: part[1].clone(), at: ((try std.text.parse_u64(part[2])).ok() ?? 0) * 1000, title: std.text.join(part.slice(3, part.len()), " ") })
                 }
-                d.store.send(.Logged { number, list })
+                d.send(.Logged { number, list })
             }
             .Merge(n) => {
                 let lines = said.trim().split("\n")
-                if ok { d.do_pull(n, .Turn { to: .Merged, range: lines[lines.len() - 1].clone() }, ""); d.status() } else { d.store.state.show_console(); d.store.send(.Printed(said.trim().clone())) }
+                if ok { d.do_pull(n, .Turn { to: .Merged, range: lines[lines.len() - 1].clone() }, ""); d.status() } else { d.store.state.show_console(); d.send(.Printed(said.trim().clone())) }
             }
             .Show { path, of } => {
                 let .Some(r) = d.store.state.review else { continue }
@@ -587,7 +587,7 @@ priv fn Driver.hear_jobs(mut d: Driver) -> bool needs { ts.Sys, std.sys.Clock, s
             .Diff(source) => {
                 // Asked before it was known that there is no commit.
                 if !ok && source is .Working && d.head.is_empty() { d.head = UNBORN.clone(); d.compare_tree(source); continue }
-                if !ok { d.store.state.show_console(); d.store.send(.Printed(said.trim().clone())) }
+                if !ok { d.store.state.show_console(); d.send(.Printed(said.trim().clone())) }
                 let files = if ok { parse_diff(said) } else { [] }
                 // Git's patch leaves out the files it doesn't know yet.
                 let on_disk = match source { .Pull(n) => match find_pull(d.store.state.pulls, n) { .Some(i) => d.store.state.pulls[i].commits().is_empty() && d.store.state.pull_folder() is .None, .None => false }, _ => true }
@@ -600,7 +600,7 @@ priv fn Driver.hear_jobs(mut d: Driver) -> bool needs { ts.Sys, std.sys.Clock, s
                     }
                 }
                 sort_tree(mut files)
-                d.store.send(.Reviewed { source: source.clone(), files })
+                d.send(.Reviewed { source: source.clone(), files })
             }
         }
     }
@@ -617,7 +617,7 @@ priv fn Driver.tint_file(mut d: Driver) needs { ts.Sys, std.sys.Fs } {
     let path = r.files[f].path.clone()
     let rows = r.files[f].rows.clone()
     let spans = d.colours_of(path, rows, d.lines_of(d.store.state.in_project(path)))
-    if !spans.is_empty() { d.store.send(.DiffColoured { file: f, spans }) }
+    if !spans.is_empty() { d.send(.DiffColoured { file: f, spans }) }
 }
 
 /// Sends a file of the review with all of its lines, if the file on disk is the one the patch
@@ -646,7 +646,7 @@ priv fn Driver.show_whole(mut d: Driver, path: str, all: Option<Vec<DiffRow>>, n
     let rows = found.clone()
     let spans = d.colours_of(path, rows, now)
     for i in 0..spans.len() { rows[i].spans = spans[i].clone() }
-    d.store.send(.Whole { path: path.clone(), rows })
+    d.send(.Whole { path: path.clone(), rows })
 }
 
 /// Colours for a patch's rows. The new side is read whole when the file `now` is the one the
@@ -680,9 +680,21 @@ priv fn Driver.colours_of(mut d: Driver, path: str, rows: Vec<DiffRow>, now: Vec
     spans
 }
 
-/// Performs every request that is due.
+/// Dispatches `action` directly through [[reduce]] with zero-allocation hot path.
+pub fn Driver.send(mut d: Driver, move action: Action) { d.store.send(move action, reduce) }
+
+/// Performs every request that is due, cancelling any in-flight work that was superseded.
 pub fn Driver.settle(mut d: Driver, now: u64) needs { ts.Sys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Unix, std.sys.Net } {
-    while d.store.next_request(now) is .Some(r) { d.perform(r) }
+    while d.store.next_step(now) is .Some(step) {
+        match move step {
+            .Cancel(.Search) => d.hunt = .None
+            .Cancel(_) => ()
+            .Run { key, request } => {
+                d.perform(request)
+                if key is .Some(k) && !(k is .Search) { d.store.finish(k) }
+            }
+        }
+    }
 }
 
 /// Performs every request without waiting for debounces, as snapshots do.
@@ -709,7 +721,7 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
         .TermFile { host, path, at } => {
             let whole = if host.is_empty() { path.clone() } else { "${d.far}/$host$path" }
             if !is_host(host) && !host.is_empty() || "$path/".contains("/../") { return }
-            d.store.send(.Keep(whole.clone())); d.store.send(.OpenAt { path: whole, at })
+            d.send(.Keep(whole.clone())); d.send(.OpenAt { path: whole, at })
         }
         .OtherWindow(on) => d.other_window(on)
         .Window { host, path } => {
@@ -732,8 +744,8 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
             let _ = d.synced.remove(path)
             if stamp is .Some(s) && text is .Some(_) { d.stamps.insert(path.clone(), s) }
             match text {
-                .Some(t) => d.store.send(.Loaded { path: path.clone(), text: t.clone() })
-                .None => d.store.send(.Printed("can't read $path as text"))
+                .Some(t) => d.send(.Loaded { path: path.clone(), text: t.clone() })
+                .None => d.send(.Printed("can't read $path as text"))
             }
         }
         .Save { path, text, rev } => {
@@ -746,12 +758,12 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
                         if !d.sends.contains(path) || d.jobs_send(path) { d.sends.push(path.clone()) }
                         d.send_next()
                     }
-                    d.store.send(.Saved { path: path.clone(), rev })
+                    d.send(.Saved { path: path.clone(), rev })
                     if !d.saved.contains(path) { d.saved.push(path.clone()) }
                     if !d.reread.contains(path) { d.reread.push(path.clone()) }
                     if d.server_of(path) is .Some(i) { d.servers[i].saved(path) }
                 }
-                .Err(e) => d.store.send(.Printed("can't save $path: ${e.kind}"))
+                .Err(e) => d.send(.Printed("can't save $path: ${e.kind}"))
             }
         }
         .Highlight(path) => {
@@ -762,7 +774,7 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
             for doc in d.store.state.docs { open.push(doc.path.clone()) }
             d.syntax.keep(open)
             let paint = d.syntax.follow(d.store.state.langs[l], path, d.store.state.docs[i].buffer.lines, d.store.state.docs[i].spans.len(), d.store.state.index)
-            if !paint.is_shown(d.store.state.docs[i].spans, d.store.state.docs[i].symbols) { d.store.send(.Highlighted { path: path.clone(), rev, paint }) }
+            if !paint.is_shown(d.store.state.docs[i].spans, d.store.state.docs[i].symbols) { d.send(.Highlighted { path: path.clone(), rev, paint }) }
         }
         // What was found before stays on show until this finds something.
         .Search(needle) => d.hunt = .Some(Hunt.new(needle))
@@ -799,16 +811,16 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
         .Calls { id, path, item, incoming } => if d.server_of(path) is .Some(i) { d.servers[i].calls(id, item, incoming) }
         .Refer { path, at, name } => if d.server_at(path, at) is .Some(p) { d.servers[p.0].refer(name, path, at.line, p.1) } else {
             // Without a server, the places that have the name as text.
-            d.store.send(.Referred { name: name.clone(), hits: [] })
+            d.send(.Referred { name: name.clone(), hits: [] })
             d.hunt = .Some(Hunt.new(name))
         }
         .Rename { path, at, to } => if d.server_at(path, at) is .Some(p) { d.servers[p.0].rename(path, at.line, p.1, to) }
         .Compare(path) => d.compare(path)
-        .NoticeOver => d.store.send(.NoticeOver)
-        .ChordOver => d.store.send(.ChordOver)
+        .NoticeOver => d.send(.NoticeOver)
+        .ChordOver => d.send(.ChordOver)
         .Define { path, at } => {
             // Without a server, a name that the project declares is still found.
-            if d.server_of(path) is .None { d.store.send(.Defined(d.named_hits(d.all_by_name(path, at)))); return }
+            if d.server_of(path) is .None { d.send(.Defined(d.named_hits(d.all_by_name(path, at)))); return }
             if d.server_at(path, at) is .Some(p) { d.servers[p.0].define(path, at.line, p.1) }
         }
         .Status => d.status()
@@ -816,8 +828,8 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
         .PullDo { number, act, patch } => d.do_pull(number, act, patch)
         .KeepLoose { of, notes } => if !d.pulls_at.is_empty() {
             match try keep_loose(d.pulls_at, of, notes) {
-                .Ok(shelf) => { d.pulled = stamp_of("${d.pulls_at}/pulls.json"); d.store.send(.Shelved { shelf, clock: wall_ms() }) }
-                .Err(Lost.Because(why)) => d.store.send(.Printed(why))
+                .Ok(shelf) => { d.pulled = stamp_of("${d.pulls_at}/pulls.json"); d.send(.Shelved { shelf, clock: wall_ms() }) }
+                .Err(Lost.Because(why)) => d.send(.Printed(why))
             }
         }
         .MergePull(n) => if find_pull(d.store.state.pulls, n) is .Some(i) {
@@ -892,8 +904,8 @@ priv fn Driver.ask_here(mut d: Driver, w: Seen, wish: Inquiry) needs { std.sys.N
     match wish {
         .Help => if !all.is_empty() { d.hover_by_name(w.path, w.at, all[0].0, all[0].1) }
         .Peek => if !all.is_empty() { d.show_peek(all[0].0, all[0].1) }
-        .Define => d.store.send(.Defined(d.named_hits(all)))
-        .Uses => { d.store.send(.Referred { name: w.word(), hits: [] }); d.hunt = .Some(Hunt.new(w.word())) }
+        .Define => d.send(.Defined(d.named_hits(all)))
+        .Uses => { d.send(.Referred { name: w.word(), hits: [] }); d.hunt = .Some(Hunt.new(w.word())) }
     }
 }
 
@@ -916,7 +928,7 @@ priv fn Driver.compare(mut d: Driver, path: str) needs { std.sys.Process } {
     }
     let rev = d.store.state.docs[i].buffer.rev
     let bars = match d.bases.get_view(path) { .Some(base) => if base.is_empty() { [] } else { bars_of(base, d.store.state.docs[i].buffer.lines) }, .None => [] }
-    d.store.send(.Compared { path: path.clone(), rev, bars })
+    d.send(.Compared { path: path.clone(), rev, bars })
 }
 
 /// Takes the project's own commands from its file, if that changed.
@@ -927,9 +939,9 @@ priv fn Driver.read_own(mut d: Driver) needs { std.sys.Fs } {
     d.owned = stamp
     let text = if stamp is .Some(_) { (try std.sys.Fs.read_text(path)).ok() ?? "{}" } else { "{}" }
     match try parse_own(text) {
-        .Ok(own) => if own != d.store.state.own { d.store.send(.Owned(own)) }
+        .Ok(own) => if own != d.store.state.own { d.send(.Owned(own)) }
         // The commands it had stay.
-        .Err(e) => d.store.send(.Printed("$OWN_FILE: $e"))
+        .Err(e) => d.send(.Printed("$OWN_FILE: $e"))
     }
 }
 
@@ -947,7 +959,7 @@ pub fn Driver.watch(mut d: Driver, now: u64) needs { std.sys.Fs, std.sys.Clock }
         d.stamps.insert(path.clone(), stamp)
         let .Some(text) = (try std.sys.Fs.read_text(path)).ok() else { continue }
         // Our own save changes the stamp too.
-        if Buffer.from_text(text).lines != d.store.state.docs[i].buffer.lines { d.reread.push(path.clone()); d.store.send(.DiskChanged { path, text }) }
+        if Buffer.from_text(text).lines != d.store.state.docs[i].buffer.lines { d.reread.push(path.clone()); d.send(.DiskChanged { path, text }) }
     }
     d.read_own()
     d.read_pulls()
@@ -956,9 +968,9 @@ pub fn Driver.watch(mut d: Driver, now: u64) needs { std.sys.Fs, std.sys.Clock }
         if stamp != d.branched {
             // Someone committed to it, perhaps from another worktree.
             d.branched = stamp
-            d.store.send(.PullMoved(p.number))
+            d.send(.PullMoved(p.number))
         }
-        if d.store.state.leafed() is .Talk && wall_ms() > d.store.state.clock + 60_000 { d.store.send(.Clock(wall_ms())) }
+        if d.store.state.leafed() is .Talk && wall_ms() > d.store.state.clock + 60_000 { d.send(.Clock(wall_ms())) }
     }
     if now < d.walked { return }
     if same_folders(d.store.state.root, d.store.state.entries, mut d.folders) {
@@ -976,7 +988,7 @@ pub fn Driver.watch(mut d: Driver, now: u64) needs { std.sys.Fs, std.sys.Clock }
     for e in d.store.state.entries { if !e.is_dir { old.insert(e.path.clone(), 1) } }
     for e in list { if !e.is_dir && old.remove(e.path) is .None { d.reread.push(e.path.clone()) } }
     for path in old.keys_view() { d.reread.push(path.clone()) }
-    d.store.send(.Tree(move list))
+    d.send(.Tree(move list))
     find_scripts(mut d.store.state.langs, d.reread)
 }
 
@@ -1029,8 +1041,8 @@ priv fn Driver.start(mut d: Driver, command: str) needs { std.sys.Env, std.sys.U
     match try std.sys.spawn_io(shell, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true }) {
         .Ok(c) => d.running.push_linear(move c)
         .Err(_) => {
-            d.store.send(.Printed("can't run /bin/sh"))
-            d.store.send(.Ended { ok: false, at: clock_text() })
+            d.send(.Printed("can't run /bin/sh"))
+            d.send(.Ended { ok: false, at: clock_text() })
         }
     }
 }
@@ -1085,7 +1097,7 @@ priv fn Driver.debug(mut d: Driver, l: u64) needs { std.sys.Env, std.sys.Unix, s
     let plan = Plan { how: how.clone(), launch, run: d.store.state.langs[l].run.clone() }
     let prepare = filled(how.prepare, names) { x => "'${std.text.replace(x, "'", "'\\''")}'" }
     if prepare.is_empty() { d.begin(plan); return }
-    d.store.send(.Printed("$$ $prepare"))
+    d.send(.Printed("$$ $prepare"))
     d.start(prepare)
     if d.running.len_linear() > 0 { d.plan = .Some(plan) }
 }
@@ -1095,7 +1107,7 @@ priv fn Driver.begin(mut d: Driver, plan: Plan) needs { std.sys.Env, std.sys.Uni
         .Some(x) => {
             d.debuggers.push_linear(move x)
             d.plan = .Some(plan.clone())
-            d.store.send(.Debugging)
+            d.send(.Debugging)
         }
         .None => {
             let tried: Vec<str> = []
@@ -1106,8 +1118,8 @@ priv fn Driver.begin(mut d: Driver, plan: Plan) needs { std.sys.Env, std.sys.Uni
 }
 
 priv fn Driver.without_debugger(mut d: Driver, why: str, run: str) needs { std.sys.Env, std.sys.Unix, std.sys.Process, std.sys.Clock, std.sys.Net } {
-    d.store.send(.Printed("Can't debug: $why. Running without stopping at breakpoints."))
-    d.store.send(.Printed("$$ $run"))
+    d.send(.Printed("Can't debug: $why. Running without stopping at breakpoints."))
+    d.send(.Printed("$$ $run"))
     d.start(run)
 }
 
@@ -1125,17 +1137,17 @@ priv fn Driver.hear_debugger(mut d: Driver) -> bool needs { std.sys.Env, std.sys
                 d.partial.push_str(std.text.replace(text, "\r", ""))
                 d.print_lines(false)
             }
-            .Paused { reason, thread } => d.store.send(.Paused { reason: reason.clone(), thread })
-            .Resumed => d.store.send(.Resumed)
-            .Threads(list) => d.store.send(.Threads(list.clone()))
+            .Paused { reason, thread } => d.send(.Paused { reason: reason.clone(), thread })
+            .Resumed => d.send(.Resumed)
+            .Threads(list) => d.send(.Threads(list.clone()))
             .Frames(list) => {
                 // The project's own code comes first, then any file that is here.
                 let show = list.find_index({ f => f.path.starts_with("${d.store.state.root}/") }) ?? list.find_index({ f => here(f.path) }) ?? 0
                 let known: Vec<StackFrame> = []
                 for f in list { known.push(if here(f.path) { f.clone() } else { StackFrame { path: "", ..f.clone() } }) }
-                d.store.send(.Frames { list: known, show })
+                d.send(.Frames { list: known, show })
             }
-            .Variables { id, frame, list } => d.store.send(.Variables { id, frame, list: list.clone() })
+            .Variables { id, frame, list } => d.send(.Variables { id, frame, list: list.clone() })
             .Over { ok, why } => {
                 d.print_lines(true)
                 let answered = d.debuggers[0].answered
@@ -1143,25 +1155,12 @@ priv fn Driver.hear_debugger(mut d: Driver) -> bool needs { std.sys.Env, std.sys
                 let plan = std.mem.replace(mut d.plan, .None)
                 d.end_debugger()
                 if !answered && plan is .Some(p) { d.without_debugger("$name stopped before it was ready. Is it installed?", p.run); return true }
-                if !why.is_empty() { d.store.send(.Printed("${d.store.state.project} $why")) }
-                d.store.send(.Ended { ok, at: clock_text() })
+                if !why.is_empty() { d.send(.Printed("${d.store.state.project} $why")) }
+                d.send(.Ended { ok, at: clock_text() })
             }
         }
     }
     any
-}
-
-/// A driver without its reducer: data that a host's handle can hold between calls.
-pub struct ParkedDriver { store: tca.Parked<State, Request>, syntax: Syntax, servers: Vec<Server>, absent: Vec<str>, bases: Map<str, Vec<str>>, stamps: Map<str, Stamp>, owned: Option<Stamp>, pulls_at: str, pulled: Option<Stamp>, git_at: str, branched: Option<Stamp>, folders: Vec<(str, i64)>, synced: Map<str, u64>, looked: u64, walked: u64, running: Vec<std.sys.IoChild>, partial: std.bytes.Bytes, debuggers: Vec<Debugger>, plan: Option<Plan>, clip: Option<str>, want_paste: bool, saved: Vec<str>, asks: Vec<str>, unread: Vec<str>, reread: Vec<str>, recolour: bool, hunt: Option<Hunt>, top: str, head: str, git: Vec<std.sys.IoChild>, git_out: std.bytes.Bytes, git_again: bool, jobs: Vec<Job>, tint: Option<u64>, crew: ts.Crew, asked: Map<u64, (str, bool)>, next_ask: u64, wires: Vec<Wire>, launcher: Vec<str>, far: str, sends: Vec<str>, helpers: Vec<std.sys.IoChild>, helper_said: std.bytes.Bytes, recall: Recall, gathered: u64 }
-
-pub fn Driver.park(move d: Driver) -> ParkedDriver {
-    let Driver { store, syntax, servers, absent, bases, stamps, owned, pulls_at, pulled, git_at, branched, folders, synced, looked, walked, running, partial, debuggers, plan, clip, want_paste, saved, asks, unread, reread, recolour, hunt, top, head, git, git_out, git_again, jobs, tint, crew, asked, next_ask, wires, launcher, far, sends, helpers, helper_said, recall, gathered } = move d
-    ParkedDriver { store: store.park(), syntax, servers, absent, bases, stamps, owned, pulls_at, pulled, git_at, branched, folders, synced, looked, walked, running, partial, debuggers, plan, clip, want_paste, saved, asks, unread, reread, recolour, hunt, top, head, git, git_out, git_again, jobs, tint, crew, asked, next_ask, wires, launcher, far, sends, helpers, helper_said, recall, gathered }
-}
-
-pub fn ParkedDriver.wake(move p: ParkedDriver) -> Driver {
-    let ParkedDriver { store, syntax, servers, absent, bases, stamps, owned, pulls_at, pulled, git_at, branched, folders, synced, looked, walked, running, partial, debuggers, plan, clip, want_paste, saved, asks, unread, reread, recolour, hunt, top, head, git, git_out, git_again, jobs, tint, crew, asked, next_ask, wires, launcher, far, sends, helpers, helper_said, recall, gathered } = move p
-    Driver { store: store.wake(reduce), syntax, servers, absent, bases, stamps, owned, pulls_at, pulled, git_at, branched, folders, synced, looked, walked, running, partial, debuggers, plan, clip, want_paste, saved, asks, unread, reread, recolour, hunt, top, head, git, git_out, git_again, jobs, tint, crew, asked, next_ask, wires, launcher, far, sends, helpers, helper_said, recall, gathered }
 }
 
 /// Takes what was copied since the last call.
@@ -1191,7 +1190,7 @@ priv fn Driver.print_lines(mut d: Driver, all: bool) {
         let n: u64 = 0
         while n < size && d.partial.view_of()[n] != '\n' { n += 1 }
         if n == size && !(all && size > 0) { return }
-        d.store.send(.Printed(std.text.from_utf8_lossy(d.partial.view_of()[0..n])))
+        d.send(.Printed(std.text.from_utf8_lossy(d.partial.view_of()[0..n])))
         d.partial.consume(lesser(n + 1, size))
     }
 }
@@ -1214,7 +1213,7 @@ pub fn Driver.listen(mut d: Driver) -> bool needs { ts.Sys, std.sys.Fs, std.sys.
             d.servers[i].alive = false
             let key = d.servers[i].key.clone()
             if !d.absent.contains(key) { d.absent.push(key.clone()) }
-            for l in d.store.state.langs.clone() { if lang_uses_key(l, key) { d.store.send(.ServerDown(l.id.clone())) } }
+            for l in d.store.state.langs.clone() { if lang_uses_key(l, key) { d.send(.ServerDown(l.id.clone())) } }
             if !was_ready {
                 for doc in d.store.state.docs {
                     if doc.lang is .Some(li) && lang_uses_key(d.store.state.langs[li], key) && !retry.contains(doc.path) { retry.push(doc.path.clone()) }
@@ -1228,7 +1227,7 @@ pub fn Driver.listen(mut d: Driver) -> bool needs { ts.Sys, std.sys.Fs, std.sys.
                     let key = d.servers[i].key.clone()
                     let name = d.servers[i].name.clone()
                     for l in d.store.state.langs.clone() {
-                        if lang_active_key(l, d.absent, key) { d.store.send(.Server { lang: l.id.clone(), name: name.clone() }) }
+                        if lang_active_key(l, d.absent, key) { d.send(.Server { lang: l.id.clone(), name: name.clone() }) }
                     }
                 }
                 .Unfit(why) => {
@@ -1236,8 +1235,8 @@ pub fn Driver.listen(mut d: Driver) -> bool needs { ts.Sys, std.sys.Fs, std.sys.
                     d.servers[i].alive = false
                     let key = d.servers[i].key.clone()
                     if !d.absent.contains(key) { d.absent.push(key.clone()) }
-                    for l in d.store.state.langs.clone() { if lang_uses_key(l, key) { d.store.send(.ServerDown(l.id.clone())) } }
-                    d.store.send(.Printed("${d.servers[i].name}: $why"))
+                    for l in d.store.state.langs.clone() { if lang_uses_key(l, key) { d.send(.ServerDown(l.id.clone())) } }
+                    d.send(.Printed("${d.servers[i].name}: $why"))
                 }
                 .Diagnosed { path, list } => {
                     let out: Vec<Diagnostic> = []
@@ -1251,25 +1250,25 @@ pub fn Driver.listen(mut d: Driver) -> bool needs { ts.Sys, std.sys.Fs, std.sys.
                         .Some(old) => old.to_owned() != out
                         .None => !out.is_empty()
                     }
-                    if changed { d.store.send(.Diagnosed { path: path.clone(), list: move out }) }
+                    if changed { d.send(.Diagnosed { path: path.clone(), list: move out }) }
                 }
-                .Completed { path, at, items } => d.store.send(.Completed { path: path.clone(), at, items: items.clone() })
-                .Defined(places) => d.store.send(.Defined(d.hits_at(places)))
-                .Declared { at, places, .. } => if !places.is_empty() { d.store.send(.Declared { at, place: "${d.store.state.relative(places[0].path)}:${places[0].from.0 + 1}" }) }
+                .Completed { path, at, items } => d.send(.Completed { path: path.clone(), at, items: items.clone() })
+                .Defined(places) => d.send(.Defined(d.hits_at(places)))
+                .Declared { at, places, .. } => if !places.is_empty() { d.send(.Declared { at, place: "${d.store.state.relative(places[0].path)}:${places[0].from.0 + 1}" }) }
                 .Peeked { path, line, unit } => d.show_peek(path, place(d.lines_of(path), (line, unit)))
                 .NoCalls => d.no_calls("the language server knows of no function here, or can't list calls")
                 .CallRoot(item) => {
                     let nodes = d.call_nodes([item.clone()])
-                    d.store.send(.CallRoot(nodes[0].clone()))
+                    d.send(.CallRoot(nodes[0].clone()))
                 }
-                .Called { id, items } => d.store.send(.Called { id, nodes: d.call_nodes(items) })
-                .Hovered { path, at, text } => d.store.send(.Hovered { path: path.clone(), at, lines: d.help_lines(path, text) })
+                .Called { id, items } => d.send(.Called { id, nodes: d.call_nodes(items) })
+                .Hovered { path, at, text } => d.send(.Hovered { path: path.clone(), at, lines: d.help_lines(path, text) })
                 .Listed { name, places } => {
                     let hits = d.hits_at(places)
-                    d.store.send(.Referred { name: name.clone(), hits })
+                    d.send(.Referred { name: name.clone(), hits })
                 }
                 .Edits(all) => d.apply(all)
-                .Refused(why) => d.store.send(.Printed("can't rename: $why"))
+                .Refused(why) => d.send(.Printed("can't rename: $why"))
                 .Reply(_) => ()
             }
         }
@@ -1302,7 +1301,7 @@ pub fn Driver.listen(mut d: Driver) -> bool needs { ts.Sys, std.sys.Fs, std.sys.
             }
             if ok && std.mem.replace(mut d.plan, .None) is .Some(p) { d.begin(p); return true }
             d.plan = .None
-            d.store.send(.Ended { ok, at: clock_text() })
+            d.send(.Ended { ok, at: clock_text() })
         }
     }
     any
@@ -1400,8 +1399,8 @@ priv fn Driver.hover_by_name(mut d: Driver, path: str, at: Pos, target: str, to:
     let out: Vec<HelpLine> = [HelpLine { text: code[0].clone(), code: true, spans: spans[0].clone() }]
     if from < to.line { out.push(HelpLine { text: "", code: false }) }
     for i in from..to.line { out.push(HelpLine { text: bare_comment(lines[i]), code: false }) }
-    d.store.send(.Declared { at, place: "${d.store.state.relative(target)}:${to.line + 1}" })
-    d.store.send(.Hovered { path: path.clone(), at, lines: out })
+    d.send(.Declared { at, place: "${d.store.state.relative(target)}:${to.line + 1}" })
+    d.send(.Hovered { path: path.clone(), at, lines: out })
 }
 
 priv fn is_comment(line: str) -> bool {
@@ -1429,13 +1428,13 @@ priv fn Driver.watch_mouse(mut d: Driver, mut m: Mouser, now_ns: u64) -> Option<
         m.told = at.0 < 0.0
         if d.store.state.rested is .Some(p) {
             let same = match word_under(d.store.state, at.0, at.1) { .Some((from, _)) => from == p, .None => false }
-            if same { m.told = true } else { d.store.send(.Unrest) }
+            if same { m.told = true } else { d.send(.Unrest) }
         }
     }
     if m.told { return .None }
     if now_ns - m.since < REST { return .Some(m.since + REST) }
     m.told = true
-    d.store.send(.Rest { x: at.0, y: at.1 })
+    d.send(.Rest { x: at.0, y: at.1 })
     .None
 }
 
@@ -1457,7 +1456,7 @@ priv fn Driver.watch_buttons(mut d: Driver, mut h: Hinter, scene: ui.Scene<Actio
         h.over = over
         h.since = now_ns
         h.told = over.is_none()
-        if d.store.state.tip is .Some(_) { d.store.send(.Tipped(.None)) }
+        if d.store.state.tip is .Some(_) { d.send(.Tipped(.None)) }
     }
     if h.told { return .None }
     if now_ns - h.since < REST && now_ns - h.shown > 300_000_000 { return .Some(h.since + REST) }
@@ -1468,7 +1467,7 @@ priv fn Driver.watch_buttons(mut d: Driver, mut h: Hinter, scene: ui.Scene<Actio
     for m in scene.slab.v.decl.marks {
         if m.node != node || m.value_len == 0 { continue }
         let from = m.value_at.to_u64()
-        d.store.send(.Tipped(.Some(Tip { text: std.text.from_utf8_lossy(scene.slab.v.decl.bytes.view_of()[from..from + m.value_len.to_u64()]), x: at.x, y: at.y, w: at.w, h: at.h })))
+        d.send(.Tipped(.Some(Tip { text: std.text.from_utf8_lossy(scene.slab.v.decl.bytes.view_of()[from..from + m.value_len.to_u64()]), x: at.x, y: at.y, w: at.w, h: at.h })))
         break
     }
     .None
@@ -1495,13 +1494,13 @@ priv fn Driver.show_peek(mut d: Driver, path: str, at: Pos) needs { ts.Sys, std.
     let spans: Vec<Vec<Span>> = match lang_for(d.store.state.langs, path) { .Some(l) => d.syntax.read(d.store.state.langs[l], lines, d.store.state.index).0, .None => [] }
     let out: Vec<HelpLine> = []
     for i in from..lesser(lines.len(), at.line + 200) { out.push(HelpLine { text: lines[i].clone(), code: true, spans: if i < spans.len() { spans[i].clone() } else { [] } }) }
-    d.store.send(.Peeked { path: path.clone(), at, from, lines: out })
+    d.send(.Peeked { path: path.clone(), at, from, lines: out })
 }
 
 priv fn Driver.no_calls(mut d: Driver, why: str) {
-    d.store.send(.CloseCalls)
+    d.send(.CloseCalls)
     d.store.state.show_console()
-    d.store.send(.Printed("no call hierarchy: $why"))
+    d.send(.Printed("no call hierarchy: $why"))
 }
 
 priv fn Driver.call_nodes(d: Driver, items: Vec<CallItem>) -> Vec<CallNode> needs { std.sys.Fs } {
@@ -1540,13 +1539,13 @@ priv fn Driver.apply(mut d: Driver, all: Vec<FileEdit>) needs { std.sys.Fs, std.
         let lines = d.lines_of(path)
         let edits: Vec<Edit> = []
         for e in all { if e.at.path == path { edits.push(Edit { from: place(lines, e.at.from), to: place(lines, e.at.to), text: e.text.clone() }) } }
-        if d.store.state.find_doc(path) is .Some(_) { d.store.send(.Edited { path: path.clone(), edits }); continue }
+        if d.store.state.find_doc(path) is .Some(_) { d.send(.Edited { path: path.clone(), edits }); continue }
         // Only files of this project: a server may name one in a library.
-        if !path.starts_with("${d.store.state.root}/") { d.store.send(.Printed("$path is outside the project, so it wasn't changed")); continue }
+        if !path.starts_with("${d.store.state.root}/") { d.send(.Printed("$path is outside the project, so it wasn't changed")); continue }
         let .Some(text) = (try std.sys.Fs.read_text(path)).ok() else { continue }
         let b = Buffer.from_text(text)
         b.replace_all(edits)
-        if (try std.sys.Fs.write_atomic(path, std.bytes.of_str(b.text()))) is .Err(e) { d.store.send(.Printed("can't save $path: ${e.kind}")) }
+        if (try std.sys.Fs.write_atomic(path, std.bytes.of_str(b.text()))) is .Err(e) { d.send(.Printed("can't save $path: ${e.kind}")) }
     }
     d.status()
 }
@@ -1703,10 +1702,10 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { std.sys.Stdio, ui.WindowHo
                         _ => ()
                     }
                     // A press or a key is an answer to what a button is.
-                    if !(msg is .Tick) { hinter.told = true; if d.store.state.tip is .Some(_) { d.store.send(.Tipped(.None)) } }
+                    if !(msg is .Tick) { hinter.told = true; if d.store.state.tip is .Some(_) { d.send(.Tipped(.None)) } }
                     if !(msg is .Tick | .TermInput { .. } | .TermWheel { .. }) { active = now() }
                     if msg is .TermInput { .. } { d.store.state.now = now(); typed = true }
-                    d.store.send(move msg)
+                    d.send(move msg)
                     d.settle(now())
                     keyed = keyed_view(d.store.state)
                     cmds.focus(keyed)
@@ -1771,7 +1770,7 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { std.sys.Stdio, ui.WindowHo
         d.clip = .None
         if d.want_paste {
             d.want_paste = false
-            if ui.engine.host_clipboard_read(host) is .Some(text) { d.store.send(.Pasted(text)) }
+            if ui.engine.host_clipboard_read(host) is .Some(text) { d.send(.Pasted(text)) }
         }
         if d.store.rev != drawn { r.invalidate(.Main) }
     }
@@ -1784,7 +1783,7 @@ priv fn step(mut d: Driver, text: str) needs { ts.Sys, std.sys.Env, std.sys.Unix
     let split = (try text.find(":")).ok()
     let name = if split is .Some(i) { text[0..i].clone() } else { text.clone() }
     let rest = if split is .Some(i) { text[i + 1..].clone() } else { "" }
-    if name == "open" { d.store.send(.Keep("${d.store.state.root}/$rest")); d.store.send(.OpenAt { path: "${d.store.state.root}/$rest", at: Pos {} }); return }
+    if name == "open" { d.send(.Keep("${d.store.state.root}/$rest")); d.send(.OpenAt { path: "${d.store.state.root}/$rest", at: Pos {} }); return }
     if name == "at" || name == "select" {
         let parts = rest.split(":")
         let line = (try std.text.parse_u64(parts[0])).ok() ?? 1
@@ -1792,7 +1791,7 @@ priv fn step(mut d: Driver, text: str) needs { ts.Sys, std.sys.Env, std.sys.Unix
         let i = d.store.state.active
         if i < d.store.state.docs.len() {
             let at = Pos { line: line.saturating_sub(1), col: col.saturating_sub(1) }
-            if name == "at" { d.store.send(.OpenAt { path: d.store.state.docs[i].path.clone(), at }) } else { d.store.state.docs[i].buffer.place(at, true); d.store.state.offer = d.store.state.is_prose() && d.store.state.docs[i].buffer.has_selection() }
+            if name == "at" { d.send(.OpenAt { path: d.store.state.docs[i].path.clone(), at }) } else { d.store.state.docs[i].buffer.place(at, true); d.store.state.offer = d.store.state.is_prose() && d.store.state.docs[i].buffer.has_selection() }
         }
         return
     }
@@ -1808,14 +1807,14 @@ priv fn step(mut d: Driver, text: str) needs { ts.Sys, std.sys.Env, std.sys.Unix
         for p in parts { to.push(((try std.text.parse_u64(p)).ok() ?? 0).to_f32()) }
         if to.len() != 3 || to[0].to_u64() >= d.store.state.terms.len() { say("$text: TERMINAL:X:Y"); return }
         let what: Hauled = .Term(d.store.state.terms[to[0].to_u64()].name.clone())
-        d.store.send(.Haul { what: what.clone(), press: .Down { clicks: 1, how: .Plain }, x: 0.0, y: 0.0 })
-        d.store.send(.Haul { what, press: .Drag, x: to[1], y: to[2] })
+        d.send(.Haul { what: what.clone(), press: .Down { clicks: 1, how: .Plain }, x: 0.0, y: 0.0 })
+        d.send(.Haul { what, press: .Drag, x: to[1], y: to[2] })
         return
     }
-    if name == "type" { for c in rest.chars() { d.store.send(.Text(std.text.from_scalar(c))) }; return }
-    if name == "compose" { d.store.send(.Compose { text: rest.clone(), caret: rest.len() }); return }
-    if name == "stage" { d.store.send(.StageFile("${d.store.state.root}/$rest")); return }
-    if name == "message" { d.store.send(.FocusOn(.Message)); d.store.send(.Text(rest)); return }
+    if name == "type" { for c in rest.chars() { d.send(.Text(std.text.from_scalar(c))) }; return }
+    if name == "compose" { d.send(.Compose { text: rest.clone(), caret: rest.len() }); return }
+    if name == "stage" { d.send(.StageFile("${d.store.state.root}/$rest")); return }
+    if name == "message" { d.send(.FocusOn(.Message)); d.send(.Text(rest)); return }
     if name == "expand" { for e in mut d.store.state.entries { e.open = true }; return }
     if name == "pause" {
         let until = now() + ((try std.num.parse_u64(rest)).ok() ?? 0) * 1_000_000
@@ -1831,39 +1830,39 @@ priv fn step(mut d: Driver, text: str) needs { ts.Sys, std.sys.Env, std.sys.Unix
         let i = (try std.num.parse_u64(rest)).ok() ?? 0
         if i >= d.store.state.twigs.len() { return }
         let t = d.store.state.twigs[i].clone()
-        d.store.send(press_of(d.store.state, t))
+        d.send(press_of(d.store.state, t))
         return
     }
-    if name == "pull" { d.store.send(.OpenPull((try std.num.parse_u64(rest)).ok() ?? 0)); return }
-    if name == "page" && !rest.is_empty() { d.store.send(.TurnPage(if rest == "talk" { .Talk } else if rest == "commits" { .Commits } else { .Files })); return }
-    if name == "say" { d.store.send(.FocusOn(.Talk)); d.store.send(.Text(rest)); return }
-    if name == "verdict" { d.store.send(.EndTalk(rest)); return }
-    if name == "answer" { d.store.send(.AnswerHere((try std.num.parse_u64(rest)).ok() ?? 0)); return }
-    if name == "merge" { d.store.send(.MergePull); d.store.send(.MergePull)
+    if name == "pull" { d.send(.OpenPull((try std.num.parse_u64(rest)).ok() ?? 0)); return }
+    if name == "page" && !rest.is_empty() { d.send(.TurnPage(if rest == "talk" { .Talk } else if rest == "commits" { .Commits } else { .Files })); return }
+    if name == "say" { d.send(.FocusOn(.Talk)); d.send(.Text(rest)); return }
+    if name == "verdict" { d.send(.EndTalk(rest)); return }
+    if name == "answer" { d.send(.AnswerHere((try std.num.parse_u64(rest)).ok() ?? 0)); return }
+    if name == "merge" { d.send(.MergePull); d.send(.MergePull)
         return
     }
-    if name == "tree" { d.store.send(.ScrollTree((try std.num.parse_f32(rest)).ok() ?? 0.0)); return }
-    if name == "scroll" { d.store.send(.Scroll((try std.num.parse_f32(rest)).ok() ?? 0.0)); return }
+    if name == "tree" { d.send(.ScrollTree((try std.num.parse_f32(rest)).ok() ?? 0.0)); return }
+    if name == "scroll" { d.send(.Scroll((try std.num.parse_f32(rest)).ok() ?? 0.0)); return }
     if name == "peek_at" || name == "peek_menu" || name == "peek_right" {
         // At a word of the peek on top.
         let where_: Option<(f32, f32)> = .None
         if d.store.state.peek is .Some(p) { for i in 0..p.lines.len() { if where_ is .None && (try p.lines[i].text.find(rest)).ok() is .Some(at) { where_ = .Some((PEEK_CODE + (display_col(p.lines[i].text, at).to_f32() + 0.5) * d.store.state.cell(), 8.0 + i.to_f32() * d.store.state.line_height() - p.scroll)) } } }
-        if where_ is .Some((x, y)) { d.store.send(.PeekPress { x, y, how: .Some(if name == "peek_menu" { .Menu } else if name == "peek_right" { .Context } else { .Plain }) }) } else { say("$text: no such word") }
+        if where_ is .Some((x, y)) { d.send(.PeekPress { x, y, how: .Some(if name == "peek_menu" { .Menu } else if name == "peek_right" { .Context } else { .Plain }) }) } else { say("$text: no such word") }
         return
     }
     if name == "right" {
         // The right button at LINE:COL of the front file, or at X:Y points of a page.
         let parts = rest.split(":")
         if d.store.state.on_page() && parts.len() == 2 {
-            d.store.send(.PressPage { press: .Down { clicks: 1, how: .Context }, x: (try std.num.parse_f32(parts[0])).ok() ?? 0.0, y: (try std.num.parse_f32(parts[1])).ok() ?? 0.0 })
+            d.send(.PressPage { press: .Down { clicks: 1, how: .Context }, x: (try std.num.parse_f32(parts[0])).ok() ?? 0.0, y: (try std.num.parse_f32(parts[1])).ok() ?? 0.0 })
             return
         }
         let at = Pos { line: ((try std.text.parse_u64(parts[0])).ok() ?? 1).saturating_sub(1), col: if parts.len() > 1 { ((try std.text.parse_u64(parts[1])).ok() ?? 1).saturating_sub(1) } else { 0 } }
         if d.store.state.doc() is .Some(f) {
             let x = d.store.state.gutter() + at.col.to_f32() * d.store.state.cell()
             let y = (f.row_of(at.line).to_f32() + 0.5) * d.store.state.line_height() - f.scroll
-            d.store.send(.Editor { press: .Down { clicks: 1, how: .Context }, x, y })
-            d.store.send(.Editor { press: .Up, x, y })
+            d.send(.Editor { press: .Down { clicks: 1, how: .Context }, x, y })
+            d.send(.Editor { press: .Up, x, y })
         }
         return
     }
@@ -1888,9 +1887,9 @@ priv fn step(mut d: Driver, text: str) needs { ts.Sys, std.sys.Env, std.sys.Unix
             }
         }
         if ends.len() < 2 { say("$text: no such line"); return }
-        d.store.send(.ReviewPress { press: .Down { clicks: 1, how: .Plain }, x: ends[0].0, y: ends[0].1 })
-        d.store.send(.ReviewPress { press: .Drag, x: ends[1].0, y: ends[1].1 })
-        d.store.send(.ReviewPress { press: .Up, x: ends[1].0, y: ends[1].1 })
+        d.send(.ReviewPress { press: .Down { clicks: 1, how: .Plain }, x: ends[0].0, y: ends[0].1 })
+        d.send(.ReviewPress { press: .Drag, x: ends[1].0, y: ends[1].1 })
+        d.send(.ReviewPress { press: .Up, x: ends[1].0, y: ends[1].1 })
         return
     }
     if name == "review_right" || name == "point" || name == "press" || name == "jump" || name == "rest" {
@@ -1913,12 +1912,12 @@ priv fn step(mut d: Driver, text: str) needs { ts.Sys, std.sys.Env, std.sys.Unix
             }
         }
         let .Some((x, y)) = where_ else { say("$text: no such line"); return }
-        if name == "rest" { d.store.send(.Rest { x, y }) } else { d.store.send(.ReviewPress { x, y, press: .Down { clicks: 1, how: if name == "review_right" { .Context } else if name == "press" { .Menu } else if name == "jump" { .Jump } else { .Plain } } }) }
+        if name == "rest" { d.send(.Rest { x, y }) } else { d.send(.ReviewPress { x, y, press: .Down { clicks: 1, how: if name == "review_right" { .Context } else if name == "press" { .Menu } else if name == "jump" { .Jump } else { .Plain } } }) }
         return
     }
     let known = commands()
     match known.find_index({ c => c.name == name }) {
-        .Some(i) => d.store.send(.Command(known[i].cmd))
+        .Some(i) => d.send(.Command(known[i].cmd))
         .None => if !name.is_empty() { say("no command named $name") }
     }
 }

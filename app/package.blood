@@ -6,7 +6,7 @@ Package {
     // For `std.os.Libc`, which `ycode hold` reads terminals with: there is no C here.
     ffi: Ffi { symbols: [] }
     deps: [
-        Dep { name: "tca", source: .Git { url: "https://github.com/uhvesta/tca-blood.git", rev: "413bfe8c911a24a7dd4b8b0c22a9a87cc5a679c9" } }
+        Dep { name: "tca", source: .Git { url: "https://github.com/uhvesta/tca-blood-v2.git", rev: "51cdb8a9e6ff871ea735c1467b365cdfc920fbc5" } }
         Dep { name: "ts", source: .Workspace, allow_ffi: true }
         Dep { name: "hold", source: .Workspace, allow_ffi: true }
         Dep { name: "pty", source: .Blood, allow_ffi: true }

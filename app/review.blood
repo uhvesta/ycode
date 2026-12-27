@@ -3,7 +3,7 @@ namespace ycode
 
 /// Shows a review's files, keeping the comments and the place of the one before if it compared
 /// the same thing.
-priv fn take_review(mut s: State, move source: Source, move files: Vec<FileDiff>, raw: str, mut fx: tca.Effect<Action, Request>) {
+priv fn take_review(mut s: State, move source: Source, move files: Vec<FileDiff>, raw: str, mut fx: tca.Effect<Action, Request, Slot>) {
     let lh = s.line_height()
     let old = std.mem.replace(mut s.review, .None)
     let r = Review { source: move source, files: move files, raw: raw.clone(), waiting: false }
@@ -76,7 +76,7 @@ priv fn show_twigs(mut s: State) {
 }
 
 /// Shows a file, from its first change on.
-priv fn show_alone(mut s: State, f: u64, mut fx: tca.Effect<Action, Request>) {
+priv fn show_alone(mut s: State, f: u64, mut fx: tca.Effect<Action, Request, Slot>) {
     let n = match s.review { .Some(r) => r.files.len(), .None => 0 }
     if f >= n { regrow(mut s); return }
     drop_cards(mut s)
@@ -139,7 +139,7 @@ pub fn greater_f(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
 priv fn drafting(s: State) -> bool { match s.review { .Some(r) => r.draft is .Some(_), .None => false } }
 
 /// Shows a file, as a press on it asks for.
-priv fn show_file(mut s: State, f: u64, mut fx: tca.Effect<Action, Request>) {
+priv fn show_file(mut s: State, f: u64, mut fx: tca.Effect<Action, Request, Slot>) {
     if s.review is .None { return }
     turn_page(mut s, .Files)
     s.focus = .Editor
@@ -180,7 +180,7 @@ priv fn next_change(mut s: State, down: bool) {
 }
 
 /// Text typed over the review: into the comment, or a key of its own.
-priv fn review_typed(mut s: State, text: str, mut fx: tca.Effect<Action, Request>) {
+priv fn review_typed(mut s: State, text: str, mut fx: tca.Effect<Action, Request, Slot>) {
     if drafting(s) {
         rework(mut s) { mut r => if r.draft is .Some(d) { r.draft = .Some("$d$text") } }
         show_selected(mut s)
@@ -207,7 +207,7 @@ priv fn review_typed(mut s: State, text: str, mut fx: tca.Effect<Action, Request
 }
 
 /// Ticks the file on show as read, or takes that back.
-priv fn mark_viewed(mut s: State, mut fx: tca.Effect<Action, Request>) {
+priv fn mark_viewed(mut s: State, mut fx: tca.Effect<Action, Request, Slot>) {
     let done: Option<(str, bool)> = .None
     change(mut s.review) { mut r =>
         if r.file >= r.files.len() { return }
@@ -231,7 +231,7 @@ priv fn answer_here(mut s: State, id: u64) {
 }
 
 /// Takes the comment in, or drops it.
-priv fn finish_draft(mut s: State, keep: bool, mut fx: tca.Effect<Action, Request>) {
+priv fn finish_draft(mut s: State, keep: bool, mut fx: tca.Effect<Action, Request, Slot>) {
     let made: Option<Note> = .None
     let answer: Option<(u64, str)> = .None
     rework(mut s) { mut r =>
@@ -255,11 +255,11 @@ priv fn finish_draft(mut s: State, keep: bool, mut fx: tca.Effect<Action, Reques
 }
 
 /// Saves the comments of a review that is no pull request.
-priv fn keep_notes(s: State, mut fx: tca.Effect<Action, Request>) {
+priv fn keep_notes(s: State, mut fx: tca.Effect<Action, Request, Slot>) {
     if s.review is .Some(r) && !(r.source is .Pull(_)) { fx.run(.KeepLoose { of: r.key(), notes: r.notes.clone() }) }
 }
 
-priv fn press_review(mut s: State, press: Press, x: f32, y: f32, mut fx: tca.Effect<Action, Request>) {
+priv fn press_review(mut s: State, press: Press, x: f32, y: f32, mut fx: tca.Effect<Action, Request, Slot>) {
     match press {
         .Drag => if s.dragging { drag_pick(mut s, x, y) }
         .Up => {
@@ -271,7 +271,7 @@ priv fn press_review(mut s: State, press: Press, x: f32, y: f32, mut fx: tca.Eff
     }
 }
 
-priv fn press_down(mut s: State, x: f32, y: f32, clicks: u32, how: Click, mut fx: tca.Effect<Action, Request>) {
+priv fn press_down(mut s: State, x: f32, y: f32, clicks: u32, how: Click, mut fx: tca.Effect<Action, Request, Slot>) {
     s.focus = .Editor
     s.offer = false
     drop_cards(mut s)
@@ -312,7 +312,7 @@ priv fn press_down(mut s: State, x: f32, y: f32, clicks: u32, how: Click, mut fx
 }
 
 /// Runs a command over the review. False if it is one that works the same everywhere.
-priv fn review_command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request>) -> bool {
+priv fn review_command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request, Slot>) -> bool {
     let h = s.editor_height()
     match cmd {
         .Go { how, extend } => {
@@ -392,7 +392,7 @@ priv fn close_review(mut s: State) {
 }
 
 /// The comments, for the host's session or the clipboard.
-priv fn hand_over(s: State, mut fx: tca.Effect<Action, Request>) {
+priv fn hand_over(s: State, mut fx: tca.Effect<Action, Request, Slot>) {
     if s.pull() is .Some(p) { fx.run(.HandOver(pull_text(p, false))); return }
     if s.review is .Some(r) && !r.notes.is_empty() { fx.run(.HandOver(r.markdown())) }
 }
@@ -428,7 +428,7 @@ pub fn State.staged(s: State) -> Vec<str> {
     out
 }
 
-priv fn commit(mut s: State, mut fx: tca.Effect<Action, Request>) {
+priv fn commit(mut s: State, mut fx: tca.Effect<Action, Request, Slot>) {
     let message = s.message.trim().clone()
     let paths = s.staged()
     if message.is_empty() || paths.is_empty() { return }
