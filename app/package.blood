@@ -7,7 +7,7 @@ Package {
     ffi: Ffi { symbols: [] }
     deps: [
         Dep { name: "tca", source: .Git { url: "https://github.com/uhvesta/tca-blood-v2.git", rev: "51cdb8a9e6ff871ea735c1467b365cdfc920fbc5" } }
-        Dep { name: "ts", source: .Git { url: "https://github.com/uhvesta/ts-blood.git", rev: "c014a1f93f0d44530c3820ab47ead0192a4468fc" }, allow_ffi: true }
+        Dep { name: "ts", source: .Git { url: "https://github.com/uhvesta/ts-blood.git", rev: "e688e04d44e9d5aaf478402b2e8b5df3b5d29b75" }, allow_ffi: true }
         Dep { name: "lsp", source: .Git { url: "https://github.com/uhvesta/lsp-client-blood.git", rev: "00ac26b9df8e697ba1c6fbcbe37f43a3eff9019d" }, caps: [.Process] }
         Dep { name: "hold", source: .Workspace, allow_ffi: true }
         Dep { name: "pty", source: .Blood, allow_ffi: true }

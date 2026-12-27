@@ -350,6 +350,8 @@ pub fn Driver.work(mut d: Driver, until: u64) needs { std.sys.Net, std.sys.Env, 
     if d.recolour && left == 0 {
         // Now that every name is known, the open files can be coloured right.
         d.recolour = false
+        d.crew.trim()
+        ts.trim()
         d.colour_all()
     }
 }
@@ -1775,7 +1777,7 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { std.sys.Stdio, ui.WindowHo
         let works = d.has_work()
         if worked && !works { quiet = .Some(now() + SETTLED) }
         worked = works
-        if !works && quiet is .Some(at) && now() >= at { quiet = .None; d.remember_symbols(); d.store.state.index.trim(); ts.tidy() }
+        if !works && quiet is .Some(at) && now() >= at { quiet = .None; d.remember_symbols(); d.store.state.index.trim(); d.syntax.trim(); d.crew.trim(); ts.trim(); ts.tidy() }
         if moving is .Some(at) && now() >= at + STILL { moving = .None; flow = 0; ts.keep_frames(2, true) }
         look = d.watch_mouse(mut mouser, now())
         if move r.take_slot(0) is .Some(lw) {

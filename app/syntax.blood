@@ -222,6 +222,16 @@ pub struct Syntax {
 
 pub fn Syntax.held_count(x: Syntax) -> u64 { x.held.len() }
 
+/// Releases high-water-mark scratch buffers once the editor is idle; keystrokes regrow them only
+/// to the small changed-window size they actually need.
+pub fn Syntax.trim(mut x: Syntax) {
+    x.buf = std.bytes.Bytes.new()
+    x.toks = []
+    x.cap_raw = []
+    x.caps = []
+    x.raw_syms = []
+}
+
 /// New colours and symbols for rows `from..to`, which stand where `from..old_to` did.
 @derive(Eq, Show)
 pub struct Paint { pub from: u64, pub to: u64, pub old_to: u64, pub spans: Vec<Vec<Span>>, pub symbols: Vec<Symbol>, pub guess: Option<Guess> = .None }
@@ -761,7 +771,14 @@ priv fn Syntax.paint(mut x: Syntax, lang: Lang, mut doc: HeldDoc, lines: Vec<str
         let start = doc.starts[i] - base
         let n = lines[i].len()
         if n == 0 { spans.push([]); continue }
-        let row = Vec.with_capacity<Span>(8)
+        // Count exact runs in L1 cache so each row allocates exact capacity (no wasted slots, no realloc).
+        let count: u64 = 1
+        let prev = toks[start]
+        for k in 1..n {
+            let cur = toks[start + k]
+            if cur != prev { count += 1; prev = cur }
+        }
+        let row = Vec.with_capacity<Span>(count)
         let a: u64 = 0
         while a < n {
             let tok = toks[start + a]

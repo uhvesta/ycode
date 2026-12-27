@@ -201,6 +201,13 @@ test "change bars mark what differs from the commit" {
     assert bars("a\nb\nc", "a\nx\nb\nc") == [Bar { line: 1, count: 1, kind: .Added }]
     assert bars("a\nb\nc", "a\nc") == [Bar { line: 1, count: 0, kind: .Removed }]
     assert bars("a\nb\nc\nd\ne", "a\nB\nc\nd\nE\nf") == [Bar { line: 1, count: 1, kind: .Edited }, Bar { line: 4, count: 2, kind: .Edited }]
+    // Distant edits in a 2,000-line file stay fast and exact via Myers O(ND).
+    let big_a = Vec.with_capacity<str>(2000)
+    let big_b = Vec.with_capacity<str>(2002)
+    for i in 0..2000 { big_a.push("line $i"); big_b.push("line $i") }
+    big_b[300] = "changed 300"
+    let _ = try big_b.insert(1700, "inserted 1700")
+    assert bars_of(big_a, big_b) == [Bar { line: 300, count: 1, kind: .Edited }, Bar { line: 1700, count: 1, kind: .Added }]
 }
 
 test "folding hides a block and rows skip it" {

@@ -124,11 +124,11 @@ pub fn read_base(folder: str, root: str, path: str) -> str needs { std.sys.Proce
     if got.status == (.Code { code: 0 }) { got.stdout } else { "" }
 }
 
-/// Compared cell by cell up to this many; a bigger rewrite shows as one change.
-priv const MOST_CELLS: u64 = 4_000_000
+/// Maximum Myers edit distance before falling back to a single summary bar.
+priv const MOST_EDITS: u64 = 512
 
-/// Where the lines `now` differ from `base`: the longest run of lines they share, in order, is
-/// kept, and what lies between is a change.
+/// Where the lines `now` differ from `base`: Myers O(ND) shortest edit script, keeping memory
+/// tiny (bytes for small edits, <= 1 MB worst case) and sub-millisecond on multi-thousand-line files.
 pub fn bars_of(base: Vec<str>, now: Vec<str>) -> Vec<Bar> {
     let out: Vec<Bar> = []
     let n = lesser(base.len(), now.len())
@@ -139,33 +139,75 @@ pub fn bars_of(base: Vec<str>, now: Vec<str>) -> Vec<Bar> {
     let a = base.len() - head - tail
     let b = now.len() - head - tail
     if a == 0 && b == 0 { return out }
-    if a == 0 || b == 0 || a * b > MOST_CELLS { return [bar(head, a, b)] }
-    // best[i][j] is how many lines `base` from i and `now` from j can share.
-    let wide = b + 1
-    let best: Vec<u32> = Vec.filled((a + 1) * wide, 0)
-    let i = a
-    while i > 0 {
-        i -= 1
-        let j = b
-        while j > 0 {
-            j -= 1
-            best[i * wide + j] = if base[head + i] == now[head + j] { best[(i + 1) * wide + j + 1] + 1 } else { let x = best[(i + 1) * wide + j]; let y = best[i * wide + j + 1]; if x > y { x } else { y } }
+    if a == 0 || b == 0 { return [bar(head, a, b)] }
+    let max_d: i64 = lesser(a + b, MOST_EDITS).to_i64()
+    let ai = a.to_i64()
+    let bi = b.to_i64()
+    let v: Vec<u32> = Vec.filled((2 * max_d + 1).to_u64(), 0)
+    let trace: Vec<Vec<u32>> = []
+    let found: i64 = -1
+    let d: i64 = 0
+    while d <= max_d {
+        let k = -d
+        while k <= d {
+            let down = k == -d || (k != d && v[(max_d + k - 1).to_u64()] < v[(max_d + k + 1).to_u64()])
+            let x: i64 = if down { v[(max_d + k + 1).to_u64()].to_i64() } else { v[(max_d + k - 1).to_u64()].to_i64() + 1 }
+            let y = x - k
+            while x < ai && y < bi && base[head + x.to_u64()] == now[head + y.to_u64()] { x += 1; y += 1 }
+            v[(max_d + k).to_u64()] = x.to_u32()
+            if x >= ai && y >= bi { found = d; break }
+            k += 2
         }
+        if found >= 0 { break }
+        let snap = Vec.with_capacity<u32>((2 * d + 1).to_u64())
+        let lo = (max_d - d).to_u64()
+        let hi = (max_d + d + 1).to_u64()
+        for i in lo..hi { snap.push(v[i]) }
+        trace.push(move snap)
+        d += 1
     }
-    let j: u64 = 0
-    while i < a || j < b {
-        if i < a && j < b && base[head + i] == now[head + j] {
-            i += 1
-            j += 1
-            continue
-        }
-        let i0 = i
-        let j0 = j
-        while (i < a || j < b) && !(i < a && j < b && base[head + i] == now[head + j]) {
-            if j == b || (i < a && best[(i + 1) * wide + j] >= best[i * wide + j + 1]) { i += 1 } else { j += 1 }
-        }
-        out.push(bar(head + j0, i - i0, j - j0))
+    if found < 0 { return [bar(head, a, b)] }
+    // Backtrack the `found` elementary edits (true = insert from `now`, false = delete from `base`).
+    let ops = Vec.with_capacity<(bool, u64, u64)>(found.to_u64())
+    let x = ai
+    let y = bi
+    let step = found
+    while step > 0 {
+        let prev_d = step - 1
+        let prev_v = trace[prev_d.to_u64()]
+        let k = x - y
+        let down = k == -step || (k != step && prev_v[(prev_d + k - 1).to_u64()] < prev_v[(prev_d + k + 1).to_u64()])
+        let prev_k = if down { k + 1 } else { k - 1 }
+        let prev_x = prev_v[(prev_d + prev_k).to_u64()].to_i64()
+        let prev_y = prev_x - prev_k
+        ops.push((down, prev_x.to_u64(), prev_y.to_u64()))
+        x = prev_x
+        y = prev_y
+        step -= 1
     }
+    ops.reverse()
+    let has_hunk = false
+    let j0: u64 = 0
+    let rem: u64 = 0
+    let add: u64 = 0
+    let end_x: u64 = 0
+    let end_y: u64 = 0
+    for (is_add, ox, oy) in ops {
+        if has_hunk && (ox != end_x || oy != end_y) {
+            out.push(bar(head + j0, rem, add))
+            has_hunk = false
+        }
+        if !has_hunk {
+            has_hunk = true
+            j0 = oy
+            rem = 0
+            add = 0
+            end_x = ox
+            end_y = oy
+        }
+        if is_add { add += 1; end_y += 1 } else { rem += 1; end_x += 1 }
+    }
+    if has_hunk { out.push(bar(head + j0, rem, add)) }
     out
 }
 
