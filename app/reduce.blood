@@ -29,8 +29,29 @@ priv fn fit_review(mut s: State) {
 priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Action, Request, Slot>) {
     if chord(mut s, action, mut fx) { return }
     match move action {
-        .Command(cmd) => { s.offer = false; if s.crumbs is .Some(_) && crumb_command(mut s, cmd, mut fx) { return }; if peek_command(mut s, cmd, mut fx) { return }; if !pull_command_in(mut s, cmd, mut fx) && !(s.in_review() && s.focus is .Editor && s.palette is .None && s.menu is .None && review_command(mut s, cmd, mut fx)) && !remark_command(mut s, cmd, mut fx) && !term_command(mut s, cmd, mut fx) { command(mut s, cmd, mut fx) } }
-        .Text(text) => { s.composing = .None; s.offer = false; if s.crumbs is .Some(_) { sift_crumbs(mut s, .Some(text)); return }; typed(mut s, text, mut fx) }
+        .Command(cmd) => {
+            s.offer = false
+            if s.confirm_close_term is .Some(name) {
+                let target = name.clone()
+                s.confirm_close_term = .None
+                if cmd is .CloseTab | .Newline { fx.send(.CloseTerm(target)); return }
+                if cmd is .Escape { return }
+            }
+            if s.crumbs is .Some(_) && crumb_command(mut s, cmd, mut fx) { return }
+            if peek_command(mut s, cmd, mut fx) { return }
+            if !pull_command_in(mut s, cmd, mut fx) && !(s.in_review() && s.focus is .Editor && s.palette is .None && s.menu is .None && review_command(mut s, cmd, mut fx)) && !remark_command(mut s, cmd, mut fx) && !term_command(mut s, cmd, mut fx) { command(mut s, cmd, mut fx) }
+        }
+        .Text(text) => {
+            s.composing = .None
+            s.offer = false
+            if s.confirm_close_term is .Some(name) {
+                let target = name.clone()
+                if text == "y" || text == "Y" { s.confirm_close_term = .None; fx.send(.CloseTerm(target)) } else if text == "n" || text == "N" { s.confirm_close_term = .None }
+                return
+            }
+            if s.crumbs is .Some(_) { sift_crumbs(mut s, .Some(text)); return }
+            typed(mut s, text, mut fx)
+        }
         .Compose { text, caret } => {
             // It replaces a selection, as typing would.
             if !text.is_empty() && s.active < s.docs.len() && s.docs[s.active].buffer.has_selection() { edit(mut s, mut fx) { mut b => b.each { mut b => b.insert("") } } }
@@ -46,6 +67,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         .TermsSaved(list) => { s.saved_terms = list; if s.palette is .Some(p) && p.mode is .Terminals { refill(mut s) } }
         .TermWish { host, wish } => if wish.folder { fx.run(.Window { host, path: wish.path.clone() }) } else { fx.run(.TermFile { host, path: wish.path.clone(), at: Pos { line: wish.line.saturating_sub(1), col: wish.col.saturating_sub(1) } }) }
         .TermInput { name, input } => {
+            if s.confirm_close_term is .Some(_) { return }
             let .Some(i) = s.term(name) else { return }
             if input is .PointerDown { .. } { show_term(mut s, name) }
             act(mut s, i, input, mut fx)
@@ -75,7 +97,14 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             .Up => s.held = .None
         }
         .Haul { what, press, x, y } => haul(mut s, what, press, x, y, mut fx)
-        .CloseTerm(name) => fx.run(.TermEnd(name))
+        .CloseTerm(name) => {
+            if s.confirm_close_term == .Some(name.clone()) { s.confirm_close_term = .None }
+            fx.run(.TermEnd(name))
+        }
+        .ConfirmCloseTerm(yes) => {
+            let pending = std.mem.replace(mut s.confirm_close_term, .None)
+            if yes { if pending is .Some(name) { fx.send(.CloseTerm(name)) } }
+        }
         .NewTerm(side) => fx.run(.TermNew { place: Dock { side }, host: "", cwd: "" })
         .SplitTerm(side) => split_term(mut s, side, side, mut fx)
         .ShowTab(tab) => show_tab(mut s, tab, mut fx)
@@ -152,7 +181,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             .Some(i) => s.docs[i].passing = false
             .None => if !s.keeps.contains(path) { s.keeps.push(path) }
         }
-        .CloseTab(i) => close(mut s, i, mut fx)
+        .CloseTab(i) => close(mut s, i, true, mut fx)
         .SelectEntry(i) => {
             if i >= s.entries.len() { return }
             if s.entries[i].is_dir {
@@ -768,18 +797,43 @@ priv fn without(lines: Vec<u64>, placed: Vec<(u64, str)>, by: str) -> (Vec<u64>,
 }
 
 /// Closes a tab, saving it first so no edit is lost.
-priv fn close(mut s: State, i: u64, mut fx: tca.Effect<Action, Request, Slot>) {
+priv fn close(mut s: State, i: u64, record: bool, mut fx: tca.Effect<Action, Request, Slot>) {
     if i < s.docs.len() && s.docs[i].buffer.is_dirty() {
         fx.run(.Save { path: s.docs[i].path.clone(), text: s.docs[i].buffer.text(), rev: s.docs[i].buffer.rev })
     }
     if i < s.docs.len() {
         let path = s.docs[i].path.clone()
+        let at = s.docs[i].buffer.cursor
         s.parked.retain { p => p.path != path }
-        if !s.docs[i].breakpoints.is_empty() { s.parked.push(Parked { path, lines: s.docs[i].breakpoints.clone(), placed: s.docs[i].placed.clone() }) }
+        if !s.docs[i].breakpoints.is_empty() { s.parked.push(Parked { path: path.clone(), lines: s.docs[i].breakpoints.clone(), placed: s.docs[i].placed.clone() }) }
+        if record {
+            s.closed.retain { c => !(c is .Doc { path: p, .. } && p == path) }
+            s.closed.push(.Doc { path, at })
+            if s.closed.len() > 50 { let _ = try s.closed.remove(0) }
+        }
     }
     if s.docs.try_remove(i) is .None { return }
     if s.active > i || s.active >= s.docs.len() { s.active = s.active.saturating_sub(1) }
     s.completion = .None
+}
+
+/// Restores the most recently closed tab or terminal.
+priv fn reopen_closed(mut s: State, mut fx: tca.Effect<Action, Request, Slot>) {
+    while s.closed.try_pop() is .Some(item) {
+        match move item {
+            .Doc { path, at } => {
+                if s.find_doc(path) is .Some(_) { continue }
+                if !s.keeps.contains(path) { s.keeps.push(path.clone()) }
+                open(mut s, path, .Some(at), mut fx)
+                return
+            }
+            .Term(name) => {
+                if s.term(name) is .Some(_) { continue }
+                fx.run(.TermResume(name))
+                return
+            }
+        }
+    }
 }
 
 /// Shows a file, asking the driver for it when no tab has it yet.
@@ -815,7 +869,7 @@ priv fn loaded(mut s: State, path: str, text: str, mut fx: tca.Effect<Action, Re
         let last = s.docs.len()
         if passing && s.docs.find_index({ d => d.is_passing() }) is .Some(i) {
             last = i
-            close(mut s, i, mut fx)
+            close(mut s, i, false, mut fx)
         }
         let _ = try s.docs.insert(last, move doc)
         // Its breakpoints come back with it, but for those past its end.
@@ -2027,7 +2081,8 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request, Slot
         }
         .Back => travel(mut s, false, mut fx)
         .Forward => travel(mut s, true, mut fx)
-        .CloseTab => close(mut s, s.active, mut fx)
+        .CloseTab => close(mut s, s.active, true, mut fx)
+        .ReopenClosed => reopen_closed(mut s, mut fx)
         .NextTab => if has_doc { activate(mut s, (s.active + 1) % s.docs.len()) }
         .PrevTab => if has_doc { activate(mut s, (s.active + s.docs.len() - 1) % s.docs.len()) }
         .Reveal => reveal(mut s)

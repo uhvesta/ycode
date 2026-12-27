@@ -480,6 +480,10 @@ pub fn drop_term(mut s: State, name: str) {
     // The one under it takes its place at the top of the column.
     leave_column(mut s, i)
     let _ = try s.terms.remove(i)
+    if s.confirm_close_term == .Some(name.clone()) { s.confirm_close_term = .None }
+    s.closed.retain { c => !(c is .Term(n) && n == name) }
+    s.closed.push(.Term(name.clone()))
+    if s.closed.len() > 50 { let _ = try s.closed.remove(0) }
     if had { s.focus = if s.front_term(side) is .None { .Editor } else { .Terminal(side) } }
 }
 
@@ -558,7 +562,15 @@ pub fn term_command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request, 
             s.terms[i].pane.clear_scrollback()
             fx.run(.TermSend { name: s.terms[i].name.clone(), bytes: [12] })
         }
-        .CloseTab => fx.send(.CloseTerm(s.terms[i].name.clone()))
+        .CloseTab => {
+            let name = s.terms[i].name.clone()
+            if s.confirm_close_term == .Some(name.clone()) {
+                s.confirm_close_term = .None
+                fx.send(.CloseTerm(name))
+            } else {
+                s.confirm_close_term = .Some(name)
+            }
+        }
         .NextTab | .PrevTab => {
             let here = s.groups(side)
             let at = here.find_index({ k => s.terms[k].group == s.terms[i].group }) ?? 0

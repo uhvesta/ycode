@@ -34,6 +34,7 @@ pub enum Cmd {
     Back
     Forward
     CloseTab
+    ReopenClosed
     NextTab
     PrevTab
     Reveal
@@ -172,7 +173,7 @@ pub fn commands() -> Vec<Command> {
         ("fold", "Fold", .Fold), ("unfold", "Unfold", .Unfold), ("fold_all", "Fold Methods & Functions", .FoldAll), ("unfold_all", "Unfold All", .UnfoldAll),
         ("caret_up", "Add Caret Above", .CaretUp), ("caret_down", "Add Caret Below", .CaretDown), ("next_occurrence", "Select Next Occurrence", .NextOccurrence),
         ("references", "Find References", .References), ("rename", "Rename…", .Rename), ("back", "Go Back", .Back),
-        ("forward", "Go Forward", .Forward), ("close_tab", "Close Tab", .CloseTab), ("next_tab", "Show Next Tab", .NextTab),
+        ("forward", "Go Forward", .Forward), ("close_tab", "Close Tab", .CloseTab), ("reopen_closed", "Reopen Closed Tab or Terminal", .ReopenClosed), ("next_tab", "Show Next Tab", .NextTab),
         ("prev_tab", "Show Previous Tab", .PrevTab), ("reveal", "Reveal in Project Navigator", .Reveal), ("save", "Save", .Save), ("quit", "Quit", .Quit),
         ("breakpoint", "Toggle Breakpoint at Current Line", .Breakpoint), ("bookmark", "Toggle Bookmark at Current Line", .Bookmark),
         ("undo", "Undo", .Undo), ("redo", "Redo", .Redo), ("select_all", "Select All", .SelectAll), ("copy", "Copy", .Copy), ("cut", "Cut", .Cut),

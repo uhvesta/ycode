@@ -2489,3 +2489,40 @@ test "inlay hints load lazily for visible lines, toggle, cycle error levels, and
     send(mut st, .Command(.ToggleInlayHints))
     assert st.state.show_hints
 }
+
+test "Cmd+W asks before closing terminals and Cmd+Shift+T restores closed tabs and terminals" {
+    let st = opened("one\ntwo\nthree")
+    send(mut st, .Keep("/demo/a.txt"))
+    st.state.docs[0].buffer.place(Pos { line: 2, col: 3 }, false)
+    send(mut st, .Loaded { path: "/demo/b.txt", text: "second" })
+    while st.next_request(0) is .Some(_) {}
+    // Closing the active tab records it in `closed` without quitting.
+    send(mut st, .Command(.CloseTab))
+    assert st.state.docs.len() == 1 && st.state.closed == [.Doc { path: "/demo/b.txt", at: Pos { line: 0, col: 0 } }]
+    // Open a terminal, focus it, and press Cmd+W: asks for confirmation instead of ending immediately.
+    send(mut st, .Resize { w: 1400.0, h: 900.0, scale: 2.0 })
+    send(mut st, .TermOpened { name: "t1", place: Dock {}, host: "", title: "zsh", cwd: "/demo", front: true })
+    while st.next_request(0) is .Some(_) {}
+    send(mut st, .Command(.CloseTab))
+    assert st.state.confirm_close_term == .Some("t1")
+    assert st.next_request(0) is .None
+    // Escape cancels confirmation cleanly.
+    send(mut st, .Command(.Escape))
+    assert st.state.confirm_close_term is .None && st.next_request(0) is .None
+    // Second Cmd+W asks again, and pressing Enter confirms and emits TermEnd.
+    send(mut st, .Command(.CloseTab))
+    assert st.state.confirm_close_term == .Some("t1")
+    send(mut st, .Command(.Newline))
+    assert st.state.confirm_close_term is .None
+    assert st.next_request(0) == .Some(.TermEnd("t1"))
+    // When the session ends, it is recorded on top of the closed stack.
+    send(mut st, .TermOver("t1"))
+    assert st.state.closed.len() == 2 && st.state.closed[1] == .Term("t1")
+    // Cmd+Shift+T restores the terminal first (LIFO), then the previously closed tab.
+    send(mut st, .Command(.ReopenClosed))
+    assert st.next_request(0) == .Some(.TermResume("t1"))
+    while st.next_request(0) is .Some(_) {}
+    send(mut st, .Command(.ReopenClosed))
+    assert st.state.keeps.contains("/demo/b.txt")
+    assert st.next_request(0) == .Some(.Load("/demo/b.txt"))
+}

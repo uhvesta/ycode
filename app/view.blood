@@ -49,13 +49,14 @@ pub fn draw(s: State, mut v: ui.View<Action>) {
         if !s.notice.is_empty() { notice(s, c, mut v) }
         if s.sheet is .Some(p) { sheet_card(s, c, p, mut v) }
         if s.palette is .Some(p) { palette(s, c, p, mut v) }
+        if s.confirm_close_term is .Some(name) { confirm_close_term_card(s, c, name, mut v) }
         if s.tip is .Some(t) { tip_card(s, c, t, mut v) }
     }
 }
 
 /// The shape of the pointer at a place in the window.
 pub fn State.pointer_at(s: State, x: f32, y: f32) -> ui.PointerCursor {
-    if s.palette is .Some(_) || s.sheet is .Some(_) || s.completion is .Some(_) || s.menu is .Some(_) || s.peek is .Some(_) || s.crumbs is .Some(_) { return .Default }
+    if s.palette is .Some(_) || s.sheet is .Some(_) || s.completion is .Some(_) || s.menu is .Some(_) || s.peek is .Some(_) || s.crumbs is .Some(_) || s.confirm_close_term is .Some(_) { return .Default }
     let left = if s.show_navigator { s.nav_width } else { 0.0 }
     let right = left + s.editor_width()
     // What is being dragged keeps its shape wherever the hand goes.

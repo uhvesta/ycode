@@ -432,6 +432,40 @@ pub fn tip_card(s: State, c: Chrome, t: Tip, mut v: ui.View<Action>) {
     }
 }
 
+/// Confirmation dialog shown when pressing `⌘W` in a focused terminal.
+pub fn confirm_close_term_card(s: State, c: Chrome, name: str, mut v: ui.View<Action>) {
+    let label = match s.term(name) { .Some(i) => term_label(s, i), .None => name.clone() }
+    let w: f32 = 380.0
+    let h: f32 = 122.0
+    v.col("confirm_term", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: (s.width - w) * 0.5, top: s.height * 0.28 }, style: v.style(ui.Style { bg: .Some(ui.Color.srgb(0, 0, 0, 0.25)) }) }) { mut v =>
+        v.col("card", ui.Box { w: fixed(w), h: fixed(h), style: v.style(popup_style(c, 12.0)), pad: ui.Insets { left: 18.0, right: 18.0, top: 16.0, bottom: 14.0 } }) { mut v =>
+            let title = fit(mut v, "Close terminal “$label”?", w - 36.0, ink(14.5, 3))
+            v.row("title", ui.Box { w: .Fill, h: fixed(22.0) }) { mut v =>
+                write(mut v, 0.0, 0.0, w - 36.0, 22.0, title, c.text, ink(14.5, 3))
+                v.spacer("pad", fixed(1.0), .Fill)
+            }
+            v.spacer("g1", .Fill, fixed(6.0))
+            v.row("body", ui.Box { w: .Fill, h: fixed(34.0) }) { mut v =>
+                write(mut v, 0.0, 0.0, w - 36.0, 17.0, "The running shell session will end.", c.dim, ink(12.0, 0))
+                write(mut v, 0.0, 17.0, w - 36.0, 17.0, "Press ⌘W or Enter to confirm, Esc to cancel, or ⇧⌘T later to restore.", c.faint, ink(11.0, 0))
+                v.spacer("pad", fixed(1.0), .Fill)
+            }
+            v.space()
+            v.row("actions", ui.Box { w: .Fill, h: fixed(26.0), align: .Center, gap: 8.0 }) { mut v =>
+                v.space()
+                push_button(mut v, c, "cancel", "Cancel", 74.0, false, .ConfirmCloseTerm(false))
+                let danger = v.style(ui.Style { bg: .Some(c.error), radius: 5.5 })
+                v.row("confirm", ui.Box { w: fixed(116.0), h: fixed(24.0), style: danger }) { mut v =>
+                    write_center(mut v, 0.0, 0.0, 116.0, 24.0, "Close Terminal", WHITE, 12.0, 1)
+                    v.spacer("pad", fixed(1.0), .Fill)
+                }
+                v.on_click(.ConfirmCloseTerm(true))
+                v.describe(0, "Close Terminal")
+            }
+        }
+    }
+}
+
 /// Says something for a moment in the middle of the editor.
 pub fn notice(s: State, c: Chrome, mut v: ui.View<Action>) {
     let w: f32 = 200.0

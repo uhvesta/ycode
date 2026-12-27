@@ -250,6 +250,13 @@ pub struct Find { pub needle: str = "", pub hits: Vec<ycode.Pos> = [], pub curre
 @derive(Copy, Eq, Show)
 pub enum Activity { Idle, Indexing, Building, Running, Testing, Succeeded, Failed, Stopped }
 
+/// A closed tab or terminal that `⇧⌘T` can bring back.
+@derive(Eq, Show)
+pub enum Closed {
+    Doc { path: str, at: ycode.Pos }
+    Term(str)
+}
+
 pub struct State {
     pub root: str
     /// The repository's folder, or "".
@@ -372,6 +379,10 @@ pub struct State {
     pub answering: Option<u64> = .None
     /// Where the conversation, set in type, is kept for the view to draw again.
     pub talk_box: u64 = 0
+    /// Recently closed tabs and terminals (newest last), restored by `⇧⌘T`.
+    pub closed: Vec<Closed> = []
+    /// Terminal awaiting close confirmation after `⌘W`.
+    pub confirm_close_term: Option<str> = .None
     pub term_grip: Option<f32> = .None
     pub focus: Focus = .Editor
     pub width: f32 = 1440.0
@@ -449,6 +460,7 @@ pub enum Action {
     TermTick(bool)
     PickTerm(str)
     CloseTerm(str)
+    ConfirmCloseTerm(bool)
     NewTerm(bool)
     MoveTerm(bool)
     HideTerms(bool)

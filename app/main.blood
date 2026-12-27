@@ -1642,7 +1642,7 @@ priv fn now() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() }
 /// The part of the window that the keys go to.
 priv fn keyed_view(s: State) -> ui.Id {
     let body = ui.key("root").child("window").child("center").child("body")
-    if s.keyed_term() is .Some(i) {
+    if s.confirm_close_term is .None && s.keyed_term() is .Some(i) {
         let place = if s.terms[i].side { body.child("beside") } else { body.child("middle").child("panel").child("terms") }
         let columns = s.term_columns(s.terms[i].side)
         let at = columns.find_index({ c => c.contains(i) }) ?? 0
@@ -1716,7 +1716,7 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { std.sys.Stdio, ui.WindowHo
                 if probe is .Some((slot, info)) { r.sh.begin_change_probe(r.slot_id(slot), info) } else { r.sh.clear() }
                 let theme: ui.tokens.Theme = if d.store.state.colors().dark { .Dark } else { .Light }
                 r.sh.window_with(.Main, d.store.state.project, ui.app.WindowSpec {
-                    kind: .Standard { initial_size: size, min: .Some(ui.app.Size { w: 760.0, h: 420.0 }), toolbar: .Unified {} }, theme, capacity: NODES,
+                    kind: .Standard { initial_size: size, min: .Some(ui.app.Size { w: 760.0, h: 420.0 }), toolbar: .Unified {}, tabbed: true }, theme, capacity: NODES,
                 })
                 r.sh.on_change { info => .Resize { w: info.w, h: info.h, scale: info.scale } }
                 for fd in d.term_fds() { r.sh.fd(fd, .Tick) }

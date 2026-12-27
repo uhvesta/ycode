@@ -18,7 +18,7 @@
   ["ctrl+opt+`", "terminal_beside"],
   ["cmd+opt+`", "terminal_beside"],
   ["ctrl+shift+`", "new_terminal"],
-  ["cmd+shift+t", "new_terminal"],
+  ["cmd+shift+t", "reopen_closed"],
   ["cmd+opt+shift+t", "terminals"],
   ["cmd+shift+d", "split_down"],
   ["ctrl+tab", "next_tab"],
