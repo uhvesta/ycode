@@ -109,8 +109,8 @@ Lock {
       name: "ts"
       url: "https://github.com/uhvesta/ts-blood.git"
       version: "0.2.0"
-      commit: "805397930d49a63a59dbd937d3440507becd8f85"
-      hash: "blake3:196e82c69eb124c9bafc6999a6c84f16c2ae71868fead95814b8e7487c6c4677"
+      commit: "5394212ba0b7e05176e0a9536bd781845ecc9ea4"
+      hash: "blake3:ade3ef40ee187d971b139295aee0f4f15cab99e93d09d3a9725add194612efff"
       allow_ffi: true
     }
     LockedDep {

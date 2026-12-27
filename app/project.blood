@@ -221,54 +221,89 @@ pub fn clock_text() -> str needs { std.sys.Clock } {
     }
 }
 
-/// A project search under way, a file at a time, reusing one byte buffer across files.
+/// A project search under way, a file at a time, reusing one byte buffer and a Boyer-Moore-Horspool
+/// skip table across files.
 pub struct Hunt {
     needle: str
     exact: bool
     next: u64 = 0
     hits: Vec<Hit> = []
     told: u64 = 0
+    priv skip: [u64; 256]
     priv buf: std.bytes.Bytes = std.bytes.Bytes.new()
 }
 
 pub const MOST_HITS: u64 = 500
 
+priv fn make_skip(needle: [u8], exact: bool) -> [u64; 256] {
+    let m = needle.len()
+    let step = if m > 0 { m } else { 1 }
+    let skip: [u64; 256] = [step; 256]
+    if m > 1 {
+        for k in 0..m - 1 {
+            let b = needle[k]
+            let s = m - 1 - k
+            skip[b.to_u64()] = s
+            if !exact && b >= 'a' && b <= 'z' { skip[(b - 32).to_u64()] = s }
+        }
+    }
+    skip
+}
+
 /// Capitals in the needle make the search mind case.
 pub fn Hunt.new(needle: str) -> Hunt {
     let low = std.text.ascii_lower_str(needle)
-    Hunt { needle: needle.clone(), exact: low != needle }
+    let exact = low != needle
+    let skip = make_skip(std.bytes.of_str(needle), exact)
+    Hunt { needle: needle.clone(), exact, skip }
 }
 
 /// Scans `data` for occurrences of `needle` (exact or ASCII case-insensitive) without allocating
 /// a lowercased copy or splitting non-matching lines.
 pub fn hunt_bytes(data: [u8], needle: [u8], exact: bool, path: str, mut hits: Vec<Hit>) {
+    let skip = make_skip(needle, exact)
+    hunt_bytes_fast(data, needle, exact, skip, true, path, mut hits)
+}
+
+priv fn has_nul(data: [u8]) -> bool {
+    let probe = lesser(data.len(), 8192)
+    for k in 0..probe { if data[k] == 0 { return true } }
+    false
+}
+
+priv fn hunt_bytes_fast(data: [u8], needle: [u8], exact: bool, skip: [u64; 256], check_nul: bool, path: str, mut hits: Vec<Hit>) {
     let n = data.len()
     let m = needle.len()
     if m == 0 || m > n || n > 1_000_000 { return }
-    // Quick check for binary files (NUL byte in the first 8 KB, matching git's heuristic).
-    let probe = lesser(n, 8192)
-    for k in 0..probe { if data[k] == 0 { return } }
-    let first = needle[0]
-    let first_alt: u8 = if !exact && first >= 'a' && first <= 'z' { first - 32 } else { first }
+    if check_nul && has_nul(data) { return }
+    let last_k = m - 1
+    let last = needle[last_k]
+    let last_alt: u8 = if !exact && last >= 'a' && last <= 'z' { last - 32 } else { last }
     let limit = n - m + 1
     let line: u64 = 0
     let line_start: u64 = 0
     let counted_to: u64 = 0
     let i: u64 = 0
     while i < limit && hits.len() < MOST_HITS {
-        let b = data[i]
-        if b != first && b != first_alt { i += 1; continue }
+        let b = data[i + last_k]
+        if b != last && b != last_alt {
+            i += skip[b.to_u64()]
+            continue
+        }
         let matched = true
         if exact {
-            for k in 1..m { if data[i + k] != needle[k] { matched = false; break } }
+            for k in 0..last_k { if data[i + k] != needle[k] { matched = false; break } }
         } else {
-            for k in 1..m {
+            for k in 0..last_k {
                 let c = data[i + k]
                 if c >= 'A' && c <= 'Z' { c += 32 }
                 if c != needle[k] { matched = false; break }
             }
         }
-        if !matched { i += 1; continue }
+        if !matched {
+            i += skip[b.to_u64()]
+            continue
+        }
         // Advance line number from `counted_to..i` once per hit.
         for j in counted_to..i {
             if data[j] == 10 { line += 1; line_start = j + 1 }
@@ -280,6 +315,17 @@ pub fn hunt_bytes(data: [u8], needle: [u8], exact: bool, path: str, mut hits: Ve
         let col = i - line_start
         hits.push(Hit { path: path.clone(), line, text: std.text.from_utf8_lossy(data[line_start..trim_end]), from: col, to: col + m })
         i += m
+    }
+}
+
+/// Extensions known to be UTF-8/ASCII text, skipping the upfront 8 KB NUL probe during search.
+priv fn is_text_name(name: str) -> bool {
+    let i = name.len()
+    while i > 0 && name.byte(i - 1) != '.' { i -= 1 }
+    if i == 0 { return false }
+    match name[i..] {
+        "blood" | "rs" | "go" | "py" | "ts" | "tsx" | "js" | "jsx" | "swift" | "java" | "c" | "h" | "cc" | "cpp" | "m" | "mm" | "md" | "txt" | "json" | "toml" | "yaml" | "yml" | "scm" | "sh" | "bzl" | "bazel" | "tf" | "hcl" | "html" | "css" | "xml" | "sql" => true
+        _ => false
     }
 }
 
@@ -298,12 +344,13 @@ priv fn is_binary_name(name: str) -> bool {
 pub fn Hunt.step(mut h: Hunt, entries: Vec<Entry>) -> bool needs { std.sys.Fs } {
     while h.next < entries.len() && (entries[h.next].is_dir || is_binary_name(entries[h.next].name)) { h.next += 1 }
     if h.next >= entries.len() || h.hits.len() >= MOST_HITS || h.needle.len() < 2 { return false }
+    let check_nul = !is_text_name(entries[h.next].name)
     let path = entries[h.next].path.clone()
     h.next += 1
     let .Some(fd) = (try std.sys.Fs.open(path, .Read)).ok() else { return true }
     h.buf.clear()
     let _ = try std.sys.Fs.read_at(fd, 0, 1_000_001, mut h.buf)
     let _ = try std.sys.Fs.close(move fd)
-    hunt_bytes(h.buf.view_of(), h.needle, h.exact, path, mut h.hits)
+    hunt_bytes_fast(h.buf.view_of(), h.needle, h.exact, h.skip, check_nul, path, mut h.hits)
     true
 }

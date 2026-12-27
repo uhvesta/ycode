@@ -280,7 +280,11 @@ pub fn Driver.work(mut d: Driver, until: u64) needs { std.sys.Net, std.sys.Env, 
     let held = std.mem.replace(mut d.hunt, .None)
     if move held is .Some(h) {
         let more = true
-        while more && std.sys.Clock.now() < until { more = h.step(d.store.state.entries) }
+        let batch: u64 = 0
+        while more && (batch & 7 != 0 || std.sys.Clock.now() < until) {
+            more = h.step(d.store.state.entries)
+            batch += 1
+        }
         if h.hits.len() != h.told || !more {
             h.told = h.hits.len()
             d.send(.Found(h.hits.clone()))

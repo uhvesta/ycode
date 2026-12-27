@@ -696,12 +696,26 @@ priv fn minimap(s: State, c: Chrome, d: Doc, x: f32, h: f32, mut v: ui.View<Acti
     let first = (shift / MINI_LINE).to_u64()
     let last = lesser(first + (h / MINI_LINE).to_u64() + 1, d.rows())
     let most = MINIMAP - 16.0
+    let plain_rows = d.folds.is_empty() && d.wraps.is_empty()
+    let line_limit = lesser(d.spans.len(), d.buffer.lines.len())
     for row in first..last {
-        let (line, part) = d.seat(row)
-        if line >= d.spans.len() || line >= d.buffer.lines.len() { break }
-        // Here is a comment.
-        if part >= d.height_of(line) { continue }
-        let (from, to, inset) = d.part(d.wrap_of(line), part)
+        let line = row
+        let from: u64 = 0
+        let to: u64 = 1_000_000_000
+        let inset: u64 = 0
+        if !plain_rows {
+            let (ln, part) = d.seat(row)
+            line = ln
+            if line >= line_limit { break }
+            let wrap = d.wrap_of(line)
+            let h_line: u64 = match wrap { .Some(wi) => d.wraps[wi].starts.len() + 1, .None => 1 }
+            // Here is a comment.
+            if part >= h_line { continue }
+            let (f0, t0, i0) = d.part(wrap, part)
+            from = f0; to = t0; inset = i0
+        } else if line >= line_limit {
+            break
+        }
         let y = 6.0 + row.to_f32() * MINI_LINE - shift
         let text = d.buffer.lines[line]
         let at: u64 = 0
@@ -712,6 +726,7 @@ priv fn minimap(s: State, c: Chrome, d: Doc, x: f32, h: f32, mut v: ui.View<Acti
             while a < b && (text.byte(a) == ' ' || text.byte(a) == '\t') { a += 1 }
             if a >= b { continue }
             let start = display_from(text, at, col, a)
+            if start >= to { break }
             col = display_from(text, a, start, b)
             at = b
             let c0 = greater(start, from)
