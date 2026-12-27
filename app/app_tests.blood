@@ -2285,3 +2285,65 @@ test "fast to_utf16 and from_utf16 round-trip across ASCII, accented, CJK, and e
         }
     }
 }
+
+test "selection highlights hug each line's text plus one cell for a selected newline" {
+    let gutter: f32 = 50.0
+    let code_w: f32 = 850.0
+    let cell: f32 = 8.0
+    // Line before to_line hugs its text + 1 cell, not code_w.
+    let (s0, e0) = selection_span(0, 2, true, 0, 5, gutter, gutter, code_w, cell)
+    assert s0 == 50.0 && e0 == 50.0 + 6.0 * cell && e0 < code_w
+    // Empty line in a multi-line selection shows a 1-cell newline highlight.
+    let (se0, se1) = selection_span(1, 2, true, 0, 0, gutter, gutter, code_w, cell)
+    assert se0 == 50.0 && se1 == 50.0 + cell
+    // Last line stops at the end column without an extra newline cell; col 0 draws nothing.
+    let (sl0, sl1) = selection_span(2, 2, true, 0, 5, gutter, gutter, code_w, cell)
+    assert sl0 == 50.0 && sl1 == 50.0 + 5.0 * cell
+    let (sz0, sz1) = selection_span(2, 2, true, 0, 0, gutter, gutter, code_w, cell)
+    assert sz0 == sz1
+    // Wrapped line: non-final wrap piece stops at segment end without a newline cell; final piece adds one cell.
+    let d = Doc { path: "/a.rs", name: "a.rs", lang: .None, buffer: Buffer.from_text("    alpha beta gamma delta epsilon zeta\n}") }
+    d.wrap_to(20, [])
+    let parts = d.pieces(0, 0, display_col(d.buffer.lines[0], d.buffer.lines[0].len()))
+    assert parts.len() >= 2
+    let first = parts[0]
+    let (w0, w1) = selection_span(0, 1, false, first.1, first.2, gutter, gutter, code_w, cell)
+    assert w0 == gutter + first.1.to_f32() * cell && w1 == gutter + first.2.to_f32() * cell
+    let last = parts[parts.len() - 1]
+    let (wl0, wl1) = selection_span(0, 1, true, last.1, last.2, gutter, gutter, code_w, cell)
+    assert wl0 == gutter + last.1.to_f32() * cell && wl1 == gutter + (last.2 + 1).to_f32() * cell
+    // Horizontal scroll clamps cleanly at the gutter and right viewport edge.
+    let scrolled_left = gutter - 10.0 * cell
+    let (hc0, hc1) = selection_span(0, 1, true, 0, 200, scrolled_left, gutter, code_w, cell)
+    assert hc0 == gutter && hc1 == code_w
+    // Offscreen empty line to the left of horizontal scroll produces empty span.
+    let (ho0, ho1) = selection_span(0, 1, true, 0, 0, scrolled_left, gutter, code_w, cell)
+    assert ho1 <= ho0
+}
+
+test "every bundled theme keeps comments and doc comments legible over selection" {
+    provide { std.sys.Host } {
+        let list = (try std.sys.Fs.list("resources/themes")).ok() ?? []
+        assert list.len() >= 9
+        for f in list {
+            let text = (try std.sys.Fs.read_text("resources/themes/${f.name}")).ok() ?? ""
+            let .Some(t) = (try Theme.parse(f.name, text)).ok() else { continue }
+            assert contrast_ratio(t.bg, t.selection) >= 1.2
+            assert contrast_ratio(t.selection, t.colors[T_COMMENT.to_u64()]) >= 1.85
+            assert contrast_ratio(t.selection, t.colors[T_DOC.to_u64()]) >= 1.85
+            assert contrast_ratio(t.selection, t.colors[T_PLAIN.to_u64()]) >= 3.0
+        }
+    }
+}
+
+test "harsh or translucent external theme selections are softened for comment legibility" {
+    let plist = "<plist><dict><key>DVTSourceTextBackground</key><string>0.121569 0.121569 0.141176 1</string><key>DVTSourceTextSelectionColor</key><string>0.317647 0.356863 0.439216 1</string><key>xcode.syntax.plain</key><string>1 1 1 0.85</string><key>xcode.syntax.comment</key><string>0.423529 0.47451 0.52549 1</string><key>xcode.syntax.comment.doc</key><string>0.423529 0.47451 0.52549 1</string></dict></plist>"
+    let .Some(t) = (try Theme.parse("StockDark", plist)).ok() else { assert false; return }
+    assert contrast_ratio(t.selection, t.colors[T_COMMENT.to_u64()]) >= 2.15
+    assert contrast_ratio(t.selection, t.colors[T_DOC.to_u64()]) >= 2.15
+    assert contrast_ratio(t.bg, t.selection) >= 1.4
+    // Translucent selection is flattened in sRGB to opaque alpha.
+    let alpha_plist = "<plist><dict><key>DVTSourceTextBackground</key><string>0.12 0.12 0.14 1</string><key>DVTSourceTextSelectionColor</key><string>0.2 0.45 0.9 0.35</string><key>xcode.syntax.plain</key><string>1 1 1 1</string><key>xcode.syntax.comment</key><string>0.45 0.5 0.55 1</string><key>xcode.syntax.comment.doc</key><string>0.45 0.5 0.55 1</string></dict></plist>"
+    let .Some(ta) = (try Theme.parse("AlphaDark", alpha_plist)).ok() else { assert false; return }
+    assert ta.selection.a == 1.0 && contrast_ratio(ta.selection, ta.colors[T_COMMENT.to_u64()]) >= 2.0
+}

@@ -110,7 +110,7 @@ pub fn Theme.parse(name: str, text: str) -> Theme fails { NotATheme } {
         let .Some(c) = color else { continue }
         if key == "DVTSourceTextBackground" {
             t.bg = c
-            t.dark = c.r * 0.2126 + c.g * 0.7152 + c.b * 0.0722 < 0.35
+            t.dark = luminance(c) < 0.35
             has_bg = true
         } else if key == "DVTSourceTextCurrentLineHighlightColor" {
             t.line = c
@@ -123,12 +123,42 @@ pub fn Theme.parse(name: str, text: str) -> Theme fails { NotATheme } {
         }
     }
     // Flattened here, since the renderer would blend a translucent colour in linear light.
+    t.line = tint(t.bg, t.line.with_alpha(1.0), t.line.a)
+    t.selection = tint(t.bg, t.selection.with_alpha(1.0), t.selection.a)
     for i in 0..TOKENS { t.colors[i] = tint(t.bg, t.colors[i].with_alpha(1.0), t.colors[i].a) }
+    t.selection = legible_selection(t.bg, t.selection, t.colors[T_COMMENT.to_u64()], t.colors[T_DOC.to_u64()])
     // Between plain text and a comment. A theme that sets marks apart has such a colour already.
     let mark = t.colors[T_MARK.to_u64()]
     t.colors[T_QUIET.to_u64()] = if mark != t.colors[T_COMMENT.to_u64()] && mark != gray { mark } else { tint(t.bg, t.colors[T_PLAIN.to_u64()], 0.7) }
     if !has_bg || !has_plain { fail NotATheme { name: name.clone() } }
     t
+}
+
+/// Relative luminance of a linear RGB colour (WCAG 2.1).
+pub fn luminance(c: ui.Color) -> f32 { c.r * 0.2126 + c.g * 0.7152 + c.b * 0.0722 }
+
+/// WCAG 2.1 contrast ratio between two colours, in `[1, 21]`.
+pub fn contrast_ratio(a: ui.Color, b: ui.Color) -> f32 {
+    let la = luminance(a)
+    let lb = luminance(b)
+    if la > lb { (la + 0.05) / (lb + 0.05) } else { (lb + 0.05) / (la + 0.05) }
+}
+
+/// Softens a harsh selection colour toward `bg` when it would wash out comments or doc comments
+/// (common in stock Xcode dark themes imported from disk).
+priv fn legible_selection(bg: ui.Color, sel: ui.Color, comment: ui.Color, doc: ui.Color) -> ui.Color {
+    let base = lesser_f(contrast_ratio(bg, comment), contrast_ratio(bg, doc))
+    let want = lesser_f(2.2, base * 0.72)
+    let now = lesser_f(contrast_ratio(sel, comment), contrast_ratio(sel, doc))
+    if now >= want || base <= 1.2 { return sel }
+    let lo: f32 = 0.45
+    let hi: f32 = 1.0
+    for _ in 0..8 {
+        let mid = (lo + hi) * 0.5
+        let try_sel = tint(bg, sel, mid)
+        if lesser_f(contrast_ratio(try_sel, comment), contrast_ratio(try_sel, doc)) >= want { lo = mid } else { hi = mid }
+    }
+    tint(bg, sel, lo)
 }
 
 /// `over` laid on `base` at `share`, mixed in sRGB as Core Graphics does. The renderer blends in

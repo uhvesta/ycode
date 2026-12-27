@@ -11,7 +11,7 @@
 	<key>DVTSourceTextInvisiblesColor</key>
 	<string>0.270588 0.278431 0.352941 1</string>
 	<key>DVTSourceTextSelectionColor</key>
-	<string>0.270588 0.278431 0.352941 1</string>
+	<string>0.196078 0.215686 0.313725 1</string>
 	<key>DVTSourceTextSyntaxColors</key>
 	<dict>
 		<key>xcode.syntax.attribute</key>

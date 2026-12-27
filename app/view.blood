@@ -468,9 +468,8 @@ priv fn paint_code(s: State, c: Chrome, d: Doc, w: f32, h: f32, mut v: ui.View<A
             let parts = d.pieces(line, a, b)
             for i in 0..parts.len() {
                 let (part, x0, x1) = parts[i]
-                // Past the end of its text too, where the selection goes on below.
-                let end = if line == to.line && i + 1 == parts.len() { left + x1.to_f32() * cell } else { code_w }
-                fill(mut v, left + x0.to_f32() * cell, y + part.to_f32() * lh, end - left - x0.to_f32() * cell, lh, t.selection, 0.0)
+                let (start, end) = selection_span(line, to.line, i + 1 == parts.len(), x0, x1, left, gutter, code_w, cell)
+                if end > start { fill(mut v, start, y + part.to_f32() * lh, end - start, lh, t.selection, 0.0) }
             }
         }
     }
@@ -599,6 +598,16 @@ priv fn paint_code(s: State, c: Chrome, d: Doc, w: f32, h: f32, mut v: ui.View<A
 /// The columns of code on show.
 @derive(Copy)
 pub struct Window { from: u64, to: u64 }
+
+/// The horizontal span `[x0, x1]` on screen for one piece `(part, c0, c1)` of a selection on
+/// `line`. Lines before `to_line` add one cell on their final piece for the selected newline,
+/// hugging the text rather than stretching across the viewport.
+pub fn selection_span(line: u64, to_line: u64, last_piece: bool, c0: u64, c1: u64, left: f32, gutter: f32, code_w: f32, cell: f32) -> (f32, f32) {
+    let start = greater_f(left + c0.to_f32() * cell, gutter)
+    let tail: f32 = if line < to_line && last_piece { cell } else { 0.0 }
+    let end = lesser_f(left + c1.to_f32() * cell + tail, code_w)
+    (start, end)
+}
 
 /// Paints `text` where it goes on the rows of its line.
 priv fn run_rows(mut v: ui.View<Action>, d: Doc, wrap: Option<u64>, h: f32, x: f32, y: f32, lh: f32, cell: f32, shown: Window, at: u64, text: str, color: ui.Color, font: ui.Font) {
