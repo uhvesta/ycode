@@ -12,9 +12,9 @@ pub struct Visit { pub by: str, pub path: str, pub line: u64, pub reason: str }
 pub struct Caller {
     /// What it goes by. The breakpoints it sets carry this.
     pub name: str = "agent"
+    pub told: str = ""
     /// Whether it hears of every change to the breakpoints, and what it heard last.
     pub watches: bool = false
-    pub told: str = ""
     /// Whether its breakpoints stay when it goes.
     pub keeps: bool = true
 }

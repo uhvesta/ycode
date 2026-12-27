@@ -381,8 +381,9 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         .ClosePeek => { s.peek = .None; s.help = .None }
         .PeekPress { x, y, how } => press_peek(mut s, x, y, how, mut fx)
         .PeekBack(n) => back_to_peek(mut s, n)
-        .CallRoot(node) => {
+        .CallRoot(bnode) => {
             let way = match s.calls { .Some(k) => k.incoming, .None => return }
+            let node = bnode.get()
             let item = node.item.clone()
             let path = node.path.clone()
             node.id = 0
@@ -421,7 +422,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         .CallsWay(incoming) => {
             let root: Option<CallNode> = match s.calls { .Some(k) => if k.nodes.is_empty() { .None } else { .Some(k.nodes[0].clone()) }, .None => .None }
             s.calls = .Some(Calls { incoming })
-            if root is .Some(n) { n.read = false; fx.send(.CallRoot(n)) }
+            if root is .Some(n) { n.read = false; fx.send(.CallRoot(Box.new(move n))) }
         }
         .CloseCalls => s.calls = .None
         .GraphPick { node, open: go } => {

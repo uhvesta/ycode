@@ -24,12 +24,12 @@ pub struct FileDiff {
     pub path: str
     pub old_path: str = ""
     pub status: str = "M"
-    pub binary: bool = false
     pub rows: Vec<DiffRow> = []
     pub added: u64 = 0
     pub removed: u64 = 0
     /// The whole file with its changes, once it was asked for.
     pub full: Vec<DiffRow> = []
+    pub binary: bool = false
     /// Collapsed, because it has been read.
     pub viewed: bool = false
 }
@@ -209,7 +209,6 @@ pub struct Placed { pub y: f32, pub h: f32, pub what: Band }
 @derive(Eq, Show)
 pub struct Note {
     pub path: str
-    pub old_side: bool
     pub line: u64
     pub quoted: str
     pub text: str
@@ -217,10 +216,11 @@ pub struct Note {
     pub by: str = ""
     pub at: u64 = 0
     pub replies: Vec<Answer> = []
-    pub done: bool = false
     pub verdict: str = ""
     /// The text that was selected for it, which ends on its line.
     pub about: str = ""
+    pub old_side: bool
+    pub done: bool = false
 }
 
 /// The code it is about: all its lines, if more than one was selected.
@@ -252,17 +252,11 @@ pub struct Commit { pub id: str, pub by: str, pub at: u64, pub title: str }
 pub struct Review {
     pub source: Source
     pub files: Vec<FileDiff> = []
-    /// Side by side, or else in one column.
-    pub split: bool = false
     /// The file on show. There is only ever one.
     pub file: u64 = 0
-    /// Only its hunks, instead of all its lines.
-    pub hunks: bool = false
-    pub scroll: f32 = 0.0
     pub across: u64 = 0
     /// The band the keys act on, and whether they act on its left side.
     pub at: u64 = 0
-    pub left: bool = false
     pub notes: Vec<Note> = []
     /// The comment being written, on the selected line.
     pub draft: Option<str> = .None
@@ -277,16 +271,22 @@ pub struct Review {
     pub unfolded: Vec<u64> = []
     /// How many letters fit on a line of a comment.
     pub letters: u64 = 90
-    /// Set once it was scrolled by hand: the place on show counts then, not the selected line.
-    pub eyed: bool = false
-    pub page: Leafed = .Files
-    /// How far the page about them all is scrolled.
-    pub told: f32 = 0.0
     pub commits: Vec<Commit> = []
     /// The line to go to once the whole file is there.
     pub goal: Option<u64> = .None
     /// The patch it was read from.
     pub raw: str = ""
+    pub scroll: f32 = 0.0
+    /// How far the page about them all is scrolled.
+    pub told: f32 = 0.0
+    /// Side by side, or else in one column.
+    pub split: bool = false
+    /// Only its hunks, instead of all its lines.
+    pub hunks: bool = false
+    pub left: bool = false
+    /// Set once it was scrolled by hand: the place on show counts then, not the selected line.
+    pub eyed: bool = false
+    pub page: Leafed = .Files
     /// Set while git is still asked.
     pub waiting: bool = true
 }

@@ -12,8 +12,8 @@ pub struct Embedded {
     drawn: u64 = 0
     /// What the last events were made from.
     told_path: str = ""
-    told_dirty: bool = false
     told_at: Pos = Pos {}
+    told_dirty: bool = false
     /// Set while an action that no event follows needs a frame.
     stale: bool = true
 }

@@ -72,18 +72,18 @@ pub struct Debugger {
     /// Where the other machine's `/` is here, for an adapter that runs there.
     priv near: str
     priv folder: str
-    /// Whether it takes breakpoints yet, and whether it ever answered.
-    priv ready: bool = false
-    pub answered: bool = false
     priv thread: u64 = 0
     /// The breakpoints it has: a file, and its lines.
     priv has: Vec<(str, Vec<u64>)> = []
+    priv code: Option<i64> = .None
+    /// Whether it takes breakpoints yet, and whether it ever answered.
+    priv ready: bool = false
+    pub answered: bool = false
     /// Whether the program runs, whether we asked it to pause, and whether breakpoints changed since
     /// it last went on: dlv stops a running program for those.
     priv running: bool = false
     priv pausing: bool = false
     priv changed: bool = false
-    priv code: Option<i64> = .None
     pub over: bool = false
 }
 

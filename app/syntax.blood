@@ -4,8 +4,8 @@ namespace ycode
 /// What one capture name means.
 @derive(Copy)
 priv struct Meaning {
-    tok: u8
     symbol: Option<Kind> = .None
+    tok: u8
     /// A type or function the project may define: 1 a type, 2 a function. A name the file itself may
     /// define: 3 a module, 4 a field.
     lookup: u8 = 0

@@ -43,7 +43,7 @@ pub struct Shelf { pub pulls: Vec<Pull> = [], pub loose: Vec<(str, Vec<Note>)> =
 
 @derive(Eq, Show)
 pub enum PullAct {
-    Open(Pull)
+    Open(Box<Pull>)
     Say(Note)
     Reply { note: u64, text: str }
     Done { note: u64, on: bool }
@@ -76,11 +76,14 @@ pub fn Pull.verdicts(p: Pull) -> Vec<(str, bool)> {
 
 /// Does one thing to a pull request, and returns its number.
 pub fn act_on(mut s: Shelf, number: u64, act: PullAct, by: str, at: u64) -> u64 fails { Lost } {
-    if act is .Open(p) {
-        if p.title.trim().is_empty() { fail Lost.Because("a pull request needs a title") }
+    if act is .Open(bp) {
+        let p = bp.get()
+        let title = p.title.trim().clone()
+        if title.is_empty() { fail Lost.Because("a pull request needs a title") }
+        let body = p.body.trim().clone()
         let most: u64 = 0
         for x in s.pulls { if x.number > most { most = x.number } }
-        s.pulls.push(Pull { number: most + 1, by: by.clone(), at, title: p.title.trim().clone(), body: p.body.trim().clone(), ..p.clone() })
+        s.pulls.push(Pull { number: most + 1, by: by.clone(), at, title, body, ..p })
         return most + 1
     }
     let .Some(i) = find_pull(s.pulls, number) else { fail Lost.Because("there is no pull request #$number") }
@@ -236,7 +239,7 @@ pub fn change_pull(folder: str, number: u64, act: PullAct, by: str, patch: str) 
 priv fn change_held(folder: str, number: u64, act: PullAct, by: str, patch: str) -> (u64, Shelf) needs { std.sys.Fs, std.sys.Clock } fails { Lost } {
     let s = read_shelf(folder)?
     let n = act_on(mut s, number, act, by, wall_ms())?
-    if act is .Open(p) && p.patch { if (try std.sys.write_text("$folder/$n.patch", patch)) is .Err(_) { fail Lost.Because("can't write to $folder") } }
+    if act is .Open(p) && p.view().patch { if (try std.sys.write_text("$folder/$n.patch", patch)) is .Err(_) { fail Lost.Because("can't write to $folder") } }
     write_shelf(folder, s)?
     (n, s)
 }
@@ -431,7 +434,7 @@ priv fn pull_words(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sy
             if !some && p.head.is_empty() { some = !git_says(top, ["ls-files", "--others", "--exclude-standard"])?.trim().is_empty() }
             if !some { fail Lost.Because("there is no change between ${p.compares()}") }
         }
-        let (n, s) = change_pull(folder, 0, .Open(p), by, patch)?
+        let (n, s) = change_pull(folder, 0, .Open(Box.new(move p)), by, patch)?
         let .Some(at) = find_pull(s.pulls, n) else { return 1 }
         let _ = try std.sys.Stdio.write_out(if json { "${pull_json(s.pulls[at])}\n" } else { "#$n ${s.pulls[at].title}: ${s.pulls[at].compares()}\n" })
         return 0

@@ -663,9 +663,9 @@ test "a pull request opens in the window, and its comments and verdicts go to it
     // The title is all it needs, and the branch's name stands in for that.
     send(mut st, .Command(.Newline))
     let made = Pull { title: "Drain queue", base: "main", head: "drain-queue" }
-    assert st.next_request(0) == .Some(Request.PullDo { number: 0, act: .Open(made.clone()), patch: "" })
+    assert st.next_request(0) == .Some(Request.PullDo { number: 0, act: .Open(Box.new(made.clone())), patch: "" })
     let shelf = Shelf {}
-    let _ = try act_on(mut shelf, 0, .Open(made), "claude", 5)
+    let _ = try act_on(mut shelf, 0, .Open(Box.new(move made)), "claude", 5)
     let _ = try act_on(mut shelf, 1, .Say(Note { path: "x.txt", old_side: false, line: 1, quoted: "new", text: "why?" }), "claude", 5)
     send(mut st, .Shelved { shelf, clock: 9 })
     send(mut st, .OpenPull(1))
@@ -754,7 +754,7 @@ test "a call tree opens one level at a time" {
     let st = opened("one")
     st.state.calls = .Some(Calls { incoming: true })
     let root = CallNode { id: 0, name: "retry", detail: "", kind: .Function, path: "/demo/a.txt", at: Pos {}, item: "{}" }
-    send(mut st, .CallRoot(root.clone()))
+    send(mut st, .CallRoot(Box.new(root.clone())))
     send(mut st, .Called { id: 0, nodes: [CallNode { name: "work", ..root.clone() }, CallNode { name: "other", ..root.clone() }] })
     send(mut st, .OpenCall(1))
     send(mut st, .Called { id: 1, nodes: [CallNode { name: "New", ..root.clone() }] })
@@ -1532,8 +1532,8 @@ test "a button's name comes with the keys that do the same" {
 
 test "a pull request opens with a title alone, and what was said comes back from its file" {
     let s = Shelf {}
-    assert (try act_on(mut s, 0, .Open(Pull { title: "  " }), "", 5)) is .Err(_)
-    assert (try act_on(mut s, 0, .Open(Pull { title: "Drain first", base: "main", head: "drain" }), "claude", 5)) is .Ok(1)
+    assert (try act_on(mut s, 0, .Open(Box.new(Pull { title: "  " })), "", 5)) is .Err(_)
+    assert (try act_on(mut s, 0, .Open(Box.new(Pull { title: "Drain first", base: "main", head: "drain" })), "claude", 5)) is .Ok(1)
     let _ = try act_on(mut s, 1, .Say(Note { path: "a.go", old_side: true, line: 4, quoted: "x \"y\"", text: "why?" }), "", 6)
     let _ = try act_on(mut s, 1, .Reply { note: 1, text: "because" }, "claude", 7)
     let _ = try act_on(mut s, 1, .Viewed { path: "a.go", on: true }, "", 7)

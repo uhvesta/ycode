@@ -7,15 +7,15 @@ namespace ycode
 pub struct Sheet {
     pub title: str = ""
     pub body: str = ""
-    pub in_body: bool = false
     pub base: str = ""
     /// Empty for the working tree.
     pub head: str = ""
-    pub draft: bool = false
     pub patch: str = ""
     /// The comments of the review it is made from.
     pub notes: Vec<Note> = []
     pub number: Option<u64> = .None
+    pub in_body: bool = false
+    pub draft: bool = false
     /// Whether the branches are known yet.
     pub ready: bool = false
 }
@@ -136,7 +136,7 @@ pub fn end_sheet(mut s: State, keep: bool, mut fx: tca.Effect<Action, Request, S
     if sheet.number is .Some(n) { fx.run(.PullDo { number: n, act: .Edit { title, body: sheet.body }, patch: "" }); return }
     let was: Option<str> = match s.review { .Some(r) => if !sheet.notes.is_empty() { .Some(r.key()) } else { .None }, .None => .None }
     let p = Pull { title, body: sheet.body, base: if sheet.patch.is_empty() { sheet.base } else { "" }, head: if sheet.patch.is_empty() { sheet.head.clone() } else { "" }, folder: if sheet.patch.is_empty() && sheet.head.is_empty() { s.top.clone() } else { "" }, patch: !sheet.patch.is_empty(), state: if sheet.draft { .Draft } else { .Open }, notes: sheet.notes }
-    fx.run(.PullDo { number: 0, act: .Open(p), patch: sheet.patch })
+    fx.run(.PullDo { number: 0, act: .Open(Box.new(move p)), patch: sheet.patch })
     // The comments are the pull request's now.
     if was is .Some(of) { fx.run(.KeepLoose { of, notes: [] }) }
 }

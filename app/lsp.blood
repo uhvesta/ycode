@@ -33,7 +33,7 @@ pub fn resolve_lsp_cmd(args: Vec<str>, root: str, folder: str, resources: str) -
 
 /// What a message from a server means to the editor.
 @derive(Eq, Show)
-pub enum Heard { Ready { by_range: bool }, Unfit(str), Diagnosed { path: str, list: Vec<Raw> }, Completed { path: str, at: Pos, items: Vec<Item> }, Defined(Vec<Place>), Declared { path: str, at: Pos, places: Vec<Place> }, Peeked { path: str, line: u64, unit: u64 }, CallRoot(CallItem), NoCalls, Called { id: u64, items: Vec<CallItem> }, Hovered { path: str, at: Pos, text: str }, Listed { name: str, places: Vec<Place> }, Edits(Vec<FileEdit>), Refused(str), Reply(str) }
+pub enum Heard { Ready { by_range: bool }, Unfit(str), Diagnosed { path: str, list: Vec<Raw> }, Completed { path: str, at: Pos, items: Vec<Item> }, Defined(Vec<Place>), Declared { path: str, at: Pos, places: Vec<Place> }, Peeked { path: str, line: u64, unit: u64 }, CallRoot(Box<CallItem>), NoCalls, Called { id: u64, items: Vec<CallItem> }, Hovered { path: str, at: Pos, text: str }, Listed { name: str, places: Vec<Place> }, Edits(Vec<FileEdit>), Refused(str), Reply(str) }
 
 /// A function as the server sees it, with where to go for it, and the server's own words.
 @derive(Eq, Show)
@@ -114,7 +114,7 @@ priv fn from_lsp_event(e: lsp.Event) -> Heard {
         .Defined(ps) => .Defined(from_lsp_places(ps))
         .Declared { path, at, places } => .Declared { path: path.clone(), at: from_lsp_pos(at), places: from_lsp_places(places) }
         .Peeked { path, line, unit } => .Peeked { path: path.clone(), line, unit }
-        .CallRoot(item) => .CallRoot(from_lsp_call(item))
+        .CallRoot(item) => .CallRoot(Box.new(from_lsp_call(item.view())))
         .NoCalls => .NoCalls
         .Called { id, items } => {
             let out = Vec.with_capacity<CallItem>(items.len())

@@ -23,12 +23,8 @@ pub struct Doc {
     pub name: str
     pub lang: Option<u64>
     pub buffer: ycode.Buffer
-    /// The tab only shows the file in passing, until it is edited or kept.
-    pub passing: bool = false
     pub spans: Vec<Vec<Span>> = []
     pub symbols: Vec<Symbol> = []
-    /// Points scrolled down.
-    pub scroll: f32 = 0.0
     /// Columns scrolled right.
     pub across: u64 = 0
     /// Marked lines. They move with the text around them.
@@ -47,6 +43,10 @@ pub struct Doc {
     pub wrapped: WrapKey = WrapKey {}
     /// Where the text differs from the last commit.
     pub bars: Vec<Bar> = []
+    /// Points scrolled down.
+    pub scroll: f32 = 0.0
+    /// The tab only shows the file in passing, until it is edited or kept.
+    pub passing: bool = false
     /// Set when the file changed on disk under unsaved edits.
     pub conflict: bool = false
 }
@@ -158,7 +158,7 @@ pub struct Peek { pub path: str, pub at: ycode.Pos, pub lines: Vec<HelpLine>, pu
 
 /// One function in a call tree. `item` is what the language server calls it by.
 @derive(Eq, Show)
-pub struct CallNode { pub id: u64, pub name: str, pub detail: str, pub kind: Kind, pub path: str, pub at: ycode.Pos, pub depth: u64 = 0, pub open: bool = false, pub read: bool = false, pub item: str = "" }
+pub struct CallNode { pub id: u64, pub name: str, pub detail: str, pub path: str, pub at: ycode.Pos, pub depth: u64 = 0, pub item: str = "", pub kind: Kind, pub open: bool = false, pub read: bool = false }
 
 /// Who calls a function, or whom it calls, as deep as the user opened it.
 pub struct Calls { pub incoming: bool, pub nodes: Vec<CallNode> = [], pub next_id: u64 = 1 }
@@ -243,7 +243,6 @@ pub struct State {
     pub docs: Vec<Doc> = []
     pub active: u64 = 0
     pub diagnostics: Map<str, Vec<Diagnostic>>
-    pub navigator: u8 = 0
     pub changes: Vec<FileChange> = []
     /// Newest first.
     pub reports: Vec<Report> = []
@@ -251,14 +250,8 @@ pub struct State {
     pub own: Own = Own {}
     /// The command running now, or the last to run.
     pub command: str = ""
-    pub show_navigator: bool = true
-    pub show_inspector: bool = false
-    pub show_debug: bool = false
-    pub show_minimap: bool = true
-    pub wrap: bool = true
     /// Text that an input method is still composing, with the caret's byte in it.
     pub composing: Option<(str, u64)> = .None
-    pub focus: Focus = .Editor
     pub filter: str = ""
     pub search: str = ""
     pub hits: Vec<Hit> = []
@@ -266,7 +259,6 @@ pub struct State {
     pub completion: Option<Completion> = .None
     pub help: Option<Help> = .None
     pub find: Option<Find> = .None
-    pub activity: Activity = .Idle
     /// The time of the last build, such as `9:41 AM`.
     pub activity_at: str = ""
     /// Connected language servers, as `(language id, server display name)`.
@@ -277,28 +269,11 @@ pub struct State {
     /// Where to put the caret once a requested file arrives.
     /// The place an opened file goes to is a definition, whose name gets selected.
     pub keeps: Vec<str> = []
-    pub landing: bool = false
     pub pending: Option<(str, ycode.Pos)> = .None
-    pub width: f32 = 1440.0
-    pub height: f32 = 900.0
-    pub font_size: f32 = 13.0
-    /// Pixels a point.
-    pub scale: f32 = 2.0
-    /// A monospace character's width, as a share of the font size.
-    pub advance: f32 = 0.6
-    pub tree_scroll: f32 = 0.0
-    /// How far the other navigators' lists are scrolled.
-    pub list_scroll: f32 = 0.0
     /// Files still to be read for their symbols.
     pub unread: u64 = 0
-    pub console_scroll: f32 = 0.0
-    pub dragging: bool = false
-    /// Room at the top left for the window buttons macOS draws over the toolbar.
-    pub title_inset: f32 = 0.0
-    pub frame: Frame = .Window
     /// The review, kept while another tab shows, and whether it is on show.
     pub review: Option<Review> = .None
-    pub reviewing: bool = false
     /// The changed files as a tree, what of it was opened or closed by hand, and the file to show
     /// alone once the review has it.
     pub twigs: Vec<Twig> = []
@@ -311,8 +286,6 @@ pub struct State {
     pub menu: Option<CodeMenu> = .None
     /// The name that the pointer rested on, whose Quick Help is on show or asked for.
     pub rested: Option<ycode.Pos> = .None
-    /// Whether what the pointer just selected can be commented on with a button beside it.
-    pub offer: bool = false
     pub crumbs: Option<Crumbs> = .None
     /// The button that the pointer rests on, once its name shows.
     pub tip: Option<Tip> = .None
@@ -329,22 +302,14 @@ pub struct State {
     pub calls: Option<Calls> = .None
     /// The program being debugged.
     pub debug: Option<Session> = .None
-    pub debug_scroll: f32 = 0.0
     /// The breakpoints of files that no tab has, and whether any of them count.
     pub parked: Vec<Parked> = []
     /// Where programs that other tools debug have stopped.
     pub visits: Vec<Visit> = []
-    pub stops_off: bool = false
-    pub paste_patch: bool = false
     /// The terminals, at the bottom and beside the code, and which of each shows.
     pub terms: Vec<Term> = []
     pub front_low: str = ""
     pub front_side: str = ""
-    pub show_low: bool = false
-    /// What the panel at the bottom shows, or showed last, and whether it has all the room.
-    pub tab: Tab = .Terminal
-    pub low_full: bool = false
-    pub problem_scroll: f32 = 0.0
     /// Comments on the project's files, and the one being written.
     pub remarks: Vec<Remark> = []
     pub draft: Option<Draft> = .None
@@ -352,14 +317,6 @@ pub struct State {
     pub page_box: u64 = 0
     /// The terminal that is being given a name.
     pub naming: str = ""
-    pub show_side: bool = false
-    pub low_height: f32 = 280.0
-    pub side_width: f32 = 520.0
-    pub nav_width: f32 = NAVIGATOR
-    pub inspector_width: f32 = INSPECTOR
-    /// Part of a line scrolled in a terminal, and where the hand took the edge.
-    pub term_wheel: f32 = 0.0
-    pub term_grip: Option<f32> = .None
     /// After ⌃W, until it is clear where to: the terminal it was pressed in, or "".
     pub chord: Option<str> = .None
     /// The edge being moved, and the terminal or tab being dragged.
@@ -391,10 +348,53 @@ pub struct State {
     /// What is being said on the conversation, and the comment it answers.
     pub say: str = ""
     pub answering: Option<u64> = .None
-    /// Set after the first press on Merge; the second one merges.
-    pub merging: bool = false
     /// Where the conversation, set in type, is kept for the view to draw again.
     pub talk_box: u64 = 0
+    pub term_grip: Option<f32> = .None
+    pub focus: Focus = .Editor
+    pub width: f32 = 1440.0
+    pub height: f32 = 900.0
+    pub font_size: f32 = 13.0
+    /// Pixels a point.
+    pub scale: f32 = 2.0
+    /// A monospace character's width, as a share of the font size.
+    pub advance: f32 = 0.6
+    pub tree_scroll: f32 = 0.0
+    /// How far the other navigators' lists are scrolled.
+    pub list_scroll: f32 = 0.0
+    pub console_scroll: f32 = 0.0
+    /// Room at the top left for the window buttons macOS draws over the toolbar.
+    pub title_inset: f32 = 0.0
+    pub debug_scroll: f32 = 0.0
+    pub problem_scroll: f32 = 0.0
+    pub low_height: f32 = 280.0
+    pub side_width: f32 = 520.0
+    pub nav_width: f32 = NAVIGATOR
+    pub inspector_width: f32 = INSPECTOR
+    /// Part of a line scrolled in a terminal, and where the hand took the edge.
+    pub term_wheel: f32 = 0.0
+    pub navigator: u8 = 0
+    pub show_navigator: bool = true
+    pub show_inspector: bool = false
+    pub show_debug: bool = false
+    pub show_minimap: bool = true
+    pub wrap: bool = true
+    pub activity: Activity = .Idle
+    pub landing: bool = false
+    pub dragging: bool = false
+    pub frame: Frame = .Window
+    pub reviewing: bool = false
+    /// Whether what the pointer just selected can be commented on with a button beside it.
+    pub offer: bool = false
+    pub stops_off: bool = false
+    pub paste_patch: bool = false
+    pub show_low: bool = false
+    /// What the panel at the bottom shows, or showed last, and whether it has all the room.
+    pub tab: Tab = .Terminal
+    pub low_full: bool = false
+    pub show_side: bool = false
+    /// Set after the first press on Merge; the second one merges.
+    pub merging: bool = false
 }
 
 /// What a click does besides putting the caret there. `Context` is the right button.
@@ -555,7 +555,7 @@ pub enum Action {
     /// Goes back to one of the peeks under the one on top.
     PeekBack(u64)
     /// The function a call tree starts from.
-    CallRoot(CallNode)
+    CallRoot(Box<CallNode>)
     /// The functions under node `id`.
     Called { id: u64, nodes: Vec<CallNode> }
     OpenCall(u64)

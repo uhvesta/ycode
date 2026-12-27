@@ -7,7 +7,6 @@ pub struct Lang {
     pub name: str
     /// The short label and colour of its file icon.
     pub badge: str
-    pub tint: ui.Color
     pub extensions: Vec<str>
     pub filenames: Vec<str>
     /// What a file's `#!` line runs when it is of this language, versions aside.
@@ -18,7 +17,6 @@ pub struct Lang {
     pub query: str
     pub comment: str
     pub indent: u64
-    pub tabs: bool
     /// Language server commands to try in order; the first available one is used.
     pub lsp: Vec<Vec<str>>
     /// Precomputed `lsp_key` for each entry in `lsp`, so keystrokes never allocate keys.
@@ -31,6 +29,8 @@ pub struct Lang {
     /// The language between this one's own marks, as YAML is in a Helm template.
     pub under: str = ""
     pub within: Option<Within> = .None
+    pub tint: ui.Color
+    pub tabs: bool
     /// Text for reading, which [[read_prose]] colours and which can show as a page.
     pub prose: bool = false
 }

@@ -85,15 +85,15 @@ priv struct Serving {
     about: About
     term: vt.Terminal
     program: pty.Pty
-    listener: std.os.Fd
     viewers: Vec<Viewer>
     /// Typed, but the program hasn't read it yet.
     typed: std.bytes.Bytes
-    changed: bool = true
     saved: u64 = 0
+    code: Option<u8> = .None
+    listener: std.os.Fd
+    changed: bool = true
     /// Set once it is over: the program's exit code, unless this process was told to stop.
     over: bool = false
-    code: Option<u8> = .None
 }
 
 priv const PROGRAM: u64 = 1

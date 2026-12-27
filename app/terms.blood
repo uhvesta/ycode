@@ -5,14 +5,14 @@ namespace ycode
 /// Where a terminal shows, and what it is called there. Its session keeps this.
 @derive(Eq, Show)
 pub struct Dock {
-    pub side: bool = false
     pub group: str = ""
     pub named: str = ""
-    /// Under terminal `next` instead of to its right.
-    pub down: bool = false
     pub next: str = ""
     /// Its place among the terminals of its group, from 1.
     pub spot: u64 = 0
+    pub side: bool = false
+    /// Under terminal `next` instead of to its right.
+    pub down: bool = false
 }
 
 /// What the panel at the bottom can show.
@@ -24,30 +24,30 @@ pub struct Term {
     /// Its session.
     pub name: str
     pub title: str
-    /// Beside the code instead of below it.
-    pub side: bool
     /// Terminals of one group share their place, next to each other.
     pub group: str
     /// What the user calls it, if anything.
     pub named: str = ""
-    /// Under the one before it in its group, instead of starting a column to the right.
-    pub down: bool = false
     pub spot: u64 = 0
-    /// Its share of its place: a column has that of its first.
-    pub wide: f32 = 1.0
-    pub tall: f32 = 1.0
     /// The machine it was opened on, or "" for this one.
     pub host: str = ""
     pub cwd: str = ""
-    pub over: bool = false
     pub pane: ui.terminal.PaneState
-    /// What the pane was last laid out for: the font's size, and its advance in pixels.
-    priv fitted_size: f32 = 0.0
-    priv fitted_cell: f32 = 0.0
     /// What is typed here before its echo comes.
     pub ahead: Ahead = Ahead {}
     /// The size asked of it last, which the pane takes on a moment later while an edge is dragged.
     priv asked: Option<vt.GridSize> = .None
+    /// Its share of its place: a column has that of its first.
+    pub wide: f32 = 1.0
+    pub tall: f32 = 1.0
+    /// What the pane was last laid out for: the font's size, and its advance in pixels.
+    priv fitted_size: f32 = 0.0
+    priv fitted_cell: f32 = 0.0
+    /// Beside the code instead of below it.
+    pub side: bool
+    /// Under the one before it in its group, instead of starting a column to the right.
+    pub down: bool = false
+    pub over: bool = false
 }
 
 priv fn Term.sent(mut t: Term, bytes: [u8], now: u64) { t.ahead.typed(t.pane, bytes, now) }

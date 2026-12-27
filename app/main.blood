@@ -219,7 +219,6 @@ pub struct Driver {
     priv debuggers: Vec<Debugger>
     priv plan: Option<Plan> = .None
     priv clip: Option<str> = .None
-    priv want_paste: bool = false
     /// Files saved since the host last asked, for a host that embeds the editor.
     pub saved: Vec<str> = []
     /// Code the user asked the host about, as JSON events.
@@ -238,8 +237,6 @@ pub struct Driver {
     /// Files the crew has now: path, whether read for the first time, and language index.
     priv asked: Map<u64, (str, bool, u64)>
     priv next_ask: u64 = 1
-    /// Whether open files wait for the project's names to be coloured right.
-    priv recolour: bool = true
     priv hunt: Option<Hunt> = .None
     /// The repository's folder, or "", and the commit its files were last compared with.
     priv top: str
@@ -247,7 +244,6 @@ pub struct Driver {
     /// `git status`: none or one, what it has said, and whether to run it again after.
     priv git: Vec<std.sys.IoChild>
     priv git_out: std.bytes.Bytes
-    priv git_again: bool = false
     /// Other commands under way, whose output is wanted once they end.
     priv jobs: Vec<Job>
     /// The next file of the review to colour.
@@ -261,6 +257,10 @@ pub struct Driver {
     priv sends: Vec<str> = []
     priv helpers: Vec<std.sys.IoChild>
     priv helper_said: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv want_paste: bool = false
+    /// Whether open files wait for the project's names to be coloured right.
+    priv recolour: bool = true
+    priv git_again: bool = false
 }
 
 /// Whether [[Driver.work]] has anything left to do.
@@ -1291,8 +1291,8 @@ pub fn Driver.listen(mut d: Driver) -> bool needs { ts.Sys, std.sys.Fs, std.sys.
                 .Peeked { path, line, unit } => d.show_peek(path, place(d.lines_of(path), (line, unit)))
                 .NoCalls => d.no_calls("the language server knows of no function here, or can't list calls")
                 .CallRoot(item) => {
-                    let nodes = d.call_nodes([item.clone()])
-                    d.send(.CallRoot(nodes[0].clone()))
+                    let nodes = d.call_nodes([item.get()])
+                    d.send(.CallRoot(Box.new(nodes[0].clone())))
                 }
                 .Called { id, items } => d.send(.Called { id, nodes: d.call_nodes(items) })
                 .Hovered { path, at, text } => d.send(.Hovered { path: path.clone(), at, lines: d.help_lines(path, text) })

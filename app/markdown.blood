@@ -137,10 +137,10 @@ pub enum Backing { Block, Bar, Rule, Chip, Box, Ticked, Stroke }
 /// A heading, a paragraph, a table and so on, `h` points tall, from lines `from..to` of the source. Its `text` is
 /// what selecting it selects. Code has the line that it starts at, and what is `tight` has no empty line after it.
 @derive(Eq, Show)
-pub struct Slab { pub h: f32, pub from: u64, pub to: u64, pub words: Vec<Words> = [], pub plates: Vec<Plate> = [], pub text: Vec<u8> = [], pub code: Option<u64> = .None, pub tight: bool = false }
+pub struct Slab { pub from: u64, pub to: u64, pub words: Vec<Words> = [], pub plates: Vec<Plate> = [], pub text: Vec<u8> = [], pub code: Option<u64> = .None, pub h: f32, pub tight: bool = false }
 
 /// A page set in type, and what it was made of. The blocks from `first` on were last drawn at `tops`.
-pub struct Setting { gauge: Gauge = Gauge {}, left: f32 = 0.0, scroll: f32 = 0.0, most: f32 = 0.0, first: u64 = 0, tops: Vec<f32> = [], path: str = "", rev: u64 = 0, width: f32 = 0.0, painted: u64 = 0, slabs: Vec<Slab> = [], links: Vec<str> = [], tries: u8 = 0 }
+pub struct Setting { gauge: Gauge = Gauge {}, first: u64 = 0, tops: Vec<f32> = [], path: str = "", rev: u64 = 0, painted: u64 = 0, slabs: Vec<Slab> = [], links: Vec<str> = [], left: f32 = 0.0, scroll: f32 = 0.0, most: f32 = 0.0, width: f32 = 0.0, tries: u8 = 0 }
 
 const HUE_TEXT: u8 = 40
 const HUE_DIM: u8 = 41
@@ -319,7 +319,7 @@ priv fn greater_u8(a: u8, b: u8) -> u8 { if a > b { a } else { b } }
 
 /// A list or a quotation around what comes: the number its next item has, if they are numbered.
 @derive(Copy)
-priv struct Level { quote: bool, number: Option<u64> = .None, tight: bool = false }
+priv struct Level { number: Option<u64> = .None, quote: bool, tight: bool = false }
 
 /// Sets a file in type, `w` points wide.
 pub fn set_page(d: Doc, w: f32, size: f32, mut g: Gauge, mut v: ui.View<Action>) -> (Vec<Slab>, Vec<str>) {
