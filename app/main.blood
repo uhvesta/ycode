@@ -770,9 +770,11 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
             let .Some(i) = d.store.state.find_doc(path) else { return }
             let .Some(l) = d.store.state.docs[i].lang else { return }
             let rev = d.store.state.docs[i].buffer.rev
-            let open: Vec<str> = []
-            for doc in d.store.state.docs { open.push(doc.path.clone()) }
-            d.syntax.keep(open)
+            if d.syntax.held_count() > d.store.state.docs.len() {
+                let open = Vec.with_capacity<str>(d.store.state.docs.len())
+                for doc in d.store.state.docs { open.push(doc.path.clone()) }
+                d.syntax.keep(open)
+            }
             let paint = d.syntax.follow(d.store.state.langs[l], path, d.store.state.docs[i].buffer.lines, d.store.state.docs[i].spans.len(), d.store.state.index)
             if !paint.is_shown(d.store.state.docs[i].spans, d.store.state.docs[i].symbols) { d.send(.Highlighted { path: path.clone(), rev, paint }) }
         }
@@ -795,11 +797,17 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
             d.servers[i].sync(d.store.state.langs[l].lsp_id, path, d.store.state.docs[k].buffer.text())
         }
         .Complete { path, at } => {
-            // The server must know the text the question is about.
-            d.perform(.Sync(path.clone()))
             let .Some(i) = d.server_of(path) else { return }
             let .Some(k) = d.store.state.find_doc(path) else { return }
             if at.line >= d.store.state.docs[k].buffer.lines.len() { return }
+            // The server must know the text the question is about.
+            let rev = d.store.state.docs[k].buffer.rev
+            if !(d.synced.get_view(path) is .Some(r) && r == rev) {
+                if d.store.state.docs[k].lang is .Some(l) {
+                    d.synced.insert(path.clone(), rev)
+                    d.servers[i].sync(d.store.state.langs[l].lsp_id, path, d.store.state.docs[k].buffer.text())
+                }
+            }
             d.servers[i].complete(path, at, to_utf16(d.store.state.docs[k].buffer.lines[at.line], at.col))
         }
         .Hover { path, at } => if d.server_at(path, at) is .Some(p) {
@@ -1011,21 +1019,26 @@ priv fn lang_uses_key(l: Lang, key: str) -> bool {
 /// The server for a file's language, started on first use. Languages that share a server command
 /// share one process, and unavailable commands fall through to the next candidate.
 priv fn Driver.server_of(mut d: Driver, path: str) -> Option<u64> needs { std.sys.Fs, std.sys.Process } {
-    let .Some(l) = lang_for(d.store.state.langs, path) else { return .None }
-    let lang = d.store.state.langs[l].clone()
-    for cmd in lang.lsp {
-        if cmd.is_empty() { continue }
-        let key = lsp_key(cmd)
+    let l_opt: Option<u64> = match d.store.state.find_doc(path) {
+        .Some(k) => d.store.state.docs[k].lang
+        .None => lang_for(d.store.state.langs, path)
+    }
+    let .Some(l) = l_opt else { return .None }
+    let n = d.store.state.langs[l].lsp.len()
+    for c in 0..n {
+        if d.store.state.langs[l].lsp[c].is_empty() { continue }
+        let key = d.store.state.langs[l].lsp_keys[c]
         if d.absent.contains(key) { continue }
         for i in 0..d.servers.len_linear() {
             if d.servers[i].alive && d.servers[i].key == key { return .Some(i) }
         }
+        let cmd = d.store.state.langs[l].lsp[c].clone()
         match try Server.start(cmd, d.store.state.root, d.far, d.syntax.resources) {
             .Ok(s) => {
                 d.servers.push_linear(move s)
                 return .Some(d.servers.len_linear() - 1)
             }
-            .Err(_) => d.absent.push(key)
+            .Err(_) => d.absent.push(key.clone())
         }
     }
     .None

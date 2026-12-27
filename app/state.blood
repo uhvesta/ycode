@@ -778,8 +778,11 @@ pub fn State.fit_rows(mut s: State) {
     if s.active >= s.docs.len() { return }
     let width = if s.wrap && s.width > 0.0 { greater(s.columns(), 21) - 1 } else { 0 }
     let was = s.docs[s.active].wrapped.width
+    if was == width && s.docs[s.active].wrapped.rev == s.docs[s.active].buffer.rev && s.docs[s.active].wrapped.folds == s.docs[s.active].folds && s.remarks.is_empty() && s.draft is .None && s.docs[s.active].wrapped.cards.is_empty() { return }
     let cards: Vec<(u64, u64)> = []
-    for k in s.cards() { if cards.len() > 0 && cards[cards.len() - 1].0 == k.line { let n = cards.len() - 1; cards[n].1 += k.rows } else { cards.push((k.line, k.rows)) } }
+    if !s.remarks.is_empty() || s.draft is .Some(_) {
+        for k in s.cards() { if cards.len() > 0 && cards[cards.len() - 1].0 == k.line { let n = cards.len() - 1; cards[n].1 += k.rows } else { cards.push((k.line, k.rows)) } }
+    }
     if was == width { s.docs[s.active].wrap_to(width, cards); return }
     let lh = s.line_height()
     let at = s.docs[s.active].scroll / lh
@@ -829,12 +832,35 @@ pub fn State.editor_height(s: State) -> f32 {
 pub fn State.page(s: State) -> u64 { greater((s.editor_height() / s.line_height()).to_u64(), 2) - 1 }
 
 /// Whether every folder above entry `i` is open. `stops` is the depth of the closed one so far.
+/// Counts visible entries in the project tree without allocating a `Vec`.
+pub fn State.visible_entry_count(s: State) -> u64 {
+    let n: u64 = 0
+    if !s.filter.is_empty() {
+        let want = std.text.ascii_lower_str(s.filter)
+        for i in 0..s.entries.len() {
+            if !s.entries[i].is_dir && find_ci(s.entries[i].name, want) is .Some(_) { n += 1 }
+        }
+        return n
+    }
+    let closed: Option<u64> = .None
+    for i in 0..s.entries.len() {
+        let depth = s.entries[i].depth
+        if closed is .Some(at) {
+            if depth > at { continue }
+            closed = .None
+        }
+        n += 1
+        if s.entries[i].is_dir && !s.entries[i].open { closed = .Some(depth) }
+    }
+    n
+}
+
 pub fn State.visible_entries(s: State) -> Vec<u64> {
     let out: Vec<u64> = []
     if !s.filter.is_empty() {
-        let want = std.text.lower(s.filter)
+        let want = std.text.ascii_lower_str(s.filter)
         for i in 0..s.entries.len() {
-            if !s.entries[i].is_dir && std.text.lower(s.entries[i].name).contains(want) { out.push(i) }
+            if !s.entries[i].is_dir && find_ci(s.entries[i].name, want) is .Some(_) { out.push(i) }
         }
         return out
     }
@@ -914,7 +940,7 @@ pub const NODES: u64 = 256
 /// The room over the first row of a list at the left.
 pub const LIST_PAD: f32 = 6.0
 
-pub fn State.tree_height(s: State) -> f32 { LIST_PAD * 2.0 + (s.visible_entries().len() + 1).to_f32() * ROW }
+pub fn State.tree_height(s: State) -> f32 { LIST_PAD * 2.0 + (s.visible_entry_count() + 1).to_f32() * ROW }
 pub fn State.tree_room(s: State) -> f32 { s.height - s.toolbar() - 62.0 }
 
 /// Whether the front file is text to read, such as Markdown, and not code.

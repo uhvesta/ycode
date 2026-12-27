@@ -94,6 +94,14 @@ pub const NO_LIMIT: u32 = 0xFFFF_FFFF
 /// text of the call before. Ask again with the same text once [[Held.has_come]].
 pub fn Grammar.update(g: Grammar, t: Held, src: [u8], ms: u32) -> Option<Touched> needs { ts.Sys } {
     let out = Vec.filled<u32>(2, 0)
+    g.update_with(t, src, ms, mut out)
+}
+
+/// Same as [[Grammar.update]], reusing `out` (length >= 2) to avoid a heap allocation per call.
+pub fn Grammar.update_with(g: Grammar, t: Held, src: [u8], ms: u32, mut out: Vec<u32>) -> Option<Touched> needs { ts.Sys } {
+    if out.len() < 2 { out = Vec.filled<u32>(2, 0) }
+    out[0] = 0
+    out[1] = 0
     let kind = ts.Sys.update(g.handle, t.handle, src, ms, mut out)
     if kind == 0 { .None } else { .Some(Touched { from: out[0], to: out[1], whole: kind == 2, late: kind == 3 }) }
 }
@@ -105,16 +113,23 @@ pub fn Held.has_come(t: Held) -> bool needs { ts.Sys } { ts.Sys.late(t.handle) =
 
 /// The captures that touch bytes `from..to`, in document order, outer nodes first.
 pub fn Held.captures(t: Held, from: u32, to: u32) -> Vec<Capture> needs { ts.Sys } {
-    let room: u64 = (to - from).to_u64() + 1024
-    let out = Vec.filled<u32>(room, 0)
-    let n = ts.Sys.captures(t.handle, from, to, mut out)
-    if n * 3 > room {
-        out = Vec.filled<u32>(n * 3, 0)
-        n = ts.Sys.captures(t.handle, from, to, mut out)
-    }
-    let caps = Vec.with_capacity<Capture>(n)
-    for i in 0..n { caps.push(Capture { start: out[i * 3], end: out[i * 3 + 1], name: out[i * 3 + 2] }) }
+    let raw: Vec<u32> = []
+    let caps: Vec<Capture> = []
+    t.captures_into(from, to, mut raw, mut caps)
     caps
+}
+
+/// Same as [[Held.captures]], reusing `raw` and `caps` buffers to avoid allocations on keystrokes.
+pub fn Held.captures_into(t: Held, from: u32, to: u32, mut raw: Vec<u32>, mut caps: Vec<Capture>) needs { ts.Sys } {
+    let room: u64 = (to - from).to_u64() + 1024
+    if raw.len() < room { raw = Vec.filled<u32>(room, 0) }
+    let n = ts.Sys.captures(t.handle, from, to, mut raw)
+    if n * 3 > raw.len() {
+        raw = Vec.filled<u32>(n * 3, 0)
+        n = ts.Sys.captures(t.handle, from, to, mut raw)
+    }
+    caps.clear()
+    for i in 0..n { caps.push(Capture { start: raw[i * 3], end: raw[i * 3 + 1], name: raw[i * 3 + 2] }) }
 }
 
 /// Threads that read files and find their symbols: the captures named `decl.*`. Give it back with

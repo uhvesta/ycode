@@ -3,46 +3,102 @@ namespace ycode
 
 pub struct Match { pub score: i64, pub at: Vec<u64> }
 
-priv fn starts_word(s: str, i: u64) -> bool {
+@inline
+priv fn lower_ascii(b: u8) -> u8 { if b >= 'A' && b <= 'Z' { b + 32 } else { b } }
+
+@inline
+priv fn starts_word_bytes(s: [u8], i: u64) -> bool {
     if i == 0 { return true }
-    let c = s.byte(i)
-    let p = s.byte(i - 1)
+    let c = s[i]
+    let p = s[i - 1]
     !is_word(p) || p == '_' || (c >= 'A' && c <= 'Z' && !(p >= 'A' && p <= 'Z'))
+}
+
+/// Finds `low_q` (already ASCII-lowercased) inside `text` ignoring ASCII case, with zero allocations.
+pub fn find_ci(text: [u8], low_q: [u8]) -> Option<u64> {
+    let m = low_q.len()
+    let n = text.len()
+    if m == 0 { return .Some(0) }
+    if m > n { return .None }
+    let first = low_q[0]
+    let limit = n - m + 1
+    let i: u64 = 0
+    while i < limit {
+        if lower_ascii(text[i]) == first {
+            let k: u64 = 1
+            while k < m && lower_ascii(text[i + k]) == low_q[k] { k += 1 }
+            if k == m { return .Some(i) }
+        }
+        i += 1
+    }
+    .None
+}
+
+/// Scores `low_q` (already ASCII-lowercased) against `text` with zero heap allocations.
+/// Produces the exact same score as [[fuzzy]].
+pub fn fuzzy_score(low_q: [u8], text: [u8]) -> Option<i64> {
+    if find_ci(text, low_q) is .Some(from) {
+        let bonus: i64 = if from == 0 { 60 } else if starts_word_bytes(text, from) { 40 } else { 10 }
+        return .Some(100 + bonus - text.len().to_i64())
+    }
+    let score: i64 = 0
+    let i: u64 = 0
+    let qn = low_q.len()
+    let tn = text.len()
+    for k in 0..qn {
+        let c = low_q[k]
+        if c == ' ' { continue }
+        let first: Option<u64> = .None
+        let word: Option<u64> = .None
+        for j in i..tn {
+            if lower_ascii(text[j]) != c { continue }
+            if first is .None { first = .Some(j) }
+            if starts_word_bytes(text, j) { word = .Some(j); break }
+        }
+        let .Some(near) = first else { return .None }
+        let hit = if near == i && k > 0 { near } else { word ?? near }
+        score += if hit == i && k > 0 { 8 } else if starts_word_bytes(text, hit) { 10 } else { 0 }
+        i = hit + 1
+    }
+    .Some(score - tn.to_i64())
+}
+
+/// Matches `low_q` (already ASCII-lowercased) against `text`, returning both score and positions.
+pub fn fuzzy_with_low(low_q: [u8], text: [u8]) -> Option<Match> {
+    let qn = low_q.len()
+    let tn = text.len()
+    if find_ci(text, low_q) is .Some(from) {
+        let at = Vec.with_capacity<u64>(qn)
+        for i in from..from + qn { at.push(i) }
+        let bonus: i64 = if from == 0 { 60 } else if starts_word_bytes(text, from) { 40 } else { 10 }
+        return .Some(Match { score: 100 + bonus - tn.to_i64(), at })
+    }
+    let at = Vec.with_capacity<u64>(qn)
+    let score: i64 = 0
+    let i: u64 = 0
+    for k in 0..qn {
+        let c = low_q[k]
+        if c == ' ' { continue }
+        let first: Option<u64> = .None
+        let word: Option<u64> = .None
+        for j in i..tn {
+            if lower_ascii(text[j]) != c { continue }
+            if first is .None { first = .Some(j) }
+            if starts_word_bytes(text, j) { word = .Some(j); break }
+        }
+        let .Some(near) = first else { return .None }
+        let hit = if near == i && k > 0 { near } else { word ?? near }
+        score += if hit == i && k > 0 { 8 } else if starts_word_bytes(text, hit) { 10 } else { 0 }
+        at.push(hit)
+        i = hit + 1
+    }
+    .Some(Match { score: score - tn.to_i64(), at })
 }
 
 /// Matches `query` against `text`. For each letter it takes the next word start if one fits, and
 /// otherwise the next place the letter appears.
 pub fn fuzzy(query: str, text: str) -> Option<Match> {
-    let q = std.text.ascii_lower_str(query)
-    let t = std.text.ascii_lower_str(text)
-    // A run of the whole query beats letters picked from here and there.
-    let run = (try t.find(q)).ok()
-    if run is .Some(from) {
-        let at: Vec<u64> = []
-        for i in from..from + q.len() { at.push(i) }
-        let bonus: i64 = if from == 0 { 60 } else if starts_word(text, from) { 40 } else { 10 }
-        return .Some(Match { score: 100 + bonus - text.len().to_i64(), at })
-    }
-    let at: Vec<u64> = []
-    let score: i64 = 0
-    let i: u64 = 0
-    for k in 0..q.len() {
-        let c = q.byte(k)
-        if c == ' ' { continue }
-        let first: Option<u64> = .None
-        let word: Option<u64> = .None
-        for j in i..t.len() {
-            if t.byte(j) != c { continue }
-            if first is .None { first = .Some(j) }
-            if starts_word(text, j) { word = .Some(j); break }
-        }
-        let .Some(near) = first else { return .None }
-        let hit = if near == i && k > 0 { near } else { word ?? near }
-        score += if hit == i && k > 0 { 8 } else if starts_word(text, hit) { 10 } else { 0 }
-        at.push(hit)
-        i = hit + 1
-    }
-    .Some(Match { score: score - text.len().to_i64(), at })
+    fuzzy_with_low(std.text.ascii_lower_str(query), text)
 }
 
 /// Whether the letters of `low`, a query in lower case, appear in `text` in order.
@@ -52,8 +108,7 @@ pub fn in_order(low: [u8], text: [u8]) -> bool {
     while k < n && low[k] == ' ' { k += 1 }
     if k == n { return true }
     for i in 0..text.len() {
-        let b = text[i]
-        if b >= 'A' && b <= 'Z' { b += 32 }
+        let b = lower_ascii(text[i])
         if b != low[k] { continue }
         k += 1
         while k < n && low[k] == ' ' { k += 1 }

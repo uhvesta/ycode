@@ -21,6 +21,10 @@ pub struct Buffer {
     pub more: Vec<(Pos, Pos)> = []
     pub rev: u64 = 1
     pub saved_rev: u64 = 1
+    /// Line range touched by the latest single `splice` (for incremental wrap updates).
+    pub edit_from: u64 = 0
+    pub edit_old_to: u64 = 0
+    pub edit_new_to: u64 = 0
     priv undo: Vec<Change> = []
     priv redo: Vec<Change> = []
     /// The display column that up and down try to return to.
@@ -34,16 +38,27 @@ pub fn lesser(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
 pub fn greater(a: u64, b: u64) -> u64 { if a > b { a } else { b } }
 
 pub fn Buffer.from_text(text: str) -> Buffer {
-    let lines: Vec<str> = []
-    for line in text.split("\n") {
-        lines.push(if line.ends_with("\r") { line[0..line.len() - 1].clone() } else { line.clone() })
+    let n = text.len()
+    let count: u64 = 1
+    for i in 0..n { if text.byte(i) == '\n' { count += 1 } }
+    let lines = Vec.with_capacity<str>(count)
+    let start: u64 = 0
+    for i in 0..n {
+        if text.byte(i) == '\n' {
+            let end = if i > start && text.byte(i - 1) == '\r' { i - 1 } else { i }
+            lines.push(text[start..end].clone())
+            start = i + 1
+        }
     }
-    if lines.is_empty() { lines.push("") }
+    let end = if n > start && text.byte(n - 1) == '\r' { n - 1 } else { n }
+    lines.push(text[start..end].clone())
     Buffer { lines }
 }
 
 pub fn Buffer.text(b: Buffer) -> str {
-    let out = std.text.Builder.new()
+    let total: u64 = b.lines.len().saturating_sub(1)
+    for line in b.lines { total += line.len() }
+    let out = std.text.Builder.with_capacity(total)
     for i in 0..b.lines.len() {
         if i > 0 { out.push_ascii(10) }
         out.push_str(b.lines[i])
@@ -59,8 +74,11 @@ pub fn Buffer.range(b: Buffer) -> (Pos, Pos) { if b.anchor < b.cursor { (b.ancho
 pub fn Buffer.has_selection(b: Buffer) -> bool { b.cursor != b.anchor }
 
 pub fn Buffer.slice(b: Buffer, from: Pos, to: Pos) -> str {
+    if from == to { return "" }
     if from.line == to.line { return b.lines[from.line][from.col..to.col].clone() }
-    let out = std.text.Builder.new()
+    let total = b.lines[from.line].len() - from.col + to.col + (to.line - from.line)
+    for i in from.line + 1..to.line { total += b.lines[i].len() }
+    let out = std.text.Builder.with_capacity(total)
     out.push_str(b.lines[from.line][from.col..])
     for i in from.line + 1..to.line {
         out.push_ascii(10)
@@ -97,16 +115,74 @@ priv fn end_of(at: Pos, text: str) -> Pos {
     if rows == 0 { Pos { line: at.line, col: at.col + text.len() } } else { Pos { line: at.line + rows, col: text.len() - last } }
 }
 
+priv fn join3(a: str, b: str, c: str) -> str {
+    let out = std.text.Builder.with_capacity(a.len() + b.len() + c.len())
+    out.push_str(a)
+    out.push_str(b)
+    out.push_str(c)
+    out.finish()
+}
+
+priv fn join2(a: str, b: str) -> str {
+    let out = std.text.Builder.with_capacity(a.len() + b.len())
+    out.push_str(a)
+    out.push_str(b)
+    out.finish()
+}
+
 priv fn splice(mut b: Buffer, from: Pos, to: Pos, text: str) {
-    let head = b.lines[from.line][0..from.col]
-    let tail = b.lines[to.line][to.col..]
-    let fresh: Vec<str> = []
-    for part in text.split("\n") { fresh.push(part.clone()) }
-    if fresh.is_empty() { fresh.push("") }
-    fresh[0] = "$head${fresh[0]}"
+    // Count newlines in `text` without allocating a `split` vector.
+    let nl_count: u64 = 0
+    let first_nl: u64 = 0
+    for i in 0..text.len() {
+        if text.byte(i) == '\n' {
+            if nl_count == 0 { first_nl = i }
+            nl_count += 1
+        }
+    }
+    b.edit_from = from.line
+    b.edit_old_to = to.line + 1
+    b.edit_new_to = from.line + nl_count + 1
+    // Fast path 1: single-line edit with no newline (typing, backspace, single-line replace).
+    if from.line == to.line && nl_count == 0 {
+        let line = b.lines[from.line].clone()
+        b.lines[from.line] = join3(line[0..from.col], text, line[to.col..])
+        b.rev += 1
+        return
+    }
+    // Fast path 2: inserting a single newline on one line (pressing Return).
+    if from.line == to.line && nl_count == 1 {
+        let line = b.lines[from.line].clone()
+        let second = join2(text[first_nl + 1..], line[to.col..])
+        b.lines[from.line] = join2(line[0..from.col], text[0..first_nl])
+        let _ = try b.lines.insert(from.line + 1, move second)
+        b.rev += 1
+        return
+    }
+    // Fast path 3: joining two adjacent lines (backspace at start of line / delete at end of line).
+    if from.line + 1 == to.line && nl_count == 0 {
+        let merged = join3(b.lines[from.line][0..from.col], text, b.lines[to.line][to.col..])
+        b.lines[from.line] = move merged
+        let _ = b.lines.try_remove(to.line)
+        b.rev += 1
+        return
+    }
+    // General multi-line splice.
+    let head = b.lines[from.line][0..from.col].clone()
+    let tail = b.lines[to.line][to.col..].clone()
+    let fresh = Vec.with_capacity<str>(nl_count + 1)
+    let start: u64 = 0
+    for i in 0..text.len() {
+        if text.byte(i) == '\n' {
+            fresh.push(text[start..i].clone())
+            start = i + 1
+        }
+    }
+    fresh.push(text[start..].clone())
+    fresh[0] = join2(head, fresh[0])
     let last = fresh.len() - 1
-    fresh[last] = "${fresh[last]}$tail"
-    let out = Vec.with_capacity<str>(b.lines.len() + fresh.len())
+    fresh[last] = join2(fresh[last], tail)
+    let out = Vec.with_capacity<str>(b.lines.len() - (to.line - from.line) + nl_count)
     let i: u64 = 0
     let old = std.mem.replace(mut b.lines, [])
     let pending: Option<Vec<str>> = .Some(move fresh)

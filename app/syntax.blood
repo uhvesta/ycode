@@ -193,7 +193,16 @@ pub struct Syntax {
     priv fenced: Vec<(str, Vec<str>, Vec<Vec<Span>>)> = []
     /// The open files' trees, and the names that each defines.
     priv held: Vec<(str, ts.Held, Meant)> = []
+    /// Reusable scratch buffers for [[Syntax.paint]] so keystrokes avoid large reallocations.
+    priv buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv starts: Vec<u64> = []
+    priv toks: Vec<u8> = []
+    priv ts_out: Vec<u32> = []
+    priv cap_raw: Vec<u32> = []
+    priv caps: Vec<ts.Capture> = []
 }
+
+pub fn Syntax.held_count(x: Syntax) -> u64 { x.held.len() }
 
 /// New colours and symbols for rows `from..to`, which stand where `from..old_to` did.
 @derive(Eq, Show)
@@ -408,37 +417,48 @@ pub fn Syntax.keep(mut x: Syntax, open: Vec<str>) needs { ts.Sys } {
 
 priv fn Syntax.paint(mut x: Syntax, lang: Lang, t: ts.Held, lines: Vec<str>, had: u64, index: Index, mut meant: Meant) -> Paint needs { ts.Sys, std.sys.Fs } {
     let at = x.need(lang, x.patience)
-    let text = std.text.Builder.new()
-    let starts = Vec.with_capacity<u64>(lines.len())
+    let buf = std.mem.replace(mut x.buf, std.bytes.Bytes.new())
+    let starts = std.mem.replace(mut x.starts, [])
+    let toks = std.mem.replace(mut x.toks, [])
+    let ts_out = std.mem.replace(mut x.ts_out, [])
+    let cap_raw = std.mem.replace(mut x.cap_raw, [])
+    let caps = std.mem.replace(mut x.caps, [])
+    buf.clear()
+    starts.clear()
+    caps.clear()
     for line in lines {
-        starts.push(text.len())
-        text.push_str(line)
-        text.push_ascii(10)
+        starts.push(buf.len())
+        buf.push_str(line)
+        buf.push_byte(10)
     }
-    let bytes = text.view_of()
+    let bytes = buf.view_of()
     let from: u64 = 0
     let to = lines.len()
     let symbols: Vec<Symbol> = []
-    let caps: Vec<ts.Capture> = []
     if x.loaded[at].coming is .Some(_) { x.missed = true }
     let guess: Option<Guess> = .None
     if x.loaded[at].grammar is .Some(g) {
-        if g.update(t, bytes, if x.patience > 1_000 || had == 0 { ts.NO_LIMIT } else { x.soon }) is .Some(touched) {
+        if g.update_with(t, bytes, if x.patience > 1_000 || had == 0 { ts.NO_LIMIT } else { x.soon }, mut ts_out) is .Some(touched) {
             if !touched.whole && had > 0 {
                 from = line_of(starts, touched.from.to_u64())
                 to = line_of(starts, touched.to.to_u64()) + 1
             }
             if touched.late {
                 let old_to = (to + had).saturating_sub(lines.len())
-                if old_to < from { return Paint { from: 0, to: 0, old_to: 0, spans: [], symbols: [] } }
+                if old_to < from {
+                    x.buf = move buf; x.starts = move starts; x.toks = move toks; x.ts_out = move ts_out; x.cap_raw = move cap_raw; x.caps = move caps
+                    return Paint { from: 0, to: 0, old_to: 0, spans: [], symbols: [] }
+                }
                 meant.shift(from, to, old_to)
-                let widths: Vec<u64> = []
+                let widths = Vec.with_capacity<u64>(to - from)
                 for i in from..to { widths.push(lines[i].len()) }
                 let tail = (starts[to - 1] + lines[to - 1].len()).saturating_sub(touched.to.to_u64())
-                return Paint { from, to, old_to, spans: [], symbols: [], guess: .Some(Guess { head: touched.from.to_u64() - starts[from], tail, widths }) }
+                let head = touched.from.to_u64() - starts[from]
+                x.buf = move buf; x.starts = move starts; x.toks = move toks; x.ts_out = move ts_out; x.cap_raw = move cap_raw; x.caps = move caps
+                return Paint { from, to, old_to, spans: [], symbols: [], guess: .Some(Guess { head, tail, widths }) }
             }
             let end = if to < starts.len() { starts[to] } else { bytes.len() }
-            caps = t.captures(starts[from].to_u32(), end.to_u32())
+            t.captures_into(starts[from].to_u32(), end.to_u32(), mut cap_raw, mut caps)
             if x.loaded[at].meanings.any({ m => m.defines > 0 }) {
                 let fresh: Vec<Defined> = []
                 for c in caps {
@@ -454,14 +474,16 @@ priv fn Syntax.paint(mut x: Syntax, lang: Lang, t: ts.Held, lines: Vec<str>, had
                 if !whole && changed.any({ w => has_word(bytes[0..starts[from]], std.bytes.of_str(w)) || has_word(bytes[end..bytes.len()], std.bytes.of_str(w)) }) {
                     from = 0
                     to = lines.len()
-                    caps = t.captures(0, bytes.len().to_u32())
+                    t.captures_into(0, bytes.len().to_u32(), mut cap_raw, mut caps)
                 }
             }
         }
     }
     let base = starts[from]
     let end = if to < starts.len() { starts[to] } else { bytes.len() }
-    let toks = Vec.filled<u8>(end - base, T_PLAIN)
+    let need_toks = end - base
+    toks.clear()
+    for _ in 0..need_toks { toks.push(T_PLAIN) }
     let kin = family(lang.query)
     for c in caps {
         let m = x.loaded[at].meanings[c.name.to_u64()]
@@ -495,7 +517,8 @@ priv fn Syntax.paint(mut x: Syntax, lang: Lang, t: ts.Held, lines: Vec<str>, had
     for i in from..to {
         let start = starts[i] - base
         let n = lines[i].len()
-        let row: Vec<Span> = []
+        if n == 0 { spans.push([]); continue }
+        let row = Vec.with_capacity<Span>(8)
         let a: u64 = 0
         while a < n {
             let tok = toks[start + a]
@@ -506,12 +529,21 @@ priv fn Syntax.paint(mut x: Syntax, lang: Lang, t: ts.Held, lines: Vec<str>, had
         }
         spans.push(move row)
     }
+    x.buf = move buf
+    x.starts = move starts
+    x.toks = move toks
+    x.ts_out = move ts_out
+    x.cap_raw = move cap_raw
+    x.caps = move caps
     // One declaration can match twice, as a function and as a method; keep the later, finer one.
     let unique: Vec<Symbol> = []
-    for s in move symbols {
-        let last = unique.len()
-        if last > 0 && unique[last - 1].at == s.at { unique.truncate(last - 1) }
-        unique.push(move s)
+    if !symbols.is_empty() {
+        unique = Vec.with_capacity<Symbol>(symbols.len())
+        for s in move symbols {
+            let last = unique.len()
+            if last > 0 && unique[last - 1].at == s.at { unique.truncate(last - 1) }
+            unique.push(move s)
+        }
     }
     Paint { from, to, old_to: if had == 0 { 0 } else { to + had - lines.len() }, spans, symbols: unique }
 }
@@ -576,30 +608,42 @@ pub fn Paint.lay(move p: Paint, mut spans: Vec<Vec<Span>>, mut symbols: Vec<Symb
     if to == old_to {
         let i = from
         for row in move rows { spans[i] = move row; i += 1 }
+        // Fast path: when line count didn't change and symbols in `from..to` are identical, avoid
+        // cloning the entire file's symbol list on every keystroke.
+        let same = true
+        let fi: u64 = 0
+        for s in symbols {
+            if s.at.line < from { continue }
+            if s.at.line >= to { break }
+            if fi >= fresh.len() || s != fresh[fi] { same = false; break }
+            fi += 1
+        }
+        if same && fi == fresh.len() { return }
     } else {
         let old = std.mem.replace(mut spans, [])
-        let out = Vec.with_capacity<Vec<Span>>(old.len() + rows.len())
+        let out = Vec.with_capacity<Vec<Span>>(old.len() - (old_to - from) + rows.len())
         let waiting: Option<Vec<Vec<Span>>> = .Some(move rows)
         let i: u64 = 0
         for row in move old {
-            if i == from && std.mem.replace(mut waiting, .None) is .Some(list) { for r in list { out.push(r.clone()) } }
+            if i == from && std.mem.replace(mut waiting, .None) is .Some(list) { for r in move list { out.push(move r) } }
             if i < from || i >= old_to { out.push(move row) }
             i += 1
         }
-        if waiting is .Some(list) { for r in list { out.push(r.clone()) } }
+        if move waiting is .Some(list) { for r in move list { out.push(move r) } }
         spans = move out
     }
-    let kept: Vec<Symbol> = []
-    let waiting = true
-    for s in std.mem.replace(mut symbols, []) {
-        if s.at.line >= from && waiting { for f in fresh { kept.push(f.clone()) }; waiting = false }
-        if s.at.line < from { kept.push(s.clone()) } else if s.at.line >= old_to {
-            let moved = s.clone()
+    let old_syms = std.mem.replace(mut symbols, [])
+    let kept = Vec.with_capacity<Symbol>(old_syms.len() + fresh.len())
+    let pending: Option<Vec<Symbol>> = .Some(move fresh)
+    for s in move old_syms {
+        if s.at.line >= from && std.mem.replace(mut pending, .None) is .Some(list) { for f in move list { kept.push(move f) } }
+        if s.at.line < from { kept.push(move s) } else if s.at.line >= old_to {
+            let moved = move s
             moved.at.line = moved.at.line + to - old_to
             kept.push(move moved)
         }
     }
-    if waiting { for f in fresh { kept.push(f.clone()) } }
+    if move pending is .Some(list) { for f in move list { kept.push(move f) } }
     symbols = move kept
 }
 

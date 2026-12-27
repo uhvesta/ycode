@@ -84,12 +84,38 @@ pub fn first_among(scroll: f32, rows: Vec<f32>, pad: f32) -> (u64, f32) {
 /// How many rows fit in the window under it.
 pub fn State.fits(s: State, row: f32) -> u64 { (s.height / row).to_u64() + 2 }
 
+priv fn tree_entry_row(s: State, c: Chrome, i: u64, current: str, mut v: ui.View<Action>) {
+    let depth = if s.filter.is_empty() { s.entries[i].depth } else { 0 }
+    let x = 44.0 + depth.to_f32() * 14.0
+    let on = s.entries[i].path == current
+    v.row_ix(i, ui.Box { w: .Fill, h: fixed(ROW) }) { mut v =>
+        let color = row_ink(s, c, mut v, on)
+        if s.entries[i].is_dir { folder_icon(mut v, x, 5.0, 13.0, c.folder) } else { file_icon(mut v, x, 5.0, 14.0, s.langs, lang_for(s.langs, s.entries[i].path)) }
+        let font = ink(12.5, 0)
+        let name = fit(mut v, s.entries[i].name, s.nav_width - x - 48.0, font)
+        write(mut v, x + 21.0, 0.0, s.nav_width - x - 24.0, ROW, name, color, font)
+        let changed = s.changes.find_index({ ch => ch.path == s.entries[i].path })
+        if changed is .Some(ci) { write_right(mut v, s.nav_width - 40.0, 0.0, 24.0, ROW, s.changes[ci].status, if on { WHITE } else { c.dim }, 11.0) }
+        if s.entries[i].is_dir {
+            v.row("chevron", ui.Box { w: fixed(x - 5.0), h: .Fill, align: .Center, justify: .End }) { mut v =>
+                icon(mut v, "i", if s.entries[i].open { .ChevronDown } else { .ChevronRight }, 9.0, c.dim)
+            }
+        } else {
+            v.spacer("pad", fixed(1.0), .Fill)
+        }
+    }
+    v.on_click(.SelectEntry(i))
+    v.describe(0, s.entries[i].name)
+}
+
 priv fn project_tree(s: State, c: Chrome, mut v: ui.View<Action>) {
-    let rows = s.visible_entries()
+    let total = s.visible_entry_count()
     // The project itself is the first row.
     let (skip, top) = first_of(s.tree_scroll, ROW, LIST_PAD)
     let current = match s.doc() { .Some(d) => d.path.clone(), .None => "" }
-    rolling(mut v, "tree", skip, top, rows.len() + 1) { mut v =>
+    let from = skip.saturating_sub(1)
+    let to = lesser(total, skip + s.fits(ROW))
+    rolling(mut v, "tree", skip, top, total + 1) { mut v =>
         if skip == 0 {
             v.row("project", ui.Box { w: .Fill, h: fixed(ROW) }) { mut v =>
                 fill(mut v, 32.0, 5.0, 14.0, 14.0, c.accent, 3.5)
@@ -98,29 +124,30 @@ priv fn project_tree(s: State, c: Chrome, mut v: ui.View<Action>) {
                 v.row("chevron", ui.Box { w: fixed(30.0), h: .Fill, align: .Center, justify: .End }) { mut v => icon(mut v, "i", .ChevronDown, 9.0, c.dim) }
             }
         }
-        for k in skip.saturating_sub(1)..lesser(rows.len(), skip + s.fits(ROW)) {
-            let i = rows[k]
-            let depth = if s.filter.is_empty() { s.entries[i].depth } else { 0 }
-            let x = 44.0 + depth.to_f32() * 14.0
-            let on = s.entries[i].path == current
-            v.row_ix(i, ui.Box { w: .Fill, h: fixed(ROW) }) { mut v =>
-                let color = row_ink(s, c, mut v, on)
-                if s.entries[i].is_dir { folder_icon(mut v, x, 5.0, 13.0, c.folder) } else { file_icon(mut v, x, 5.0, 14.0, s.langs, lang_for(s.langs, s.entries[i].path)) }
-                let font = ink(12.5, 0)
-                let name = fit(mut v, s.entries[i].name, s.nav_width - x - 48.0, font)
-                write(mut v, x + 21.0, 0.0, s.nav_width - x - 24.0, ROW, name, color, font)
-                let changed = s.changes.find_index({ x => x.path == s.entries[i].path })
-                if changed is .Some(x) { write_right(mut v, s.nav_width - 40.0, 0.0, 24.0, ROW, s.changes[x].status, if on { WHITE } else { c.dim }, 11.0) }
-                if s.entries[i].is_dir {
-                    v.row("chevron", ui.Box { w: fixed(x - 5.0), h: .Fill, align: .Center, justify: .End }) { mut v =>
-                        icon(mut v, "i", if s.entries[i].open { .ChevronDown } else { .ChevronRight }, 9.0, c.dim)
-                    }
-                } else {
-                    v.spacer("pad", fixed(1.0), .Fill)
+        if s.filter.is_empty() {
+            // Stream visible rows in `from..to` directly with zero Vec allocation.
+            let closed: Option<u64> = .None
+            let vis: u64 = 0
+            for i in 0..s.entries.len() {
+                let depth = s.entries[i].depth
+                if closed is .Some(at) {
+                    if depth > at { continue }
+                    closed = .None
                 }
+                if vis >= to { break }
+                if vis >= from { tree_entry_row(s, c, i, current, mut v) }
+                vis += 1
+                if s.entries[i].is_dir && !s.entries[i].open { closed = .Some(depth) }
             }
-            v.on_click(.SelectEntry(i))
-            v.describe(0, s.entries[i].name)
+        } else {
+            let want = std.text.ascii_lower_str(s.filter)
+            let vis: u64 = 0
+            for i in 0..s.entries.len() {
+                if s.entries[i].is_dir || find_ci(s.entries[i].name, want) is .None { continue }
+                if vis >= to { break }
+                if vis >= from { tree_entry_row(s, c, i, current, mut v) }
+                vis += 1
+            }
         }
     }
     v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.ScrollTree(dy)), _ => .Pass } }

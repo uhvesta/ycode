@@ -2021,3 +2021,74 @@ test "hot-path navigation and scroll perform zero heap allocations in Store.send
     let allocs = std.perf.heap_allocs() - before
     assert allocs == 0
 }
+
+test "incremental wrap_to matches fresh from-scratch wrap_to across random edits" {
+    let d = Doc { path: "/demo/w.txt", name: "w.txt", lang: .None, buffer: Buffer.from_text("alpha beta gamma delta epsilon zeta\nshort\n\tindented long line with many words here\nend") }
+    let width: u64 = 20
+    d.wrap_to(width, [])
+    let rng = tca.Rng.new(777)
+    let bits: Vec<str> = ["x", " ", "word ", "\n", "é", "😀", "\t", "alpha beta gamma"]
+    for _ in 0..150 {
+        let pick = rng.below(6)
+        let lines = d.buffer.lines.len()
+        if pick < 3 && lines < 40 {
+            let ln = rng.below(lines)
+            let col = d.buffer.clamp(Pos { line: ln, col: rng.below(d.buffer.lines[ln].len() + 1) }).col
+            d.buffer.replace(Pos { line: ln, col }, Pos { line: ln, col }, bits[rng.below(bits.len())])
+        } else if pick == 3 {
+            let ln = rng.below(lines)
+            let a = d.buffer.clamp(Pos { line: ln, col: rng.below(d.buffer.lines[ln].len() + 1) })
+            let b_ln = lesser(ln + rng.below(2), lines - 1)
+            let b = d.buffer.clamp(Pos { line: b_ln, col: rng.below(d.buffer.lines[b_ln].len() + 1) })
+            if a < b { d.buffer.replace(a, b, "") } else if b < a { d.buffer.replace(b, a, "") }
+        } else if pick == 4 {
+            d.buffer.undo_last()
+        } else {
+            d.buffer.redo_last()
+        }
+        d.wrap_to(width, [])
+        let fresh = d.clone()
+        fresh.wrapped = WrapKey {}
+        fresh.wrap_to(width, [])
+        assert d.wraps == fresh.wraps
+    }
+}
+
+test "fuzzy_score matches fuzzy, and hunt_bytes finds exact and case-insensitive hits" {
+    for (q, t) in [("qu", "Queue"), ("q u", "Queue"), ("jr", "JobRunner"), ("zz", "Queue"), ("runner", "JobRunner"), ("view", "app/view.blood"), ("a b", "alpha_beta")] {
+        let low = std.text.ascii_lower_str(q)
+        let sc = fuzzy_score(low, t)
+        let full = fuzzy(q, t)
+        match (sc, full) {
+            (.Some(a), .Some(b)) => assert a == b.score
+            (.None, .None) => ()
+            _ => assert false
+        }
+    }
+    let hits: Vec<Hit> = []
+    hunt_bytes(std.bytes.of_str("one Foo\r\nfoo bar FOO\n"), std.bytes.of_str("foo"), false, "/a.txt", mut hits)
+    assert hits.len() == 3
+    assert hits[0] == Hit { path: "/a.txt", line: 0, text: "one Foo", from: 4, to: 7 }
+    assert hits[1] == Hit { path: "/a.txt", line: 1, text: "foo bar FOO", from: 0, to: 3 }
+    assert hits[2] == Hit { path: "/a.txt", line: 1, text: "foo bar FOO", from: 8, to: 11 }
+    let exact_hits: Vec<Hit> = []
+    hunt_bytes(std.bytes.of_str("one Foo\nfoo\n"), std.bytes.of_str("Foo"), true, "/a.txt", mut exact_hits)
+    assert exact_hits.len() == 1 && exact_hits[0].line == 0
+    let bin_hits: Vec<Hit> = []
+    hunt_bytes(std.bytes.of_str("abc\0foo"), std.bytes.of_str("foo"), false, "/b.bin", mut bin_hits)
+    assert bin_hits.is_empty()
+}
+
+test "visible_entry_count matches visible_entries with folds and filters" {
+    let s = sample()
+    s.entries = [
+        Entry { path: "/demo/a", name: "a", depth: 0, is_dir: true, open: false },
+        Entry { path: "/demo/a/x.go", name: "x.go", depth: 1, is_dir: false },
+        Entry { path: "/demo/b", name: "b", depth: 0, is_dir: true, open: true },
+        Entry { path: "/demo/b/y.go", name: "y.go", depth: 1, is_dir: false },
+        Entry { path: "/demo/z.rs", name: "z.rs", depth: 0, is_dir: false },
+    ]
+    assert s.visible_entry_count() == s.visible_entries().len() && s.visible_entry_count() == 4
+    s.filter = "GO"
+    assert s.visible_entry_count() == s.visible_entries().len() && s.visible_entry_count() == 2
+}

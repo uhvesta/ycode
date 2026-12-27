@@ -221,28 +221,89 @@ pub fn clock_text() -> str needs { std.sys.Clock } {
     }
 }
 
-/// A project search under way, a file at a time.
-pub struct Hunt { needle: str, exact: bool, next: u64 = 0, hits: Vec<Hit> = [], told: u64 = 0 }
+/// A project search under way, a file at a time, reusing one byte buffer across files.
+pub struct Hunt {
+    needle: str
+    exact: bool
+    next: u64 = 0
+    hits: Vec<Hit> = []
+    told: u64 = 0
+    priv buf: std.bytes.Bytes = std.bytes.Bytes.new()
+}
 
 pub const MOST_HITS: u64 = 500
 
 /// Capitals in the needle make the search mind case.
-pub fn Hunt.new(needle: str) -> Hunt { Hunt { needle: needle.clone(), exact: std.text.ascii_lower_str(needle) != needle } }
+pub fn Hunt.new(needle: str) -> Hunt {
+    let low = std.text.ascii_lower_str(needle)
+    Hunt { needle: needle.clone(), exact: low != needle }
+}
+
+/// Scans `data` for occurrences of `needle` (exact or ASCII case-insensitive) without allocating
+/// a lowercased copy or splitting non-matching lines.
+pub fn hunt_bytes(data: [u8], needle: [u8], exact: bool, path: str, mut hits: Vec<Hit>) {
+    let n = data.len()
+    let m = needle.len()
+    if m == 0 || m > n || n > 1_000_000 { return }
+    // Quick check for binary files (NUL byte in the first 8 KB, matching git's heuristic).
+    let probe = lesser(n, 8192)
+    for k in 0..probe { if data[k] == 0 { return } }
+    let first = needle[0]
+    let first_alt: u8 = if !exact && first >= 'a' && first <= 'z' { first - 32 } else { first }
+    let limit = n - m + 1
+    let line: u64 = 0
+    let line_start: u64 = 0
+    let counted_to: u64 = 0
+    let i: u64 = 0
+    while i < limit && hits.len() < MOST_HITS {
+        let b = data[i]
+        if b != first && b != first_alt { i += 1; continue }
+        let matched = true
+        if exact {
+            for k in 1..m { if data[i + k] != needle[k] { matched = false; break } }
+        } else {
+            for k in 1..m {
+                let c = data[i + k]
+                if c >= 'A' && c <= 'Z' { c += 32 }
+                if c != needle[k] { matched = false; break }
+            }
+        }
+        if !matched { i += 1; continue }
+        // Advance line number from `counted_to..i` once per hit.
+        for j in counted_to..i {
+            if data[j] == 10 { line += 1; line_start = j + 1 }
+        }
+        counted_to = i
+        let line_end = i + m
+        while line_end < n && data[line_end] != 10 { line_end += 1 }
+        let trim_end = if line_end > line_start && data[line_end - 1] == 13 { line_end - 1 } else { line_end }
+        let col = i - line_start
+        hits.push(Hit { path: path.clone(), line, text: std.text.from_utf8_lossy(data[line_start..trim_end]), from: col, to: col + m })
+        i += m
+    }
+}
+
+/// Extensions that are never searchable text, skipped before `open()`.
+priv fn is_binary_name(name: str) -> bool {
+    let i = name.len()
+    while i > 0 && name.byte(i - 1) != '.' { i -= 1 }
+    if i == 0 { return false }
+    match name[i..] {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "icns" | "ico" | "pdf" | "zip" | "gz" | "tar" | "zst" | "o" | "a" | "so" | "dylib" | "wasm" | "ttf" | "otf" | "woff" | "woff2" | "jar" | "class" | "pyc" | "crate" => true
+        _ => false
+    }
+}
 
 /// Searches the next file. False once there are no more, or enough was found.
 pub fn Hunt.step(mut h: Hunt, entries: Vec<Entry>) -> bool needs { std.sys.Fs } {
-    while h.next < entries.len() && entries[h.next].is_dir { h.next += 1 }
+    while h.next < entries.len() && (entries[h.next].is_dir || is_binary_name(entries[h.next].name)) { h.next += 1 }
     if h.next >= entries.len() || h.hits.len() >= MOST_HITS || h.needle.len() < 2 { return false }
     let path = entries[h.next].path.clone()
     h.next += 1
-    let text = (try std.sys.Fs.read_text(path)).ok() ?? ""
-    if text.len() > 1_000_000 || text.contains("\0") { return true }
-    let found = if h.exact { text.contains(h.needle) } else { std.text.ascii_lower_str(text).contains(h.needle) }
-    if !found { return true }
-    let b = Buffer.from_text(text)
-    for p in b.find_all(h.needle) {
-        h.hits.push(Hit { path: path.clone(), line: p.line, text: b.lines[p.line].clone(), from: p.col, to: p.col + h.needle.len() })
-        if h.hits.len() >= MOST_HITS { break }
-    }
+    let .Some(fd) = (try std.sys.Fs.open(path, .Read)).ok() else { return true }
+    h.buf.clear()
+    let _ = try std.sys.Fs.read_at(fd, 0, 1_000_001, mut h.buf)
+    let _ = try std.sys.Fs.close(move fd)
+    hunt_bytes(h.buf.view_of(), h.needle, h.exact, path, mut h.hits)
     true
 }

@@ -50,12 +50,112 @@ pub fn breaks_of(line: str, width: u64) -> (Vec<u64>, u64) {
     (starts, inset)
 }
 
+priv fn has_tab_from(line: str, from: u64) -> bool {
+    for i in from..line.len() { if line.byte(i) == '\t' { return true } }
+    false
+}
+
+/// Computes `Wrap` for one line if it wraps or has comment `extra` rows; `.None` if it takes one plain row.
+priv fn wrap_line(d: Doc, i: u64, width: u64, extra: u64) -> Option<(Vec<u64>, u64)> {
+    let line = d.buffer.lines[i]
+    let len = line.len()
+    if extra == 0 && len * TAB <= width { return .None }
+    let lead = line.skip_bytes(0, { b => b == '\t' })
+    if (extra == 0 && len + lead * (TAB - 1) <= width && !has_tab_from(line, lead)) || d.hidden_by(i) is .Some(_) { return .None }
+    let (starts, inset) = breaks_of(line, width)
+    if starts.is_empty() && extra == 0 { return .None }
+    .Some((move starts, inset))
+}
+
 /// Works the rows out again if the text, the folds or the width have changed since. The width is
 /// 0 for no wrapping. `cards` are lines with comments under them, in order, and the rows those take.
 pub fn Doc.wrap_to(mut d: Doc, width: u64, cards: Vec<(u64, u64)>) {
-    let key = WrapKey { rev: d.buffer.rev, width, folds: d.folds.clone(), cards: cards.clone() }
-    if d.wrapped == key { return }
-    d.wrapped = key
+    if d.wrapped.rev == d.buffer.rev && d.wrapped.width == width && d.wrapped.folds == d.folds && d.wrapped.cards == cards { return }
+    // Incremental fast path: a single `splice` changed lines `edit_from..edit_old_to` -> `edit_from..edit_new_to`,
+    // with width > 0 and unchanged folds and cards.
+    if width > 0 && d.wrapped.rev + 1 == d.buffer.rev && d.wrapped.width == width && d.wrapped.folds == d.folds && d.wrapped.cards == cards && cards.is_empty() {
+        let from = d.buffer.edit_from
+        let old_to = d.buffer.edit_old_to
+        let new_to = d.buffer.edit_new_to
+        if from < old_to && new_to <= d.buffer.lines.len() {
+            d.wrapped.rev = d.buffer.rev
+            d.across = 0
+            // Ultra-fast path: single line edited in place, neither previously wrapped nor newly wrapped.
+            if old_to == new_to && from + 1 == new_to {
+                let pos = d.wraps_before(from)
+                let had = pos < d.wraps.len() && d.wraps[pos].line == from
+                match wrap_line(d, from, width, 0) {
+                    .None => {
+                        if !had { return }
+                        let delta_drop = d.wraps[pos].starts.len() + d.wraps[pos].extra
+                        let _ = d.wraps.try_remove(pos)
+                        for j in pos..d.wraps.len() {
+                            d.wraps[j].before -= delta_drop
+                            d.wraps[j].row -= delta_drop
+                        }
+                        return
+                    }
+                    .Some((starts, inset)) => {
+                        let new_n = starts.len()
+                        if had {
+                            let old_n = d.wraps[pos].starts.len()
+                            d.wraps[pos].starts = move starts
+                            d.wraps[pos].inset = inset
+                            if new_n == old_n { return }
+                            for j in pos + 1..d.wraps.len() {
+                                d.wraps[j].before = d.wraps[j].before + new_n - old_n
+                                d.wraps[j].row = d.wraps[j].row + new_n - old_n
+                            }
+                            return
+                        }
+                        let before: u64 = if pos == 0 { 0 } else { d.wraps[pos - 1].before + d.wraps[pos - 1].starts.len() + d.wraps[pos - 1].extra }
+                        let row = d.unwrapped_row(from) + before
+                        let _ = try d.wraps.insert(pos, Wrap { line: from, row, before, starts, inset, extra: 0 })
+                        for j in pos + 1..d.wraps.len() {
+                            d.wraps[j].before += new_n
+                            d.wraps[j].row += new_n
+                        }
+                        return
+                    }
+                }
+            }
+            // General single-splice incremental update (e.g., pressing Enter or deleting a newline).
+            let lo = d.wraps_before(from)
+            let hi = lo
+            while hi < d.wraps.len() && d.wraps[hi].line < old_to { hi += 1 }
+            let added: u64 = if lo == 0 { 0 } else { d.wraps[lo - 1].before + d.wraps[lo - 1].starts.len() + d.wraps[lo - 1].extra }
+            let mid: Vec<Wrap> = []
+            for i in from..new_to {
+                if wrap_line(d, i, width, 0) is .Some((starts, inset)) {
+                    let n = starts.len()
+                    mid.push(Wrap { line: i, row: d.unwrapped_row(i) + added, before: added, starts, inset, extra: 0 })
+                    added += n
+                }
+            }
+            let old = std.mem.replace(mut d.wraps, [])
+            let out = Vec.with_capacity<Wrap>(old.len() - (hi - lo) + mid.len())
+            let mid_opt: Option<Vec<Wrap>> = .Some(move mid)
+            let idx: u64 = 0
+            for w in move old {
+                if idx == lo && std.mem.replace(mut mid_opt, .None) is .Some(ms) { for m in move ms { out.push(move m) } }
+                if idx < lo {
+                    out.push(move w)
+                } else if idx >= hi {
+                    let shifted = move w
+                    shifted.line = shifted.line + new_to - old_to
+                    shifted.before = added
+                    shifted.row = d.unwrapped_row(shifted.line) + added
+                    added += shifted.starts.len() + shifted.extra
+                    out.push(move shifted)
+                }
+                idx += 1
+            }
+            if move mid_opt is .Some(ms) { for m in move ms { out.push(move m) } }
+            d.wraps = move out
+            return
+        }
+    }
+    d.wrapped = WrapKey { rev: d.buffer.rev, width, folds: d.folds.clone(), cards: cards.clone() }
     d.wraps.clear()
     let added: u64 = 0
     if width == 0 {
@@ -69,18 +169,13 @@ pub fn Doc.wrap_to(mut d: Doc, width: u64, cards: Vec<(u64, u64)>) {
     d.across = 0
     let next: u64 = 0
     for i in 0..d.buffer.lines.len() {
-        // Most lines are too short, tabs at their start and all. Seeing so takes no walk along them.
-        let len = d.buffer.lines[i].len()
         let extra: u64 = 0
         if next < cards.len() && cards[next].0 == i { extra = cards[next].1; next += 1 }
-        if extra == 0 && len * TAB <= width { continue }
-        let lead = d.buffer.lines[i].skip_bytes(0, { b => b == '\t' })
-        if (extra == 0 && len + lead * (TAB - 1) <= width && !d.buffer.lines[i][lead..].contains("\t")) || d.hidden_by(i) is .Some(_) { continue }
-        let (starts, inset) = breaks_of(d.buffer.lines[i], width)
-        if starts.is_empty() && extra == 0 { continue }
-        let n = starts.len() + extra
-        d.wraps.push(Wrap { line: i, row: d.unwrapped_row(i) + added, before: added, starts, inset, extra })
-        added += n
+        if wrap_line(d, i, width, extra) is .Some((starts, inset)) {
+            let n = starts.len() + extra
+            d.wraps.push(Wrap { line: i, row: d.unwrapped_row(i) + added, before: added, starts, inset, extra })
+            added += n
+        }
     }
 }
 

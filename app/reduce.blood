@@ -1168,12 +1168,17 @@ priv fn summon(mut s: State, mode: PaletteMode) {
     refill(mut s)
 }
 
+priv fn rank_low(mut picks: Vec<Pick>, low: [u8], move p: Pick) {
+    if low.is_empty() { picks.push(move p); return }
+    let .Some(m) = fuzzy_with_low(low, p.title) else { return }
+    p.score += m.score
+    p.matched = move m.at
+    picks.insert_top_k(move p, 40, { a, b => a.score > b.score })
+}
+
 priv fn rank(mut picks: Vec<Pick>, query: str, move p: Pick) {
     if query.is_empty() { picks.push(move p); return }
-    let .Some(m) = fuzzy(query, p.title) else { return }
-    p.score += m.score
-    p.matched = m.at.clone()
-    picks.insert_top_k(move p, 40, { a, b => a.score > b.score })
+    rank_low(mut picks, std.text.ascii_lower_str(query), move p)
 }
 
 priv fn shell_pick(title: str, detail: str, host: str) -> Pick { Pick { title: title.clone(), detail: detail.clone(), kind: .Target, matched: [], score: 0, does: .Terminal(host.clone()) } }
@@ -1182,6 +1187,7 @@ priv fn shell_pick(title: str, detail: str, host: str) -> Pick { Pick { title: t
 priv fn refill(mut s: State) {
     let (mode, query) = match s.palette { .Some(p) => (p.mode, p.query.clone()), .None => return }
     let picks: Vec<Pick> = []
+    let low = std.text.ascii_lower_str(query)
     match mode {
         .Files => {
             if query.is_empty() {
@@ -1189,21 +1195,37 @@ priv fn refill(mut s: State) {
                 for d in s.docs {
                     picks.push(Pick { title: d.name.clone(), detail: s.relative(d.path), kind: .File, matched: [], score: 0, does: .Open { path: d.path.clone(), at: .None } })
                 }
-            }
-            let low = std.text.ascii_lower_str(query)
-            for e in s.entries {
-                if e.is_dir || query.is_empty() || !in_order(low, e.name) { continue }
-                rank(mut picks, query, Pick { title: e.name.clone(), detail: s.relative(e.path), kind: .File, matched: [], score: 6, does: .Open { path: e.path.clone(), at: .None } })
-            }
-            if !query.is_empty() {
-                // A name is looked at once, however many symbols have it, and most fail here.
-                let names = s.index.names
-                let fits = s.index.fits(low)
-                for x in s.index.rows {
-                    if !fits[x.name.to_u64()] { continue }
-                    if picks.len() >= 40 && best_score(query, names.at(x.name)) <= picks[picks.len() - 1].score { continue }
-                    let path = s.index.path(x)
-                    rank(mut picks, query, Pick { title: s.index.name(x), detail: "${s.relative(path)}:${x.line + 1}", kind: x.kind, matched: [], score: 0, does: .Open { path, at: .Some(x.at()) } })
+            } else {
+                // Pass 1: collect top-40 `(score, is_file, idx)` candidates with zero string/Pick allocations.
+                let top = Vec.with_capacity<(i64, bool, u64)>(40)
+                for ei in 0..s.entries.len() {
+                    if s.entries[ei].is_dir { continue }
+                    let .Some(sc) = fuzzy_score(low, s.entries[ei].name) else { continue }
+                    let total = sc + 6
+                    if top.len() >= 40 && total <= top[top.len() - 1].0 { continue }
+                    top.insert_top_k((total, true, ei), 40, { a, b => a.0 > b.0 })
+                }
+                let scores = s.index.scores(low)
+                for ri in 0..s.index.rows.len() {
+                    let sc = scores[s.index.rows[ri].name.to_u64()]
+                    if sc == NO_SCORE { continue }
+                    if top.len() >= 40 && sc <= top[top.len() - 1].0 { continue }
+                    top.insert_top_k((sc, false, ri), 40, { a, b => a.0 > b.0 })
+                }
+                // Pass 2: materialize Picks only for the final <= 40 winners.
+                picks = Vec.with_capacity<Pick>(top.len())
+                for (sc, is_file, idx) in top {
+                    if is_file {
+                        let e = s.entries[idx]
+                        let matched = match fuzzy_with_low(low, e.name) { .Some(m) => move m.at, .None => [] }
+                        picks.push(Pick { title: e.name.clone(), detail: s.relative(e.path), kind: .File, matched, score: sc, does: .Open { path: e.path.clone(), at: .None } })
+                    } else {
+                        let x = s.index.rows[idx]
+                        let matched = match fuzzy_with_low(low, s.index.names.at(x.name)) { .Some(m) => move m.at, .None => [] }
+                        let path = s.index.path(x)
+                        let rel = if path.starts_with("${s.root}/") { path[s.root.len() + 1..] } else { path[0..] }
+                        picks.push(Pick { title: s.index.name(x), detail: "$rel:${x.line + 1}", kind: x.kind, matched, score: sc, does: .Open { path, at: .Some(x.at()) } })
+                    }
                 }
             }
         }

@@ -223,12 +223,37 @@ pub fn letters(text: [u8]) -> u32 {
     out
 }
 
+priv fn letters_no_space(text: [u8]) -> u32 {
+    let out: u32 = 0
+    for c in text {
+        if c == ' ' { continue }
+        let l = c | 32
+        out |= 1u32 << (if l >= 'a' && l <= 'z' { l - 'a' } else { 26 + c % 6 }).to_u32()
+    }
+    out
+}
+
+/// Sentinel score for names that do not match a query.
+pub const NO_SCORE: i64 = -9_000_000_000
+
 /// For each name, whether it has the letters of `low`, a query in lower case, in order.
 pub fn Index.fits(x: Index, low: str) -> Vec<bool> {
     let out = Vec.filled<bool>(x.names.len(), false)
-    let want = letters(std.text.replace(low, " ", ""))
+    let want = letters_no_space(low)
     // Most fail on this, and their text isn't looked at.
     for i in 0..x.has.len() { if x.has[i] & want == want { out[i] = in_order(low, x.names.at(i.to_u32())) } }
+    out
+}
+
+/// Scores every unique name in `x` against ASCII-lowercased `low` once, with zero per-name allocations.
+pub fn Index.scores(x: Index, low: [u8]) -> Vec<i64> {
+    let out = Vec.filled<i64>(x.names.len(), NO_SCORE)
+    let want = letters_no_space(low)
+    for i in 0..x.has.len() {
+        if x.has[i] & want == want {
+            if fuzzy_score(low, x.names.at(i.to_u32())) is .Some(sc) { out[i] = sc }
+        }
+    }
     out
 }
 
