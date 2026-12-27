@@ -4,7 +4,7 @@ Package {
     version: "0.1.0"
     deps: [
         Dep { name: "ycode", source: .Workspace, allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-        Dep { name: "ts", source: .Workspace, allow_ffi: true }
+        Dep { name: "ts", source: .Git { url: "https://github.com/uhvesta/ts-blood.git", rev: "805397930d49a63a59dbd937d3440507becd8f85" }, allow_ffi: true }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
     ]
     ffi: Ffi { symbols: ["ycode_*"] }

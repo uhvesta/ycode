@@ -43,6 +43,14 @@ Lock {
       path: "pkg/image"
     }
     LockedDep {
+      name: "lsp"
+      url: "https://github.com/uhvesta/lsp-client-blood.git"
+      version: "0.1.0"
+      commit: "00ac26b9df8e697ba1c6fbcbe37f43a3eff9019d"
+      hash: "blake3:639c62273be4cf6c12e840cc648154d104d0ccf9a1957018532ee8701b9a023a"
+      caps: [.Process]
+    }
+    LockedDep {
       name: "md"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
@@ -96,6 +104,14 @@ Lock {
       path: "pkg/tls/io"
       deps: ["tls"]
       caps: [.Fs, .Net]
+    }
+    LockedDep {
+      name: "ts"
+      url: "https://github.com/uhvesta/ts-blood.git"
+      version: "0.2.0"
+      commit: "805397930d49a63a59dbd937d3440507becd8f85"
+      hash: "blake3:196e82c69eb124c9bafc6999a6c84f16c2ae71868fead95814b8e7487c6c4677"
+      allow_ffi: true
     }
     LockedDep {
       name: "ui"

@@ -215,6 +215,7 @@ pub struct Syntax {
     priv ts_out: Vec<u32> = []
     priv cap_raw: Vec<u32> = []
     priv caps: Vec<ts.Capture> = []
+    priv raw_syms: Vec<RawSym> = []
 }
 
 pub fn Syntax.held_count(x: Syntax) -> u64 { x.held.len() }
@@ -478,16 +479,31 @@ priv fn first_sym_at(syms: Vec<Symbol>, line: u64) -> u64 {
     lo
 }
 
-priv fn line_syms_match(old_syms: Vec<Symbol>, old_line: u64, new_syms: Vec<Symbol>, new_line: u64) -> bool {
+@derive(Copy)
+priv struct RawSym { line: u64, col: u64, kind: Kind, a: u64, b: u64 }
+
+priv fn first_raw_sym_at(syms: Vec<RawSym>, line: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = syms.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if syms[mid].line < line { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+priv fn line_raw_syms_match(old_syms: Vec<Symbol>, old_line: u64, new_syms: Vec<RawSym>, new_line: u64, bytes: [u8], buf_base: u64) -> bool {
     let oi = first_sym_at(old_syms, old_line)
-    let ni = first_sym_at(new_syms, new_line)
+    let ni = first_raw_sym_at(new_syms, new_line)
     while oi < old_syms.len() && old_syms[oi].at.line == old_line {
-        if ni >= new_syms.len() || new_syms[ni].at.line != new_line { return false }
-        if old_syms[oi].at.col != new_syms[ni].at.col || old_syms[oi].kind != new_syms[ni].kind || old_syms[oi].name != new_syms[ni].name { return false }
+        if ni >= new_syms.len() || new_syms[ni].line != new_line { return false }
+        let rs = new_syms[ni]
+        if old_syms[oi].at.col != rs.col || old_syms[oi].kind != rs.kind { return false }
+        if bytes[rs.a - buf_base..rs.b - buf_base] != std.bytes.of_str(old_syms[oi].name) { return false }
         oi += 1
         ni += 1
     }
-    ni >= new_syms.len() || new_syms[ni].at.line != new_line
+    ni >= new_syms.len() || new_syms[ni].line != new_line
 }
 
 /// Updates cached `starts` and `total_len` after replacing `lines[from..old_to]` with `lines[from..new_to]`.
@@ -552,10 +568,11 @@ priv fn Syntax.paint(mut x: Syntax, lang: Lang, mut doc: HeldDoc, lines: Vec<str
     let ts_out = std.mem.replace(mut x.ts_out, [])
     let cap_raw = std.mem.replace(mut x.cap_raw, [])
     let caps = std.mem.replace(mut x.caps, [])
+    let raw_syms = std.mem.replace(mut x.raw_syms, [])
     caps.clear()
+    raw_syms.clear()
     let from: u64 = 0
     let to = lines.len()
-    let symbols: Vec<Symbol> = []
     if x.loaded[at].coming is .Some(_) { x.missed = true }
     let buf_base: u64 = 0
     let spliced = false
@@ -599,7 +616,7 @@ priv fn Syntax.paint(mut x: Syntax, lang: Lang, mut doc: HeldDoc, lines: Vec<str
             if touched.late {
                 let old_to = (to + had).saturating_sub(lines.len())
                 if old_to < from {
-                    x.buf = move buf; x.toks = move toks; x.ts_out = move ts_out; x.cap_raw = move cap_raw; x.caps = move caps
+                    x.buf = move buf; x.toks = move toks; x.ts_out = move ts_out; x.cap_raw = move cap_raw; x.caps = move caps; x.raw_syms = move raw_syms
                     return Paint { from: 0, to: 0, old_to: 0, spans: [], symbols: [] }
                 }
                 doc.meant.shift(from, to, old_to)
@@ -607,7 +624,7 @@ priv fn Syntax.paint(mut x: Syntax, lang: Lang, mut doc: HeldDoc, lines: Vec<str
                 for i in from..to { widths.push(lines[i].len()) }
                 let tail = (doc.starts[to - 1] + lines[to - 1].len()).saturating_sub(touched.to.to_u64())
                 let head = touched.from.to_u64() - doc.starts[from]
-                x.buf = move buf; x.toks = move toks; x.ts_out = move ts_out; x.cap_raw = move cap_raw; x.caps = move caps
+                x.buf = move buf; x.toks = move toks; x.ts_out = move ts_out; x.cap_raw = move cap_raw; x.caps = move caps; x.raw_syms = move raw_syms
                 return Paint { from, to, old_to, spans: [], symbols: [], guess: .Some(Guess { head, tail, widths }) }
             }
             if spliced {
@@ -703,18 +720,16 @@ priv fn Syntax.paint(mut x: Syntax, lang: Lang, mut doc: HeldDoc, lines: Vec<str
             let line = line_of(doc.starts, a)
             let be = lesser(b, bytes_end)
             let quoted = be > a + 2 && bytes[a - buf_base] == '"' && bytes[be - 1 - buf_base] == '"'
-            let name = if quoted { std.text.from_utf8_lossy(bytes[a + 1 - buf_base..be - 1 - buf_base]) } else { std.text.from_utf8_lossy(bytes[a - buf_base..be - buf_base]) }
-            symbols.push(Symbol { name, kind, at: Pos { line, col: a - doc.starts[line] } })
-        }
-    }
-    // One declaration can match twice, as a function and as a method; keep the later, finer one.
-    let unique: Vec<Symbol> = []
-    if !symbols.is_empty() {
-        unique = Vec.with_capacity<Symbol>(symbols.len())
-        for s in move symbols {
-            let last = unique.len()
-            if last > 0 && unique[last - 1].at == s.at { unique.truncate(last - 1) }
-            unique.push(move s)
+            let sa = if quoted { a + 1 } else { a }
+            let sb = if quoted { be - 1 } else { be }
+            let col = a - doc.starts[line]
+            let last = raw_syms.len()
+            // One declaration can match twice, as a function and as a method; keep the later, finer one.
+            if last > 0 && raw_syms[last - 1].line == line && raw_syms[last - 1].col == col {
+                raw_syms[last - 1] = RawSym { line, col, kind, a: sa, b: sb }
+            } else {
+                raw_syms.push(RawSym { line, col, kind, a: sa, b: sb })
+            }
         }
     }
     let trim_from = from
@@ -723,18 +738,21 @@ priv fn Syntax.paint(mut x: Syntax, lang: Lang, mut doc: HeldDoc, lines: Vec<str
     if can_trim && had == old_spans.len() && trim_old_to <= had {
         while trim_from < trim_to && trim_from < trim_old_to {
             if !row_matches_toks(old_spans[trim_from], toks, doc.starts[trim_from] - base, lines[trim_from].len()) { break }
-            if !line_syms_match(old_syms, trim_from, unique, trim_from) { break }
+            if !line_raw_syms_match(old_syms, trim_from, raw_syms, trim_from, bytes, buf_base) { break }
             trim_from += 1
         }
         while trim_to > trim_from && trim_old_to > trim_from {
             if !row_matches_toks(old_spans[trim_old_to - 1], toks, doc.starts[trim_to - 1] - base, lines[trim_to - 1].len()) { break }
-            if !line_syms_match(old_syms, trim_old_to - 1, unique, trim_to - 1) { break }
+            if !line_raw_syms_match(old_syms, trim_old_to - 1, raw_syms, trim_to - 1, bytes, buf_base) { break }
             trim_to -= 1
             trim_old_to -= 1
         }
-        if (trim_from != from || trim_to != to) && !unique.is_empty() {
-            unique.retain { s => s.at.line >= trim_from && s.at.line < trim_to }
-        }
+    }
+    // Materialize `Symbol` strings only for the trimmed changed line range.
+    let unique: Vec<Symbol> = []
+    for rs in raw_syms {
+        if rs.line < trim_from || rs.line >= trim_to { continue }
+        unique.push(Symbol { name: std.text.from_utf8_lossy(bytes[rs.a - buf_base..rs.b - buf_base]), kind: rs.kind, at: Pos { line: rs.line, col: rs.col } })
     }
     let spans = Vec.with_capacity<Vec<Span>>(trim_to - trim_from)
     for i in trim_from..trim_to {
@@ -757,6 +775,7 @@ priv fn Syntax.paint(mut x: Syntax, lang: Lang, mut doc: HeldDoc, lines: Vec<str
     x.ts_out = move ts_out
     x.cap_raw = move cap_raw
     x.caps = move caps
+    x.raw_syms = move raw_syms
     Paint { from: trim_from, to: trim_to, old_to: trim_old_to, spans, symbols: unique }
 }
 

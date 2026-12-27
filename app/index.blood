@@ -246,12 +246,18 @@ pub fn Index.fits(x: Index, low: str) -> Vec<bool> {
 }
 
 /// Scores every unique name in `x` against ASCII-lowercased `low` once, with zero per-name allocations.
-pub fn Index.scores(x: Index, low: [u8]) -> Vec<i64> {
+pub fn Index.scores(x: Index, low: [u8]) -> Vec<i64> { x.scores_above(low, NO_SCORE) }
+
+/// Same as [[Index.scores]], pruning any name whose upper-bound score cannot exceed `floor`.
+pub fn Index.scores_above(x: Index, low: [u8], floor: i64) -> Vec<i64> {
     let out = Vec.filled<i64>(x.names.len(), NO_SCORE)
     let want = letters_no_space(low)
+    let most: i64 = greater(160, low.len() * 10).to_i64()
     for i in 0..x.has.len() {
         if x.has[i] & want == want {
-            if fuzzy_score(low, x.names.at(i.to_u32())) is .Some(sc) { out[i] = sc }
+            let name = x.names.at(i.to_u32())
+            if most - name.len().to_i64() <= floor { continue }
+            if fuzzy_score(low, name) is .Some(sc) { out[i] = sc }
         }
     }
     out

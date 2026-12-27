@@ -44,7 +44,7 @@ if [ -f "$app/Contents/Resources/bin/langserve.macos-arm64" ]; then
 fi
 chmod 755 "$app/Contents/Resources/bin/langserve"
 install -m 755 packaging/mac/hold packaging/mac/launch "$app/Contents/Resources/bin/"
-cp treesitter/vendor/tree-sitter/LICENSE "$app/Contents/Resources/grammars/licenses/tree-sitter"
+cp packaging/licenses/tree-sitter "$app/Contents/Resources/grammars/licenses/tree-sitter"
 
 # The oldest macOS that the compiler built for. awk reads to the end, or otool would fail on the closed pipe.
 minimum=$("$otool" -l "$app/Contents/MacOS/ycode-bin" | awk '$1 == "minos" && !seen { print $2; seen = 1 }')

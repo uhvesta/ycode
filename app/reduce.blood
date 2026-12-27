@@ -1205,7 +1205,8 @@ priv fn refill(mut s: State) {
                     if top.len() >= 40 && total <= top[top.len() - 1].0 { continue }
                     top.insert_top_k((total, true, ei), 40, { a, b => a.0 > b.0 })
                 }
-                let scores = s.index.scores(low)
+                let floor: i64 = if top.len() >= 40 { top[top.len() - 1].0 } else { NO_SCORE }
+                let scores = s.index.scores_above(low, floor)
                 for ri in 0..s.index.rows.len() {
                     let sc = scores[s.index.rows[ri].name.to_u64()]
                     if sc == NO_SCORE { continue }

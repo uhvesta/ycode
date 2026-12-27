@@ -1,5 +1,5 @@
 Workspace {
-    members: ["treesitter", "app", "embed", "hold", "there"]
+    members: ["app", "embed", "hold", "there"]
     toolchain: "0.0.23"
     // `ui.terminal` can also show a terminal over a WebSocket, which nothing here asks it to.
     grants: [

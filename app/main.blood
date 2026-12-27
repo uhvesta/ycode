@@ -230,8 +230,11 @@ pub struct Driver {
     priv reread: Vec<str> = []
     priv crew: ts.Crew
     priv recall: Recall
-    /// When the crew's answers were last taken.
+    /// When the crew's answers were last flushed to the UI.
     priv gathered: u64 = 0
+    /// Buffered symbol batches drained eagerly from the crew between UI flushes.
+    priv fresh_batch: Batch = Batch {}
+    priv again_batch: Batch = Batch {}
     /// Files the crew has now: path, whether read for the first time, and language index.
     priv asked: Map<u64, (str, bool, u64)>
     priv next_ask: u64 = 1
@@ -316,21 +319,30 @@ pub fn Driver.work(mut d: Driver, until: u64) needs { std.sys.Net, std.sys.Env, 
     d.reread.append_move(move later)
     early.reverse()
     d.unread.append_move(move early)
-    let fresh = Batch {}
-    let again = Batch {}
-    // What the crew found is shown some fifteen times a second, because each time draws the window.
-    let due = std.sys.Clock.now() >= d.gathered + GATHER
-    while due && std.sys.Clock.now() < until {
-        let .Some(answer) = d.crew.answer() else { d.gathered = std.sys.Clock.now(); break }
+    // Drain completed worker answers eagerly so worker threads never stall and completion
+    // is noticed immediately, while still throttling UI `.Scanned`/`.Indexing` redraws to GATHER.
+    while std.sys.Clock.now() < until {
+        let .Some(answer) = d.crew.answer() else { break }
         let .Some((path, first, l)) = d.asked.remove(answer.id.to_u64()) else { continue }
         if l >= d.store.state.langs.len() { continue }
         let lang = d.store.state.langs[l]
-        if first { d.syntax.sort_out(lang, d.crew, move answer, path, mut fresh) } else { d.syntax.sort_out(lang, d.crew, move answer, path, mut again) }
+        if first { d.syntax.sort_out(lang, d.crew, move answer, path, mut d.fresh_batch) } else { d.syntax.sort_out(lang, d.crew, move answer, path, mut d.again_batch) }
     }
-    if !fresh.is_empty() { d.send(.Scanned { files: move fresh, fresh: true }) }
-    if !again.is_empty() { d.send(.Scanned { files: move again, fresh: false }) }
     let left = d.unread.len() + d.asked.len() + d.reread.len()
-    if (due || left == 0) && d.store.state.unread != left { d.send(.Indexing(left)) }
+    let now = std.sys.Clock.now()
+    let flush = left == 0 || now >= d.gathered + GATHER
+    if flush {
+        d.gathered = now
+        if !d.fresh_batch.is_empty() {
+            let fresh = std.mem.replace(mut d.fresh_batch, Batch {})
+            d.send(.Scanned { files: move fresh, fresh: true })
+        }
+        if !d.again_batch.is_empty() {
+            let again = std.mem.replace(mut d.again_batch, Batch {})
+            d.send(.Scanned { files: move again, fresh: false })
+        }
+        if d.store.state.unread != left { d.send(.Indexing(left)) }
+    }
     if d.recolour && left == 0 {
         // Now that every name is known, the open files can be coloured right.
         d.recolour = false
