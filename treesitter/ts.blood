@@ -11,7 +11,7 @@ extern service Sys {
     fn drop(text: u32) = "yc_ts_drop";
     fn update(h: u32, text: u32, src: [u8], ms: u32, mut out: [u32]) -> u32 = "yc_ts_update";
     fn tidy() = "yc_ts_tidy";
-    fn rest() = "yc_ts_rest";
+    fn frames(most: u32, drop: u32) = "yc_ts_frames";
     fn late(text: u32) -> u32 = "yc_ts_late";
     fn crew() -> u32 = "yc_ts_crew";
     fn dismiss(owner: u32) = "yc_ts_dismiss";
@@ -76,8 +76,9 @@ pub fn Held.new() -> Held needs { ts.Sys } { Held { handle: ts.Sys.hold() } }
 
 pub fn Held.drop(t: Held) needs { ts.Sys } { ts.Sys.drop(t.handle) }
 
-/// Lets go of the frames that a Mac window keeps for later. Only for an app whose windows are its own.
-pub fn rest() needs { ts.Sys } { ts.Sys.rest() }
+/// How many frames as large as itself a Mac window may keep, 2 or 3, and whether to let go at once of
+/// those that aren't on the screen. Only for an app whose windows are its own.
+pub fn keep_frames(most: u32, drop: bool) needs { ts.Sys } { ts.Sys.frames(most, if drop { 1 } else { 0 }) }
 
 /// Gives memory that a burst of work has freed back to the system, on a thread.
 pub fn tidy() needs { ts.Sys } { ts.Sys.tidy() }

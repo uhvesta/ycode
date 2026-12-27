@@ -118,16 +118,20 @@ jobs:
           pid=$(pgrep -x ycode-bin | head -1)
           footprint "$pid" | head -40 || true
           ps -o rss=,time= -p "$pid"; sleep 10; ps -o rss=,time= -p "$pid"
-          # The same for a big project in a big window: 4,500 files.
+          # The same for a big project, 4,500 files, on a Retina screen, where a frame takes 20 MB.
           osascript -e 'quit app "ycode"' || true; sleep 2; pkill -x ycode-bin || true
+          clang -fobjc-arc -framework Cocoa -undefined dynamic_lookup scripts/retina.m -o "$RUNNER_TEMP/retina"
+          "$RUNNER_TEMP/retina" & sleep 4
           big=$RUNNER_TEMP/big; for a in $(seq 45); do mkdir -p "$big/crate$a/src"; for b in $(seq 100); do sed "s/Cache/Cache${a}x$b/g; s/fn /fn m${a}x${b}_/" samples/ember/src/cache.rs > "$big/crate$a/src/m$b.rs"; done; done
-          open -n -a /Applications/ycode.app --args --size 1800x1000 "$big"; sleep 20
+          open -n -a /Applications/ycode.app --args --size 1728x1080 "$big"; sleep 15
           pid=$(pgrep -x ycode-bin | head -1); echo "A big project"; footprint "$pid" | head -14 || true
           # At rest it lets go of the window's spare frames, and still shows and draws.
           screencapture -x pictures/rested.png || true
-          ycode "$big/crate7/src/m7.rs" & sleep 1; footprint "$pid" | grep "Footprint:\|IOSurface" || true
+          for i in 7 8 9; do ycode "$big/crate$i/src/m$i.rs"; sleep 0.3; done
+          for i in $(seq 14); do echo "$i $(footprint "$pid" | grep -E 'Footprint:|IOSurface|unmapped\)$' | sed 's/.*Footprint: \([0-9]* MB\).*/\1/' | tr -s ' \n' ' ')"; sleep 0.4; done
           screencapture -x pictures/woken.png || true
-          sleep 6; footprint "$pid" | grep "Footprint:\|IOSurface" || true
+          rested=$(footprint "$pid" | sed -n 's/.*Footprint: \([0-9]*\) MB.*/\1/p')
+          [ "$rested" -le 70 ] || { echo "It takes $rested MB at rest." >&2; exit 1; }
           bin=$(ps -o comm= -p "$pid"); "$bin" --bench app/view.blood "$PWD" || true
           if ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -i ycode; then exit 1; fi
       - uses: actions/upload-artifact@v4

@@ -913,12 +913,16 @@ typedef void (*SendFlag)(void *, void *, signed char);
 static void *g_send;
 static void *(*g_sel)(const char *);
 
-static void rest_view(void *view, void *metal, int depth) {
+typedef void (*SendCountTo)(void *, void *, unsigned long);
+
+// Lets every window's layer keep `most` frames, and drops those it has if `drop` is set.
+static void frames_of(void *view, void *metal, int depth, unsigned long most, int drop) {
     if (!view || depth > 6) return;
     void *layer = ((Send)g_send)(view, g_sel("layer"));
     if (layer && ((SendIs)g_send)(layer, g_sel("isKindOfClass:"), metal)) {
+        ((SendCountTo)g_send)(layer, g_sel("setMaximumDrawableCount:"), most);
         Size size = ((SendSize)g_send)(layer, g_sel("drawableSize"));
-        if (size.w > 2 && size.h > 2) {
+        if (drop && size.w > 2 && size.h > 2) {
             // The layer lets go of the frames it keeps for later when their size changes.
             Size other = { size.w - 1, size.h };
             ((SendSet)g_send)(layer, g_sel("setDrawableSize:"), other);
@@ -927,15 +931,18 @@ static void rest_view(void *view, void *metal, int depth) {
     }
     void *views = ((Send)g_send)(view, g_sel("subviews"));
     unsigned long n = views ? ((SendCount)g_send)(views, g_sel("count")) : 0;
-    for (unsigned long i = 0; i < n; i++) rest_view(((SendAt)g_send)(views, g_sel("objectAtIndex:"), i), metal, depth + 1);
+    for (unsigned long i = 0; i < n; i++) frames_of(((SendAt)g_send)(views, g_sel("objectAtIndex:"), i), metal, depth + 1, most, drop);
 }
 #endif
 
-// A Mac window keeps three frames as large as itself, 24 MB each on a big Retina screen. This lets
-// go of those that aren't on the screen; the next one to be drawn makes its own. For the main
-// thread, when nothing has moved for a while.
-void yc_ts_rest(void) {
+// A Mac window keeps up to three frames as large as itself, 20 MB each on a Retina laptop. Three are
+// for what moves at every refresh of the screen; anything slower does as well with two. `most` is how
+// many to keep from now on, 2 or 3. With `drop`, those that aren't on the screen go at once, and the
+// next one to be drawn makes its own. For the main thread.
+void yc_ts_frames(uint32_t most, uint32_t drop) {
+    (void)most; (void)drop;
 #if defined(__APPLE__)
+    if (most < 2 || most > 3) return;
     if (!g_send) {
         g_sel = (void *(*)(const char *))dlsym(RTLD_DEFAULT, "sel_registerName");
         g_send = dlsym(RTLD_DEFAULT, "objc_msgSend");
@@ -950,7 +957,7 @@ void yc_ts_rest(void) {
     unsigned long n = windows ? ((SendCount)g_send)(windows, g_sel("count")) : 0;
     for (unsigned long i = 0; i < n; i++) {
         void *window = ((SendAt)g_send)(windows, g_sel("objectAtIndex:"), i);
-        rest_view(((Send)g_send)(window, g_sel("contentView")), metal, 0);
+        frames_of(((Send)g_send)(window, g_sel("contentView")), metal, 0, most, (int)drop);
     }
     ((Send)g_send)(move, g_sel("commit"));
 #endif

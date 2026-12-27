@@ -1417,7 +1417,10 @@ priv fn Driver.watch_buttons(mut d: Driver, mut h: Hinter, scene: ui.Scene<Actio
 }
 
 /// How long nothing has to be drawn before the window counts as still.
-priv const STILL: u64 = 2_500_000_000
+priv const STILL: u64 = 700_000_000
+
+/// What is drawn again this soon moves with the screen, as when scrolling; typing doesn't.
+priv const FLOWS: u64 = 26_000_000
 
 /// How long after a burst of work its memory goes back.
 priv const SETTLED: u64 = 1_500_000_000
@@ -1558,12 +1561,15 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { std.sys.Stdio, ui.WindowHo
     let drawn: u64 = 0
     // When that was, until the window's spare frames are let go of.
     let moving: Option<u64> = .None
+    // How many times in a row it was drawn that soon. From three on the window has a third frame.
+    let flow: u64 = 0
     loop {
         // Servers answer quickly after input, and rarely otherwise.
         let soon = d.store.pending() > 0 || !d.git.is_empty_linear() || !d.jobs.is_empty_linear() || !d.running.is_empty_linear() || !d.debuggers.is_empty_linear() || (!d.servers.is_empty_linear() && now() - active < 3_000_000_000)
         let wait: u64 = if measured && d.only_waits() { 16 } else if !measured || d.has_work() { 1 } else if soon { 16 } else if d.servers.is_empty_linear() { 1_000 } else { 250 }
         if d.terms_due(now()) is .Some(at) { wait = lesser(wait, at.saturating_sub(now()) / 1_000_000 + 1) }
         if look is .Some(at) { wait = lesser(wait, at.saturating_sub(now()) / 1_000_000 + 1) }
+        if moving is .Some(at) { wait = lesser(wait, (at + STILL).saturating_sub(now()) / 1_000_000 + 1) }
         r.set_idle_wait_ms(wait)
         let caret = d.store.state.typing_at()
         if caret != ime_at && r.with_window(.Main, { mut w => let _ = w.set_ime_cursor(ui.ImeCursor.at(ui.Rect.new(caret.0, caret.1, 1.5, caret.2), 0, 0)) }) { ime_at = caret }
@@ -1620,7 +1626,10 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { std.sys.Stdio, ui.WindowHo
                 }
                 .Draw { slot } => {
                     drawn = d.store.rev
-                    moving = .Some(now())
+                    let at = now()
+                    flow = if moving is .Some(last) && at - last < FLOWS { flow + 1 } else if flow < 3 { 0 } else { flow }
+                    if flow == 3 { ts.keep_frames(3, false) }
+                    moving = .Some(at)
                     if move r.take_slot(slot) is .Some(lw) {
                         defer r.restore_slot(slot, move lw)
                         if measured { draw(d.store.state, mut lw.session.scene.draft) }
@@ -1660,6 +1669,7 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { std.sys.Stdio, ui.WindowHo
                 set.add(FACE_CODE_BOLD, found.0, 3)
                 r.set_fonts(move set)
                 r.invalidate(.Main)
+                ts.keep_frames(2, false)
             }
         }
         if !open {
@@ -1676,7 +1686,7 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { std.sys.Stdio, ui.WindowHo
         if worked && !works { quiet = .Some(now() + SETTLED) }
         worked = works
         if !works && quiet is .Some(at) && now() >= at { quiet = .None; d.remember_symbols(); d.store.state.index.trim(); ts.tidy() }
-        if moving is .Some(at) && now() >= at + STILL { moving = .None; ts.rest() }
+        if moving is .Some(at) && now() >= at + STILL { moving = .None; flow = 0; ts.keep_frames(2, true) }
         look = d.watch_mouse(mut mouser, now())
         if move r.take_slot(0) is .Some(lw) {
             defer r.restore_slot(0, move lw)
