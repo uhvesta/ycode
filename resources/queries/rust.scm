@@ -73,3 +73,8 @@
 ((macro_invocation macro: (identifier) @_m (token_tree (string_literal) @holes.braces)) (#match? @_m "^(e?print(ln)?|format(_args)?|write(ln)?|panic|(debug_)?assert(_eq|_ne)?|todo|unreachable|unimplemented|trace|debug|info|warn|error|bail|ensure|anyhow)$"))
 ((macro_invocation macro: (scoped_identifier name: (identifier) @_m) (token_tree (string_literal) @holes.braces)) (#match? @_m "^(e?print(ln)?|format(_args)?|write(ln)?|panic|(debug_)?assert(_eq|_ne)?|todo|unreachable|unimplemented|trace|debug|info|warn|error|bail|ensure|anyhow)$"))
 ((token_tree (identifier) @_m . "!" . (token_tree (string_literal) @holes.braces)) (#match? @_m "^(e?print(ln)?|format(_args)?|write(ln)?|panic|(debug_)?assert(_eq|_ne)?|todo|unreachable|unimplemented|trace|debug|info|warn|error|bail|ensure|anyhow)$"))
+; The same for a case with fields, which reads as a type to the grammar. `Self::Item` elsewhere is one.
+((struct_pattern type: (scoped_type_identifier path: (_) @_p name: (type_identifier) @prop)) (#match? @_p "(^|::)[A-Z][A-Za-z0-9]*$"))
+((struct_expression name: (scoped_type_identifier path: (_) @_p name: (type_identifier) @prop)) (#match? @_p "(^|::)[A-Z][A-Za-z0-9]*$"))
+((scoped_type_identifier path: (identifier) @type) (#match? @type "^[A-Z]"))
+((scoped_type_identifier path: (identifier) @type.builtin) (#eq? @type.builtin "Self"))

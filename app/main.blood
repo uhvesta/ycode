@@ -1708,7 +1708,7 @@ priv fn step(mut d: Driver, text: str) needs { ts.Sys, std.sys.Env, std.sys.Unix
         let i = d.store.state.active
         if i < d.store.state.docs.len() {
             let at = Pos { line: line.saturating_sub(1), col: col.saturating_sub(1) }
-            if name == "at" { d.store.send(.OpenAt { path: d.store.state.docs[i].path.clone(), at }) } else { d.store.state.docs[i].buffer.place(at, true) }
+            if name == "at" { d.store.send(.OpenAt { path: d.store.state.docs[i].path.clone(), at }) } else { d.store.state.docs[i].buffer.place(at, true); d.store.state.offer = d.store.state.is_prose() && d.store.state.docs[i].buffer.has_selection() }
         }
         return
     }
