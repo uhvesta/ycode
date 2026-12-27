@@ -232,8 +232,8 @@ pub struct Driver {
     priv recall: Recall
     /// When the crew's answers were last taken.
     priv gathered: u64 = 0
-    /// Files the crew has now, and whether each is read for the first time.
-    priv asked: Map<u64, (str, bool)>
+    /// Files the crew has now: path, whether read for the first time, and language index.
+    priv asked: Map<u64, (str, bool, u64)>
     priv next_ask: u64 = 1
     /// Whether open files wait for the project's names to be coloured right.
     priv recolour: bool = true
@@ -310,7 +310,7 @@ pub fn Driver.work(mut d: Driver, until: u64) needs { std.sys.Net, std.sys.Env, 
         let id = d.next_ask
         d.next_ask += 1
         d.recall.note(path, first)
-        d.asked.insert(id, (path.clone(), first))
+        d.asked.insert(id, (path.clone(), first, l))
         if !d.syntax.ask(d.crew, d.store.state.langs[l], id.to_u32(), path) { let _ = d.asked.remove(id) }
     }
     d.reread.append_move(move later)
@@ -322,8 +322,8 @@ pub fn Driver.work(mut d: Driver, until: u64) needs { std.sys.Net, std.sys.Env, 
     let due = std.sys.Clock.now() >= d.gathered + GATHER
     while due && std.sys.Clock.now() < until {
         let .Some(answer) = d.crew.answer() else { d.gathered = std.sys.Clock.now(); break }
-        let .Some((path, first)) = d.asked.remove(answer.id.to_u64()) else { continue }
-        let .Some(l) = lang_for(d.store.state.langs, path) else { continue }
+        let .Some((path, first, l)) = d.asked.remove(answer.id.to_u64()) else { continue }
+        if l >= d.store.state.langs.len() { continue }
         let lang = d.store.state.langs[l]
         if first { d.syntax.sort_out(lang, d.crew, move answer, path, mut fresh) } else { d.syntax.sort_out(lang, d.crew, move answer, path, mut again) }
     }
@@ -775,7 +775,7 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
                 for doc in d.store.state.docs { open.push(doc.path.clone()) }
                 d.syntax.keep(open)
             }
-            let paint = d.syntax.follow(d.store.state.langs[l], path, d.store.state.docs[i].buffer.lines, d.store.state.docs[i].spans.len(), d.store.state.index)
+            let paint = d.syntax.follow_doc(d.store.state.langs[l], d.store.state.docs[i], d.store.state.index)
             if !paint.is_shown(d.store.state.docs[i].spans, d.store.state.docs[i].symbols) { d.send(.Highlighted { path: path.clone(), rev, paint }) }
         }
         // What was found before stays on show until this finds something.
@@ -792,9 +792,10 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
             }
             let .Some(l) = d.store.state.docs[k].lang else { return }
             let rev = d.store.state.docs[k].buffer.rev
-            if d.synced.get_view(path) is .Some(r) && r == rev { return }
+            let prev: u64 = match d.synced.get_view(path) { .Some(r) => r.to_owned(), .None => 0 }
+            if prev == rev { return }
             d.synced.insert(path.clone(), rev)
-            d.servers[i].sync(d.store.state.langs[l].lsp_id, path, d.store.state.docs[k].buffer.text())
+            d.servers[i].sync_buffer(d.store.state.langs[l].lsp_id, path, mut d.store.state.docs[k].buffer, prev)
         }
         .Complete { path, at } => {
             let .Some(i) = d.server_of(path) else { return }
@@ -802,10 +803,11 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
             if at.line >= d.store.state.docs[k].buffer.lines.len() { return }
             // The server must know the text the question is about.
             let rev = d.store.state.docs[k].buffer.rev
-            if !(d.synced.get_view(path) is .Some(r) && r == rev) {
+            let prev: u64 = match d.synced.get_view(path) { .Some(r) => r.to_owned(), .None => 0 }
+            if prev != rev {
                 if d.store.state.docs[k].lang is .Some(l) {
                     d.synced.insert(path.clone(), rev)
-                    d.servers[i].sync(d.store.state.langs[l].lsp_id, path, d.store.state.docs[k].buffer.text())
+                    d.servers[i].sync_buffer(d.store.state.langs[l].lsp_id, path, mut d.store.state.docs[k].buffer, prev)
                 }
             }
             d.servers[i].complete(path, at, to_utf16(d.store.state.docs[k].buffer.lines[at.line], at.col))

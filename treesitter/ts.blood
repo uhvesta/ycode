@@ -10,6 +10,7 @@ extern service Sys {
     fn hold() -> u32 = "yc_ts_hold";
     fn drop(text: u32) = "yc_ts_drop";
     fn update(h: u32, text: u32, src: [u8], ms: u32, mut out: [u32]) -> u32 = "yc_ts_update";
+    fn splice(h: u32, text: u32, old_start: u32, old_end: u32, start_row: u32, repl: [u8], ms: u32, mut out: [u32]) -> u32 = "yc_ts_splice";
     fn tidy() = "yc_ts_tidy";
     fn front(pid: u64) -> u32 = "yc_ts_front";
     fn frames(most: u32, drop: u32) = "yc_ts_frames";
@@ -106,6 +107,16 @@ pub fn Grammar.update_with(g: Grammar, t: Held, src: [u8], ms: u32, mut out: Vec
     if kind == 0 { .None } else { .Some(Touched { from: out[0], to: out[1], whole: kind == 2, late: kind == 3 }) }
 }
 
+/// Incremental fast path: replaces bytes `old_start..old_end` (starting at `start_row`, col 0)
+/// in the held text with `repl`. Returns `.None` if the caller should fall back to [[Grammar.update_with]].
+pub fn Grammar.splice_with(g: Grammar, t: Held, old_start: u32, old_end: u32, start_row: u32, repl: [u8], ms: u32, mut out: Vec<u32>) -> Option<Touched> needs { ts.Sys } {
+    if out.len() < 2 { out = Vec.filled<u32>(2, 0) }
+    out[0] = 0
+    out[1] = 0
+    let kind = ts.Sys.splice(g.handle, t.handle, old_start, old_end, start_row, repl, ms, mut out)
+    if kind == 0 { .None } else { .Some(Touched { from: out[0], to: out[1], whole: kind == 2, late: kind == 3 }) }
+}
+
 /// Whether the text is being parsed on a thread, or was and nobody has asked since.
 pub fn Held.is_late(t: Held) -> bool needs { ts.Sys } { ts.Sys.late(t.handle) > 0 }
 
@@ -134,7 +145,7 @@ pub fn Held.captures_into(t: Held, from: u32, to: u32, mut raw: Vec<u32>, mut ca
 
 /// Threads that read files and find their symbols: the captures named `decl.*`. Give it back with
 /// [[Crew.dismiss]].
-pub struct Crew { pub handle: u32, priv room: Vec<u8> }
+pub struct Crew { pub handle: u32, priv room: Vec<u8>, priv size: Vec<u32> }
 
 /// What one file declares. [[Crew.next]] reads it, until the crew's next answer is taken.
 pub struct Answer { pub id: u32, priv at: u64 = 0, priv end: u64 }
@@ -143,7 +154,7 @@ pub struct Answer { pub id: u32, priv at: u64 = 0, priv end: u64 }
 @derive(Copy, Eq, Show)
 pub struct Named { pub capture: u32, pub row: u64, pub col: u64, priv from: u64, priv to: u64 }
 
-pub fn Crew.new() -> Crew needs { ts.Sys } { Crew { handle: ts.Sys.crew(), room: Vec.filled<u8>(65536, 0) } }
+pub fn Crew.new() -> Crew needs { ts.Sys } { Crew { handle: ts.Sys.crew(), room: Vec.filled<u8>(65536, 0), size: Vec.filled<u32>(2, 0) } }
 
 pub fn Crew.dismiss(c: Crew) needs { ts.Sys } { ts.Sys.dismiss(c.handle) }
 
@@ -159,14 +170,15 @@ pub fn Crew.ask(c: Crew, g: Grammar, id: u32, path: str) -> bool needs { ts.Sys 
 
 /// Takes the next answer, if one has come.
 pub fn Crew.answer(mut c: Crew) -> Option<Answer> needs { ts.Sys } {
-    let size = Vec.filled<u32>(2, 0)
-    let got = ts.Sys.answer(c.handle, mut size, mut c.room)
+    c.size[0] = 0
+    c.size[1] = 0
+    let got = ts.Sys.answer(c.handle, mut c.size, mut c.room)
     if got == 2 {
-        c.room = Vec.filled<u8>(size[1].to_u64(), 0)
-        got = ts.Sys.answer(c.handle, mut size, mut c.room)
+        c.room = Vec.filled<u8>(c.size[1].to_u64(), 0)
+        got = ts.Sys.answer(c.handle, mut c.size, mut c.room)
     }
     if got != 1 { return .None }
-    .Some(Answer { id: size[0], end: size[1].to_u64() })
+    .Some(Answer { id: c.size[0], end: c.size[1].to_u64() })
 }
 
 /// The next declaration of an answer.

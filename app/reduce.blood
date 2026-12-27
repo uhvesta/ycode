@@ -1214,16 +1214,18 @@ priv fn refill(mut s: State) {
                 }
                 // Pass 2: materialize Picks only for the final <= 40 winners.
                 picks = Vec.with_capacity<Pick>(top.len())
+                let root_prefix = "${s.root}/"
                 for (sc, is_file, idx) in top {
                     if is_file {
                         let e = s.entries[idx]
                         let matched = match fuzzy_with_low(low, e.name) { .Some(m) => move m.at, .None => [] }
-                        picks.push(Pick { title: e.name.clone(), detail: s.relative(e.path), kind: .File, matched, score: sc, does: .Open { path: e.path.clone(), at: .None } })
+                        let detail = if e.path.starts_with(root_prefix) { e.path[root_prefix.len()..].clone() } else { e.path.clone() }
+                        picks.push(Pick { title: e.name.clone(), detail, kind: .File, matched, score: sc, does: .Open { path: e.path.clone(), at: .None } })
                     } else {
                         let x = s.index.rows[idx]
                         let matched = match fuzzy_with_low(low, s.index.names.at(x.name)) { .Some(m) => move m.at, .None => [] }
                         let path = s.index.path(x)
-                        let rel = if path.starts_with("${s.root}/") { path[s.root.len() + 1..] } else { path[0..] }
+                        let rel = if path.starts_with(root_prefix) { path[root_prefix.len()..] } else { path[0..] }
                         picks.push(Pick { title: s.index.name(x), detail: "$rel:${x.line + 1}", kind: x.kind, matched, score: sc, does: .Open { path, at: .Some(x.at()) } })
                     }
                 }

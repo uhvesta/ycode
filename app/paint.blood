@@ -42,13 +42,35 @@ pub fn write_center(mut v: ui.View<Action>, x: f32, y: f32, w: f32, h: f32, text
 /// Cuts `text` to about `room` points, ending in an ellipsis.
 pub fn fit(mut v: ui.View<Action>, text: str, room: f32, font: ui.Font) -> str {
     if v.measure_text(text, font) <= room { return text.clone() }
-    let to = text.len()
-    while to > 0 {
-        to = text.prev_grapheme(to)
-        let cut = "${text[0..to]}…"
-        if v.measure_text(cut, font) <= room { return cut }
+    if text.is_empty() || v.measure_text("…", font) > room { return "" }
+    let ascii = true
+    for i in 0..text.len() {
+        if text.byte(i) >= 128 { ascii = false; break }
     }
-    ""
+    if ascii {
+        let lo: u64 = 0
+        let hi = text.len() - 1
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if v.measure_text("${text[0..mid]}…", font) <= room { lo = mid } else { hi = mid - 1 }
+        }
+        return "${text[0..lo]}…"
+    }
+    let cuts: Vec<u64> = [0]
+    let pos: u64 = 0
+    while pos < text.len() {
+        let next = text.next_grapheme(pos)
+        if next >= text.len() { break }
+        cuts.push(next)
+        pos = next
+    }
+    let lo: u64 = 0
+    let hi = cuts.len() - 1
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2
+        if v.measure_text("${text[0..cuts[mid]]}…", font) <= room { lo = mid } else { hi = mid - 1 }
+    }
+    "${text[0..cuts[lo]]}…"
 }
 
 pub fn fixed(pt: f32) -> ui.Sizing { ui.Sizing.Fixed { pt } }

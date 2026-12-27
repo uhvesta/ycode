@@ -139,6 +139,10 @@ typedef struct {
     const TSLanguage *lang;
     TSParser *parser;
     TSQuery *query;
+    TSQuery *decl_query; // copy of `query` with all non-`decl.*` patterns disabled, for background indexing
+    uint8_t *decl_kind;  // per-capture: 0 = not decl, 1 = decl.*, 2 = decl.func*
+    bool has_decl;
+    TSQueryCursor *cursor; // main-thread reusable cursor for `yc_ts_captures`
     regex_t *regex;      // one slot per query string, compiled if a #match? names it
     uint8_t *regex_set;  // 1 = compiled
     char *source;        // the query's text, until it is compiled
@@ -171,7 +175,7 @@ uint32_t yc_ts_load(const char *path, const char *symbol) {
         dlclose(lib);
         return 0;
     }
-    g_table[g_len] = (Grammar){.lang = lang, .parser = p};
+    g_table[g_len] = (Grammar){.lang = lang, .parser = p, .cursor = ts_query_cursor_new()};
     return ++g_len;
 }
 
@@ -190,7 +194,8 @@ static int64_t compile(Grammar *g, const char *src, uint32_t len) {
     g->regex_set = calloc(n ? n : 1, 1);
     if (!g->regex || !g->regex_set) return 0;
     // Compiled here, so that the workers only read them.
-    for (uint32_t p = 0; p < ts_query_pattern_count(q); p++) {
+    uint32_t pcount = ts_query_pattern_count(q);
+    for (uint32_t p = 0; p < pcount; p++) {
         uint32_t steps = 0;
         const TSQueryPredicateStep *s = ts_query_predicates_for_pattern(q, p, &steps);
         for (uint32_t i = 0; i + 2 < steps; i++) {
@@ -199,6 +204,38 @@ static int64_t compile(Grammar *g, const char *src, uint32_t len) {
             const char *op = ts_query_string_value_for_id(q, s[i].value_id, &len);
             if ((strcmp(op, "match?") != 0 && strcmp(op, "not-match?") != 0) || g->regex_set[id]) continue;
             g->regex_set[id] = regcomp(&g->regex[id], ts_query_string_value_for_id(q, id, &len), REG_EXTENDED | REG_NOSUB) == 0;
+        }
+    }
+    // Precompute capture classification and a stripped decl-only query for background symbol indexing.
+    uint32_t ccount = ts_query_capture_count(q);
+    g->decl_kind = calloc(ccount ? ccount : 1, 1);
+    bool any_decl_cap = false;
+    if (g->decl_kind) {
+        for (uint32_t c = 0; c < ccount; c++) {
+            uint32_t clen = 0;
+            const char *cname = ts_query_capture_name_for_id(q, c, &clen);
+            if (clen >= 5 && memcmp(cname, "decl.", 5) == 0) {
+                g->decl_kind[c] = (clen >= 9 && memcmp(cname, "decl.func", 9) == 0) ? 2 : 1;
+                any_decl_cap = true;
+            }
+        }
+    }
+    if (any_decl_cap) {
+        TSQuery *dq = ts_query_copy(q);
+        if (dq) {
+            bool active = false;
+            for (uint32_t p = 0; p < pcount; p++) {
+                bool has = false;
+                for (uint32_t c = 0; c < ccount; c++) {
+                    if (g->decl_kind[c] && ts_query_capture_quantifier_for_id(dq, p, c) != TSQuantifierZero) {
+                        has = true;
+                        break;
+                    }
+                }
+                if (has) active = true; else ts_query_disable_pattern(dq, p);
+            }
+            g->decl_query = dq;
+            g->has_decl = active;
         }
     }
     return READY;
@@ -340,7 +377,7 @@ typedef struct {
 typedef struct {
     TSTree *tree;
     uint8_t *src;
-    size_t len;
+    size_t len, cap;
     uint32_t grammar;
     bool used;
     // Bytes of `src` whose captures the caller hasn't been told of.
@@ -395,6 +432,19 @@ static void forget(Held *t) {
     t->tree = NULL;
     t->src = NULL;
     t->len = 0;
+    t->cap = 0;
+}
+
+static bool ensure_src(Held *t, size_t need) {
+    size_t want = need ? need : 1;
+    if (t->src && t->cap >= want) return true;
+    size_t cap = t->cap ? t->cap * 2 : 4096;
+    while (cap < want) cap *= 2;
+    uint8_t *next = realloc(t->src, cap);
+    if (!next) return false;
+    t->src = next;
+    t->cap = cap;
+    return true;
 }
 
 // Makes room for one text. Returns its handle, or 0.
@@ -418,15 +468,19 @@ void yc_ts_drop(uint32_t text) {
     t->used = false;
 }
 
-static TSPoint point_at(const uint8_t *src, size_t at) {
-    TSPoint p = {0, 0};
-    const uint8_t *from = src, *end = src + at, *nl;
-    while (from < end && (nl = memchr(from, '\n', (size_t)(end - from)))) {
+static TSPoint point_at_from(const uint8_t *src, size_t from, TSPoint p, size_t to) {
+    const uint8_t *cur = src + from, *end = src + to, *nl;
+    while (cur < end && (nl = memchr(cur, '\n', (size_t)(end - cur)))) {
         p.row++;
-        from = nl + 1;
+        p.column = 0;
+        cur = nl + 1;
     }
-    p.column = (uint32_t)(end - from);
+    p.column += (uint32_t)(end - cur);
     return p;
+}
+
+static TSPoint point_at(const uint8_t *src, size_t at) {
+    return point_at_from(src, 0, (TSPoint){0, 0}, at);
 }
 
 // Rows to recolour around an edit. A query can colour one node by what its neighbour says, so
@@ -490,7 +544,8 @@ static void widen(const TSTree *old, const TSTree *tree, size_t len, uint32_t *f
 }
 
 static size_t captures_in(Grammar *g, const TSTree *tree, const uint8_t *src, uint32_t from, uint32_t to, uint32_t *out, size_t cap, atomic_bool *stop) {
-    TSQueryCursor *c = ts_query_cursor_new();
+    bool own = stop != NULL || !g->cursor;
+    TSQueryCursor *c = own ? ts_query_cursor_new() : g->cursor;
     ts_query_cursor_set_byte_range(c, from, to);
     ts_query_cursor_exec(c, g->query, ts_tree_root_node(tree));
     TSQueryMatch m;
@@ -507,7 +562,7 @@ static size_t captures_in(Grammar *g, const TSTree *tree, const uint8_t *src, ui
         }
         n++;
     }
-    ts_query_cursor_delete(c);
+    if (own) ts_query_cursor_delete(c);
     return n;
 }
 
@@ -555,6 +610,7 @@ static void take_late(Held *t) {
         t->tree = l->tree;
         t->src = l->src;
         t->len = l->len;
+        t->cap = l->len;
         t->from = l->from;
         t->to = l->to;
         t->took = l->took;
@@ -570,6 +626,36 @@ uint32_t yc_ts_late(uint32_t text) {
     return !t || !t->late ? 0 : atomic_load(&t->late->done) ? 2 : 1;
 }
 
+static uint32_t start_late(Grammar *g, Held *t, TSTree *old, uint8_t *copy, size_t len, uint32_t from, uint32_t to, uint32_t old_begin, uint32_t old_end, uint64_t began) {
+    ts_parser_reset(g->parser);
+    TSParser *next = ts_parser_new();
+    Late *l = next && ts_parser_set_language(next, g->lang) ? calloc(1, sizeof(Late)) : NULL;
+    if (l) {
+        *l = (Late){.grammar = g, .parser = next, .old = old, .src = copy, .len = len, .from = from, .to = to, .began = began};
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, 4u << 20);
+        bool went = pthread_create(&l->thread, &attr, parse_late, l) == 0;
+        pthread_attr_destroy(&attr);
+        if (went) {
+            // The caller guesses at these bytes for now, so they are to be told of later even
+            // if the text goes back to what it was.
+            uint32_t end = old_end, begin = old_begin;
+            if (end == begin && end < t->len) end++;
+            if (t->to <= t->from) { t->from = begin; t->to = end; }
+            if (begin < t->from) t->from = begin;
+            if (end > t->to) t->to = end;
+            t->late = l;
+            return 3;
+        }
+        free(l);
+    }
+    if (next) ts_parser_delete(next);
+    ts_tree_delete(old);
+    free(copy);
+    return 0;
+}
+
 // Parses `src`, which replaces what `text` held. `out` gets the bytes whose captures may differ.
 // Returns 1 when that is part of the text, 2 when it is all of it, and 0 on failure. When an edit
 // takes more than `ms` to parse (UINT32_MAX is no limit), a thread does it: this returns 3,
@@ -580,13 +666,17 @@ uint32_t yc_ts_update(uint32_t h, uint32_t text, const uint8_t *src, size_t len,
     Held *t = held_at(text);
     if (!g || !t || cap < 2 || len > UINT32_MAX) return 0;
     if (t->grammar != h) forget(t);
-    uint8_t *copy = malloc(len ? len : 1);
-    if (!copy) return 0;
-    memcpy(copy, src, len);
     if (!t->tree) {
-        TSTree *tree = parse(g->parser, NULL, src, len, NULL, NULL);
-        if (!tree) { ts_parser_reset(g->parser); free(copy); return 0; }
-        *t = (Held){.tree = tree, .src = copy, .len = len, .grammar = h, .used = true};
+        if (!ensure_src(t, len)) return 0;
+        if (len) memcpy(t->src, src, len);
+        TSTree *tree = parse(g->parser, NULL, t->src, len, NULL, NULL);
+        if (!tree) { ts_parser_reset(g->parser); return 0; }
+        t->tree = tree;
+        t->len = len;
+        t->grammar = h;
+        t->used = true;
+        t->from = t->to = 0;
+        t->took = 0;
         out[0] = 0;
         out[1] = (uint32_t)len;
         return 2;
@@ -602,7 +692,6 @@ uint32_t yc_ts_update(uint32_t h, uint32_t text, const uint8_t *src, size_t len,
     differ(src, len, t->src, t->len, &a, &z);
     if (a == len && len == t->len) {
         // This very text is parsed, on the side as a rule. All there is to tell is what that changed.
-        free(copy);
         if (t->to > t->from) { out[0] = t->from; out[1] = t->to; }
         t->from = t->to = 0;
         return 1;
@@ -610,9 +699,12 @@ uint32_t yc_ts_update(uint32_t h, uint32_t text, const uint8_t *src, size_t len,
     TSTree *old = ts_tree_copy(t->tree);
     uint32_t from = (uint32_t)a, to = (uint32_t)(len - z);
     if (a + z < len || len != t->len) {
+        TSPoint start_pt = point_at(src, a);
         TSInputEdit e = {
             .start_byte = (uint32_t)a, .old_end_byte = (uint32_t)(t->len - z), .new_end_byte = (uint32_t)(len - z),
-            .start_point = point_at(src, a), .old_end_point = point_at(t->src, t->len - z), .new_end_point = point_at(src, len - z),
+            .start_point = start_pt,
+            .old_end_point = point_at_from(t->src, a, start_pt, t->len - z),
+            .new_end_point = point_at_from(src, a, start_pt, len - z),
         };
         ts_tree_edit(old, &e);
     }
@@ -627,38 +719,118 @@ uint32_t yc_ts_update(uint32_t h, uint32_t text, const uint8_t *src, size_t len,
     uint64_t began = now_ms(), due = began + ms;
     TSTree *tree = parse(g->parser, old, src, len, ms == UINT32_MAX ? NULL : past, &due);
     if (!tree) {
-        ts_parser_reset(g->parser);
-        TSParser *next = ts_parser_new();
-        Late *l = next && ts_parser_set_language(next, g->lang) ? calloc(1, sizeof(Late)) : NULL;
-        if (l) {
-            *l = (Late){.grammar = g, .parser = next, .old = old, .src = copy, .len = len, .from = from, .to = to, .began = began};
-            pthread_attr_t attr;
-            pthread_attr_init(&attr);
-            pthread_attr_setstacksize(&attr, 4u << 20);
-            bool went = pthread_create(&l->thread, &attr, parse_late, l) == 0;
-            pthread_attr_destroy(&attr);
-            if (went) {
-                // The caller guesses at these bytes for now, so they are to be told of later even
-                // if the text goes back to what it was.
-                uint32_t end = (uint32_t)(t->len - z), begin = (uint32_t)a;
-                if (end == begin && end < t->len) end++;
-                if (t->to <= t->from) { t->from = begin; t->to = end; }
-                if (begin < t->from) t->from = begin;
-                if (end > t->to) t->to = end;
-                t->late = l;
-                return 3;
-            }
-            free(l);
-        }
-        if (next) ts_parser_delete(next);
-        ts_tree_delete(old);
-        free(copy);
-        return 0;
+        uint8_t *copy = malloc(len ? len : 1);
+        if (!copy) { ts_parser_reset(g->parser); ts_tree_delete(old); return 0; }
+        if (len) memcpy(copy, src, len);
+        return start_late(g, t, old, copy, len, from, to, (uint32_t)a, (uint32_t)(t->len - z), began);
     }
     widen(old, tree, len, &from, &to);
     ts_tree_delete(old);
-    forget(t);
-    *t = (Held){.tree = tree, .src = copy, .len = len, .grammar = h, .used = true, .took = now_ms() - began};
+    if (!ensure_src(t, len)) { ts_tree_delete(tree); return 0; }
+    if (len != t->len && z > 0) memmove(t->src + len - z, t->src + t->len - z, z);
+    if (len - z > a) memcpy(t->src + a, src + a, len - z - a);
+    ts_tree_delete(t->tree);
+    free(t->found.out);
+    t->found = (Found){0};
+    t->tree = tree;
+    t->len = len;
+    t->grammar = h;
+    t->used = true;
+    t->from = t->to = 0;
+    t->took = now_ms() - began;
+    out[0] = from;
+    out[1] = to;
+    return 1;
+}
+
+// Incremental fast path: replaces bytes `old_start..old_end` (starting at `start_row`, col 0) in
+// the held text with `repl[0..repl_len]`, avoiding full-file flattening, diffing, and point scans.
+// Returns 1 on success, 3 when moved to a background thread, or 0 if the caller should fall back
+// to `yc_ts_update`.
+uint32_t yc_ts_splice(uint32_t h, uint32_t text, uint32_t old_start, uint32_t old_end, uint32_t start_row, const uint8_t *repl, size_t repl_len, uint32_t ms, uint32_t *out, size_t cap) {
+    Grammar *g = grammar_at(h);
+    Held *t = held_at(text);
+    if (!g || !t || cap < 2 || !t->tree || t->grammar != h || t->late) return 0;
+    if (old_start > old_end || old_end > t->len) return 0;
+    size_t old_span = (size_t)(old_end - old_start);
+    size_t new_len = t->len - old_span + repl_len;
+    if (new_len > UINT32_MAX) return 0;
+
+    size_t a = 0, z = 0;
+    differ(repl, repl_len, t->src + old_start, old_span, &a, &z);
+    size_t edit_start = (size_t)old_start + a;
+    size_t edit_old_end = (size_t)old_end - z;
+    size_t edit_new_end = (size_t)old_start + repl_len - z;
+    if (edit_start == edit_old_end && edit_start == edit_new_end) {
+        out[0] = t->from;
+        out[1] = t->to;
+        t->from = t->to = 0;
+        return 1;
+    }
+
+    TSPoint base_pt = {.row = start_row, .column = 0};
+    TSPoint start_pt = point_at_from(repl, 0, base_pt, a);
+    TSPoint old_end_pt = point_at_from(t->src + old_start, a, start_pt, old_span - z);
+    TSPoint new_end_pt = point_at_from(repl, a, start_pt, repl_len - z);
+
+    TSTree *old = ts_tree_copy(t->tree);
+    TSInputEdit e = {
+        .start_byte = (uint32_t)edit_start,
+        .old_end_byte = (uint32_t)edit_old_end,
+        .new_end_byte = (uint32_t)edit_new_end,
+        .start_point = start_pt,
+        .old_end_point = old_end_pt,
+        .new_end_point = new_end_pt,
+    };
+    ts_tree_edit(old, &e);
+
+    uint32_t from = (uint32_t)edit_start, to = (uint32_t)edit_new_end;
+    if (t->to > t->from) {
+        uint32_t end = t->to > edit_old_end ? (uint32_t)(t->to + new_len - t->len) : t->to;
+        if (t->from < from) from = t->from;
+        if (end > to) to = end;
+    }
+
+    size_t old_mid_len = edit_old_end - edit_start;
+    size_t new_mid_len = edit_new_end - edit_start;
+    size_t tail_len = t->len - edit_old_end;
+    uint8_t stack_saved[512];
+    uint8_t *saved = old_mid_len <= sizeof(stack_saved) ? stack_saved : malloc(old_mid_len);
+    if (!saved) { ts_tree_delete(old); return 0; }
+    if (old_mid_len) memcpy(saved, t->src + edit_start, old_mid_len);
+    if (!ensure_src(t, new_len)) {
+        if (saved != stack_saved) free(saved);
+        ts_tree_delete(old);
+        return 0;
+    }
+    if (new_len != t->len && tail_len) memmove(t->src + edit_new_end, t->src + edit_old_end, tail_len);
+    if (new_mid_len) memcpy(t->src + edit_start, repl + a, new_mid_len);
+
+    if (ms != UINT32_MAX && t->took > ms) ms = 0;
+    uint64_t began = now_ms(), due = began + ms;
+    TSTree *tree = parse(g->parser, old, t->src, new_len, ms == UINT32_MAX ? NULL : past, &due);
+    if (!tree) {
+        uint8_t *copy = malloc(new_len ? new_len : 1);
+        if (copy && new_len) memcpy(copy, t->src, new_len);
+        // Roll back in-place edit so `t->src` stays consistent with `t->tree`.
+        if (new_len != t->len && tail_len) memmove(t->src + edit_old_end, t->src + edit_new_end, tail_len);
+        if (old_mid_len) memcpy(t->src + edit_start, saved, old_mid_len);
+        if (saved != stack_saved) free(saved);
+        if (!copy) { ts_parser_reset(g->parser); ts_tree_delete(old); return 0; }
+        out[0] = (uint32_t)edit_start;
+        out[1] = (uint32_t)edit_new_end;
+        return start_late(g, t, old, copy, new_len, from, to, (uint32_t)edit_start, (uint32_t)edit_old_end, began);
+    }
+    if (saved != stack_saved) free(saved);
+    widen(old, tree, new_len, &from, &to);
+    ts_tree_delete(old);
+    ts_tree_delete(t->tree);
+    free(t->found.out);
+    t->found = (Found){0};
+    t->tree = tree;
+    t->len = new_len;
+    t->from = t->to = 0;
+    t->took = now_ms() - began;
     out[0] = from;
     out[1] = to;
     return 1;
@@ -750,6 +922,7 @@ static int word_byte(uint8_t c) { return c == '_' || c > 127 || (c >= '0' && c <
 
 // Everything it takes comes from the thread's arena, and goes with it.
 static void run_job(Job *j, Grammar *g) {
+    if (!g->has_decl || !g->decl_query || !g->decl_kind) return;
     size_t len = 0;
     uint8_t *src = read_file(j->path, &len);
     if (!src) return;
@@ -757,23 +930,23 @@ static void run_job(Job *j, Grammar *g) {
     TSQueryCursor *cursor = ts_query_cursor_new();
     TSTree *tree = ts_parser_set_language(parser, g->lang) ? ts_parser_parse_string(parser, NULL, (const char *)src, (uint32_t)len) : NULL;
     if (tree) {
-        ts_query_cursor_exec(cursor, g->query, ts_tree_root_node(tree));
+        ts_query_cursor_exec(cursor, g->decl_query, ts_tree_root_node(tree));
         TSQueryMatch m;
         uint32_t ci = 0;
         while (ts_query_cursor_next_capture(cursor, &m, &ci)) {
-            uint32_t n = 0;
-            const char *name = ts_query_capture_name_for_id(g->query, m.captures[ci].index, &n);
-            if (strncmp(name, "decl.", 5) != 0 || !predicates_hold(g, &m, src)) continue;
+            uint32_t idx = m.captures[ci].index;
+            uint8_t dk = g->decl_kind[idx];
+            if (!dk || !predicates_hold(g, &m, src)) continue;
             TSNode node = m.captures[ci].node;
             TSPoint at = ts_node_start_point(node);
             uint32_t a = ts_node_start_byte(node), b = ts_node_end_byte(node);
             if (memchr(src + a, '\n', b - a)) continue;
             // `fn Queue.push` declares all of `Queue.push`; its first word alone is captured.
-            if (strncmp(name, "decl.func", 9) == 0) {
+            if (dk == 2) {
                 while (b + 1 < len && src[b] == '.' && word_byte(src[b + 1])) for (b++; b < len && word_byte(src[b]);) b++;
             }
             char head[48];
-            int k = snprintf(head, sizeof(head), "%u %u %u ", m.captures[ci].index, at.row, at.column);
+            int k = snprintf(head, sizeof(head), "%u %u %u ", idx, at.row, at.column);
             add(j, head, (size_t)k);
             add(j, src + a, b - a);
             add(j, "\n", 1);

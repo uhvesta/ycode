@@ -21,10 +21,15 @@ pub struct Buffer {
     pub more: Vec<(Pos, Pos)> = []
     pub rev: u64 = 1
     pub saved_rev: u64 = 1
-    /// Line range touched by the latest single `splice` (for incremental wrap updates).
+    /// Line range touched by the latest single `splice` (for incremental wrap & syntax updates).
     pub edit_from: u64 = 0
     pub edit_old_to: u64 = 0
     pub edit_new_to: u64 = 0
+    /// Cumulative line range touched since the last LSP sync (`lsp_from..lsp_old_to` -> `lsp_from..lsp_new_to`).
+    pub lsp_dirty: bool = false
+    pub lsp_from: u64 = 0
+    pub lsp_old_to: u64 = 0
+    pub lsp_new_to: u64 = 0
     priv undo: Vec<Change> = []
     priv redo: Vec<Change> = []
     /// The display column that up and down try to return to.
@@ -143,6 +148,20 @@ priv fn splice(mut b: Buffer, from: Pos, to: Pos, text: str) {
     b.edit_from = from.line
     b.edit_old_to = to.line + 1
     b.edit_new_to = from.line + nl_count + 1
+    if !b.lsp_dirty {
+        b.lsp_dirty = true
+        b.lsp_from = b.edit_from
+        b.lsp_old_to = b.edit_old_to
+        b.lsp_new_to = b.edit_new_to
+    } else {
+        let f = b.edit_from
+        let old_t = b.edit_old_to
+        let new_t = b.edit_new_to
+        if f < b.lsp_from { b.lsp_from = f }
+        if old_t > b.lsp_new_to { b.lsp_old_to += old_t - b.lsp_new_to }
+        let hi = greater(b.lsp_new_to, old_t)
+        b.lsp_new_to = (hi - old_t) + new_t
+    }
     // Fast path 1: single-line edit with no newline (typing, backspace, single-line replace).
     if from.line == to.line && nl_count == 0 {
         let line = b.lines[from.line].clone()
@@ -404,9 +423,10 @@ pub fn display_col(line: str, col: u64) -> u64 { display_from(line, 0, 0, col) }
 /// The same, from byte column `at`, which is known to be display column `x`. For going along a line.
 pub fn display_from(line: str, at: u64, x: u64, col: u64) -> u64 {
     let x = x
-    for i in at..lesser(col, line.len()) {
+    let end = lesser(col, line.len())
+    for i in at..end {
         let c = line.byte(i)
-        if c == '\t' { x += TAB - x % TAB } else if c < 128 { x += 1 } else { x += cells_at(line, i) }
+        if c < 128 && c != '\t' { x += 1 } else if c == '\t' { x += TAB - x % TAB } else { x += cells_at(line, i) }
     }
     x
 }

@@ -46,9 +46,10 @@ pub fn resolve_lsp_cmd(args: Vec<str>, root: str, folder: str, resources: str) -
     args.clone()
 }
 
-/// The last version sent of a file, a digest of it, and where its text ended.
+/// The last version sent of a file, its digest (0 when synced incrementally), its buffer rev,
+/// and where its text ended (0-based last line, UTF-16 length of that line).
 @derive(Copy)
-priv struct Sent { version: u64, sum: u64, end: (u64, u64) }
+priv struct Sent { version: u64, sum: u64, rev: u64, end: (u64, u64) }
 
 /// What a message from a server means to the editor.
 @derive(Eq, Show)
@@ -76,9 +77,16 @@ pub fn quote(s: str) -> str { std.json.encode(s) }
 pub fn from_utf16(line: str, unit: u64) -> u64 {
     let seen: u64 = 0
     let at: u64 = 0
-    while at < line.len() && seen < unit {
+    let n = line.len()
+    while at < n && seen < unit {
+        let b = line.byte(at)
+        if b < 128 {
+            seen += 1
+            at += 1
+            continue
+        }
         let to = at + 1
-        while !line.is_char_boundary(to) { to += 1 }
+        while to < n && !line.is_char_boundary(to) { to += 1 }
         seen += if to - at == 4 { 2 } else { 1 }
         at = to
     }
@@ -88,9 +96,16 @@ pub fn from_utf16(line: str, unit: u64) -> u64 {
 pub fn to_utf16(line: str, col: u64) -> u64 {
     let seen: u64 = 0
     let at: u64 = 0
-    while at < col && at < line.len() {
+    let end = lesser(col, line.len())
+    while at < end {
+        let b = line.byte(at)
+        if b < 128 {
+            seen += 1
+            at += 1
+            continue
+        }
         let to = at + 1
-        while !line.is_char_boundary(to) { to += 1 }
+        while to < line.len() && !line.is_char_boundary(to) { to += 1 }
         seen += if to - at == 4 { 2 } else { 1 }
         at = to
     }
@@ -194,8 +209,14 @@ priv fn Server.ask(mut s: Server, move what: Asked) -> u64 {
 
 /// Writes one message. A dead server is found by the next read, so a failed write is dropped.
 priv fn Server.write(mut s: Server, text: str) {
-    let body = if s.near.is_empty() { text.clone() } else { std.text.replace(text, s.near, "file:///") }
-    let _ = try s.child.write_all(std.bytes.of_str("Content-Length: ${body.len()}\r\n\r\n$body"))
+    if s.near.is_empty() {
+        let _ = try s.child.write_all(std.bytes.of_str("Content-Length: ${text.len()}\r\n\r\n"))
+        let _ = try s.child.write_all(std.bytes.of_str(text))
+        return
+    }
+    let body = std.text.replace(text, s.near, "file:///")
+    let _ = try s.child.write_all(std.bytes.of_str("Content-Length: ${body.len()}\r\n\r\n"))
+    let _ = try s.child.write_all(std.bytes.of_str(body))
 }
 
 priv fn Server.post(mut s: Server, body: str) { if s.ready { s.write(body) } else { s.held.push(body.clone()) } }
@@ -223,11 +244,11 @@ pub fn Server.sync(mut s: Server, lsp_id: str, path: str, text: str) {
     }
     let sum = std.hash.xxh64(std.bytes.of_str(text), 0)
     let old: Option<Sent> = match s.sent.get_view(path) { .Some(o) => .Some(o.to_owned()), .None => .None }
-    if old is .Some(o) && o.sum == sum { return }
+    if old is .Some(o) && o.sum != 0 && o.sum == sum { return }
     let uri = quote(uri_of(path))
     let body = quote(text)
     let version = match old { .Some(o) => o.version + 1, .None => 1 }
-    s.sent.insert(path.clone(), Sent { version, sum, end: text_end(text) })
+    s.sent.insert(path.clone(), Sent { version, sum, rev: 0, end: text_end(text) })
     match old {
         .None => s.write("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":$uri,\"languageId\":${quote(lsp_id)},\"version\":1,\"text\":$body}}}")
         .Some(o) => {
@@ -235,6 +256,54 @@ pub fn Server.sync(mut s: Server, lsp_id: str, path: str, text: str) {
             let range = if s.by_range { "\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":${o.end.0},\"character\":${o.end.1}}}," } else { "" }
             s.write("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":$uri,\"version\":$version},\"contentChanges\":[{$range\"text\":$body}]}}")
         }
+    }
+}
+
+/// Builds an incremental LSP `didChange` range and replacement text for replacing old lines
+/// `from..old_to` (in a document ending at `old_end`) with `lines[from..new_to]`.
+pub fn incremental_change(lines: Vec<str>, old_end: (u64, u64), from: u64, old_to: u64, new_to: u64) -> Option<((u64, u64), (u64, u64), str)> {
+    let old_lines = old_end.0 + 1
+    if from >= new_to || old_to > old_lines || new_to > lines.len() { return .None }
+    let at_end = old_to == old_lines
+    if at_end && new_to != lines.len() { return .None }
+    let total: u64 = new_to - from
+    for i in from..new_to { total += lines[i].len() }
+    let out = std.text.Builder.with_capacity(total)
+    for i in from..new_to {
+        if i > from { out.push_ascii(10) }
+        out.push_str(lines[i])
+    }
+    if !at_end { out.push_ascii(10) }
+    let end_pos: (u64, u64) = if at_end { old_end } else { (old_to, 0) }
+    .Some(((from, 0), end_pos, out.finish()))
+}
+
+/// Syncs an open [[Buffer]], sending only the cumulative dirty line range when the server
+/// supports incremental `didChange` (`by_range`) and already holds `prev_rev`.
+pub fn Server.sync_buffer(mut s: Server, lsp_id: str, path: str, mut b: Buffer, prev_rev: u64) {
+    if s.ready && s.by_range && b.lsp_dirty && prev_rev > 0 {
+        let old: Option<Sent> = match s.sent.get_view(path) { .Some(o) => .Some(o.to_owned()), .None => .None }
+        if old is .Some(o) && o.rev == prev_rev {
+            if incremental_change(b.lines, o.end, b.lsp_from, b.lsp_old_to, b.lsp_new_to) is .Some((start_pos, end_pos, repl)) {
+                let uri = quote(uri_of(path))
+                let body = quote(repl)
+                let version = o.version + 1
+                let last = b.lines.len() - 1
+                let new_end = (last, to_utf16(b.lines[last], b.lines[last].len()))
+                s.sent.insert(path.clone(), Sent { version, sum: 0, rev: b.rev, end: new_end })
+                s.write("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":$uri,\"version\":$version},\"contentChanges\":[{\"range\":{\"start\":{\"line\":${start_pos.0},\"character\":${start_pos.1}},\"end\":{\"line\":${end_pos.0},\"character\":${end_pos.1}}},\"text\":$body}]}}")
+                b.lsp_dirty = false
+                return
+            }
+        }
+    }
+    s.sync(lsp_id, path, b.text())
+    if s.ready {
+        if s.sent.get_view(path) is .Some(o) {
+            let cur = o.to_owned()
+            s.sent.insert(path.clone(), Sent { rev: b.rev, ..cur })
+        }
+        b.lsp_dirty = false
     }
 }
 

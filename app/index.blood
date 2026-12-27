@@ -116,14 +116,14 @@ pub fn Index.path(x: Index, s: Listed) -> str { x.files.str_at(s.file) }
 
 pub fn Listed.at(s: Listed) -> Pos { Pos { line: s.line.to_u64(), col: s.col.to_u64() } }
 
-/// What follows the last dot of a file's name, or nothing.
-priv fn file_ending(path: str) -> str {
+/// Zero-alloc family lookup directly from a file path's extension.
+priv fn family_of_path(path: str) -> u8 {
     let i = path.len()
     while i > 0 && path.byte(i - 1) != '/' {
-        if path.byte(i - 1) == '.' { return path[i..].clone() }
+        if path.byte(i - 1) == '.' { return family(path[i..]) }
         i -= 1
     }
-    ""
+    7
 }
 
 /// The languages whose files can name what each other declare, and 7 for the rest. `kind` is a
@@ -162,7 +162,7 @@ pub fn Index.take(mut x: Index, b: Batch) {
     for f in b.files {
         if i == f.1 { continue }
         let file = x.files.take(f.0)
-        let shift = (family(file_ending(f.0)) * 2).to_u16()
+        let shift = (family_of_path(f.0) * 2).to_u16()
         while i < f.1 {
             let r = b.rows[i]
             let text = b.text[from..r.end.to_u64()]

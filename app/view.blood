@@ -463,8 +463,8 @@ priv fn paint_code(s: State, c: Chrome, d: Doc, w: f32, h: f32, mut v: ui.View<A
     for (from, to) in picked {
         for line in greater(from.line, first)..lesser(to.line + 1, last) {
             if d.hidden_by(line) is .Some(_) { continue }
-            let a = if line == from.line { display_col(d.buffer.lines[line], from.col) } else { 0 }
-            let text = d.buffer.lines[line].clone()
+            let text = d.buffer.lines[line]
+            let a = if line == from.line { display_col(text, from.col) } else { 0 }
             let b = display_col(text, if line == to.line { to.col } else { text.len() })
             let y = top(d, line, lh)
             let parts = d.pieces(line, a, b)
@@ -478,7 +478,7 @@ priv fn paint_code(s: State, c: Chrome, d: Doc, w: f32, h: f32, mut v: ui.View<A
     }
     for (line, a, b) in s.remarked(d) {
         if line < first || line >= last || d.hidden_by(line) is .Some(_) { continue }
-        let text = d.buffer.lines[line].clone()
+        let text = d.buffer.lines[line]
         for (part, x0, x1) in d.pieces(line, display_col(text, a), display_col(text, b)) { fill(mut v, left + x0.to_f32() * cell, top(d, line, lh) + part.to_f32() * lh + 1.0, (x1 - x0).to_f32() * cell, lh - 2.0, tint(t.bg, ui.Color.srgb(255, 214, 10, 1.0), 0.26), 2.0) }
     }
     if s.find is .Some(f) {
@@ -498,14 +498,15 @@ priv fn paint_code(s: State, c: Chrome, d: Doc, w: f32, h: f32, mut v: ui.View<A
         let on = line == caret.line
         let number = if stop { WHITE } else if on { t.colors[T_PLAIN].with_alpha(0.85) } else { t.colors[T_COMMENT].with_alpha(0.75) }
         write(mut v, 0.0, y, gutter - 15.0, lh, "${line + 1}", number, small)
-        let text = d.buffer.lines[line].clone()
+        let text = d.buffer.lines[line]
         let wrap = d.wrap_of(line)
         if line < d.spans.len() && (d.spans[line].is_empty() || d.spans[line][d.spans[line].len() - 1].end.to_u64() == text.len()) {
             let x: u64 = 0
             for sp in d.spans[line] {
-                let part = text[sp.start.to_u64()..sp.end.to_u64()].clone()
-                let end = display_from(text, sp.start.to_u64(), x, sp.end.to_u64())
-                run_rows(mut v, d, wrap, h, gutter, y, lh, cell, shown, x, part, t.colors[sp.tok.to_u64()], if t.bold[sp.tok.to_u64()] { code_bold } else { code })
+                let s0 = sp.start.to_u64()
+                let s1 = sp.end.to_u64()
+                let end = display_from(text, s0, x, s1)
+                run_rows(mut v, d, wrap, h, gutter, y, lh, cell, shown, x, text[s0..s1], t.colors[sp.tok.to_u64()], if t.bold[sp.tok.to_u64()] { code_bold } else { code })
                 x = end
             }
         } else {
@@ -523,7 +524,7 @@ priv fn paint_code(s: State, c: Chrome, d: Doc, w: f32, h: f32, mut v: ui.View<A
     }
     if s.aim is .Some(a) && a.from.line >= first && a.from.line < last && a.to.col <= d.buffer.lines[a.from.line].len() {
         // Under ⌘ the word is lit; with ⌃ as well it is a link.
-        let line = d.buffer.lines[a.from.line].clone()
+        let line = d.buffer.lines[a.from.line]
         let (row, col) = d.spot(a.from.line, display_col(line, a.from.col))
         let wide = (display_col(line, a.to.col) - display_col(line, a.from.col)).to_f32() * cell
         let x = left + col.to_f32() * cell
@@ -531,7 +532,7 @@ priv fn paint_code(s: State, c: Chrome, d: Doc, w: f32, h: f32, mut v: ui.View<A
         if x >= gutter {
             if a.jump {
                 fill(mut v, x, y, wide, lh, t.bg, 0.0)
-                write(mut v, x, y, wide + cell, lh, line[a.from.col..a.to.col].clone(), c.accent, code)
+                write(mut v, x, y, wide + cell, lh, line[a.from.col..a.to.col], c.accent, code)
                 fill(mut v, x, y + lh - 3.0, wide, 1.0, c.accent, 0.0)
             } else {
                 fill(mut v, x - 2.0, y + 1.0, wide + 4.0, lh - 2.0, c.accent.with_alpha(0.28), 4.0)
@@ -541,15 +542,15 @@ priv fn paint_code(s: State, c: Chrome, d: Doc, w: f32, h: f32, mut v: ui.View<A
     if s.find is .Some(f) && f.current < f.hits.len() && f.hits[f.current].line >= first && f.hits[f.current].line < last {
         // The match on show is black on yellow, whatever the theme's own colour there.
         let p = f.hits[f.current]
-        let line = d.buffer.lines[p.line].clone()
+        let line = d.buffer.lines[p.line]
         let y = top(d, p.line, lh)
         let to = lesser(p.col + f.needle.len(), line.len())
         for (part, x0, x1) in d.pieces(p.line, display_col(line, p.col), display_col(line, to)) { fill(mut v, left + x0.to_f32() * cell - 1.0, y + part.to_f32() * lh + 1.0, (x1 - x0).to_f32() * cell + 2.0, lh - 2.0, ui.Color.srgb(255, 214, 10, 1.0), 3.0) }
-        run_rows(mut v, d, d.wrap_of(p.line), h, gutter, y, lh, cell, shown, display_col(line, p.col), line[p.col..to].clone(), ui.Color.srgb(0, 0, 0, 1.0), code)
+        run_rows(mut v, d, d.wrap_of(p.line), h, gutter, y, lh, cell, shown, display_col(line, p.col), line[p.col..to], ui.Color.srgb(0, 0, 0, 1.0), code)
     }
     for issue in issues {
         if issue.from.line < first || issue.from.line >= last || d.hidden_by(issue.from.line) is .Some(_) { continue }
-        let line = d.buffer.lines[issue.from.line].clone()
+        let line = d.buffer.lines[issue.from.line]
         let a = display_col(line, issue.from.col)
         let end = if issue.to.line == issue.from.line { issue.to.col } else { line.len() }
         let b = greater(display_col(line, end), a + 1)
@@ -573,9 +574,8 @@ priv fn paint_code(s: State, c: Chrome, d: Doc, w: f32, h: f32, mut v: ui.View<A
     for line in d.bookmarks { if d.hidden_by(line) is .None { fill(mut v, gutter - 11.0, top(d, line, lh) + 4.0, 3.0, lh - 8.0, c.warning, 1.5) } }
     for i in pills { pill(s, c, issues[i], d, code_w, mut v) }
     if s.focus is .Editor {
-        let carets = d.buffer.more.clone()
-        carets.push((caret, caret))
-        for (at, _) in carets {
+        for k in 0..d.buffer.more.len() + 1 {
+            let at = if k == d.buffer.more.len() { caret } else { d.buffer.more[k].0 }
             let (row, col) = d.spot(at.line, display_col(d.buffer.lines[at.line], at.col))
             if col < across || d.hidden_by(at.line) is .Some(_) { continue }
             let x = left + col.to_f32() * cell
@@ -626,16 +626,31 @@ pub fn run(mut v: ui.View<Action>, x: f32, y: f32, lh: f32, cell: f32, shown: Wi
         for i in from..start { col += if text.byte(i) == '\t' { TAB - col % TAB } else { 1 } }
         if start >= n { break }
         let to = start
+        let ascii = true
         if text.byte(start) >= 128 && cells_at(text, start) == 2 {
             // Its font has its own idea of how wide it is, so it is placed by itself.
             to = text.next_grapheme(start)
-        } else { while to < n && text.byte(to) != '\t' && !(text.byte(to) == ' ' && to + 1 < n && text.byte(to + 1) == ' ') && !(text.byte(to) >= 192 && cells_at(text, to) == 2) { to += 1 } }
-        let part = text[start..to].clone()
-        let cells = display_col(part, part.len())
+            ascii = false
+        } else {
+            while to < n {
+                let b = text.byte(to)
+                if b == '\t' || (b == ' ' && to + 1 < n && text.byte(to + 1) == ' ') { break }
+                if b >= 128 {
+                    ascii = false
+                    if b >= 192 && cells_at(text, to) == 2 { break }
+                }
+                to += 1
+            }
+        }
+        let cells = if ascii { to - start } else { display_col(text[start..to], to - start) }
         if col + cells > shown.from && col < shown.to {
             let cut = shown.from.saturating_sub(col)
             let end = lesser(cells, shown.to - col)
-            let piece = part[byte_col(part, cut)..byte_col(part, end)].clone()
+            let piece = if ascii { text[start + cut..start + end] } else {
+                let b0 = byte_col(text[start..to], cut)
+                let b1 = byte_col(text[start..to], end)
+                text[start + b0..start + b1]
+            }
             write(mut v, x + (col + cut - shown.from).to_f32() * cell, y, ((end - cut).to_f32() + 2.0) * cell, lh, piece, color, font)
         }
         col += cells
@@ -645,7 +660,7 @@ pub fn run(mut v: ui.View<Action>, x: f32, y: f32, lh: f32, cell: f32, shown: Wi
 
 /// The message at the right of a line with a problem.
 priv fn pill(s: State, c: Chrome, d: Diagnostic, doc: Doc, code_w: f32, mut v: ui.View<Action>) {
-    let line = doc.buffer.lines[d.from.line].clone()
+    let line = doc.buffer.lines[d.from.line]
     let (row, col) = doc.spot(d.from.line, display_col(line, line.len()))
     pill_at(s, c, d, s.gutter() + col.saturating_sub(doc.across).to_f32() * s.cell() + 24.0, code_w, row.to_f32() * s.line_height() - doc.scroll, mut v)
 }
@@ -688,7 +703,7 @@ priv fn minimap(s: State, c: Chrome, d: Doc, x: f32, h: f32, mut v: ui.View<Acti
         if part >= d.height_of(line) { continue }
         let (from, to, inset) = d.part(d.wrap_of(line), part)
         let y = 6.0 + row.to_f32() * MINI_LINE - shift
-        let text = d.buffer.lines[line].clone()
+        let text = d.buffer.lines[line]
         let at: u64 = 0
         let col: u64 = 0
         for sp in d.spans[line] {

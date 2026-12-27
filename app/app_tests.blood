@@ -2092,3 +2092,96 @@ test "visible_entry_count matches visible_entries with folds and filters" {
     s.filter = "GO"
     assert s.visible_entry_count() == s.visible_entries().len() && s.visible_entry_count() == 2
 }
+
+test "incremental Syntax.follow_doc (yc_ts_splice and row trim) matches Syntax.read across random edits" {
+    let wrong = provide { ts.Sys, std.sys.Host } { follow_doc_parity() }
+    assert wrong == ""
+}
+
+priv fn follow_doc_parity() -> str needs { ts.Sys, std.sys.Fs } {
+    let x = Syntax.new("resources")
+    let langs = (try parse_languages((try std.sys.Fs.read_text("resources/languages.json")).ok() ?? "")).ok() ?? []
+    x.langs = langs.clone()
+    let path = "app/fuzzy.blood"
+    let text = (try std.sys.Fs.read_text(path)).ok() ?? ""
+    if text.len() < 100 { return "can't read $path" }
+    let .Some(l) = lang_for(langs, path) else { return "no lang" }
+    let d = Doc { path: path.clone(), name: "fuzzy.blood", lang: .Some(l), buffer: Buffer.from_text(text) }
+    let idx = Index.new()
+    let rng = tca.Rng.new(31415)
+    let bits: Vec<str> = ["x", " ", "fn foo() {\n}\n", "\n", "/* ", " */", "// note", "\"str\"", "é😀"]
+    for turn in 0..80 {
+        let paint = x.follow_doc(langs[l], d, idx)
+        paint.lay(mut d.spans, mut d.symbols)
+        if !x.is_late() {
+            let (want_spans, want_syms) = x.read(langs[l], d.buffer.lines, idx)
+            if d.spans != want_spans { return "turn $turn: spans differ" }
+            if d.symbols != want_syms { return "turn $turn: symbols differ" }
+        }
+        let n = d.buffer.lines.len()
+        let line = rng.below(n)
+        let from = d.buffer.clamp(Pos { line, col: rng.below(d.buffer.lines[line].len() + 1) })
+        let to = if rng.below(3) == 0 {
+            let l2 = lesser(line + rng.below(3), n - 1)
+            d.buffer.clamp(Pos { line: l2, col: rng.below(d.buffer.lines[l2].len() + 1) })
+        } else { from }
+        if to < from { to = from }
+        d.buffer.replace(from, to, bits[rng.below(bits.len())])
+        if rng.below(9) == 0 { d.buffer.undo_last() }
+    }
+    x.keep([])
+    if x.problems.is_empty() { "" } else { x.problems[0].clone() }
+}
+
+test "incremental LSP dirty line tracking reproduces exact document across random edit bursts" {
+    let initial = "alpha\nbeta é\ngamma 😀\ndelta\nepsilon\nzeta"
+    let b = Buffer.from_text(initial)
+    let shadow = Buffer.from_text(initial)
+    let rng = tca.Rng.new(2026)
+    let bits: Vec<str> = ["x", "abc", "\n", "\nline\nmore", "é", "😀", ""]
+    for _ in 0..120 {
+        // Perform 1 to 4 edits before each debounced LSP sync.
+        let burst = 1 + rng.below(4)
+        for _ in 0..burst {
+            let lines = b.lines.len()
+            let act = rng.below(6)
+            if act < 3 && lines < 30 {
+                let ln = rng.below(lines)
+                let col = b.clamp(Pos { line: ln, col: rng.below(b.lines[ln].len() + 1) }).col
+                b.replace(Pos { line: ln, col }, Pos { line: ln, col }, bits[rng.below(bits.len())])
+            } else if act == 3 {
+                let ln = rng.below(lines)
+                let a = b.clamp(Pos { line: ln, col: rng.below(b.lines[ln].len() + 1) })
+                let ln2 = lesser(ln + rng.below(3), lines - 1)
+                let c = b.clamp(Pos { line: ln2, col: rng.below(b.lines[ln2].len() + 1) })
+                if a < c { b.replace(a, c, "") } else if c < a { b.replace(c, a, "") }
+            } else if act == 4 {
+                b.undo_last()
+            } else {
+                b.redo_last()
+            }
+        }
+        if !b.lsp_dirty { continue }
+        let last_old = shadow.lines.len() - 1
+        let old_end = (last_old, to_utf16(shadow.lines[last_old], shadow.lines[last_old].len()))
+        let .Some((s_pos, e_pos, repl)) = incremental_change(b.lines, old_end, b.lsp_from, b.lsp_old_to, b.lsp_new_to) else { assert false; return }
+        let from = Pos { line: s_pos.0, col: from_utf16(shadow.lines[s_pos.0], s_pos.1) }
+        let to = Pos { line: e_pos.0, col: from_utf16(shadow.lines[e_pos.0], e_pos.1) }
+        shadow.replace(from, to, repl)
+        b.lsp_dirty = false
+        assert shadow.text() == b.text()
+    }
+}
+
+test "fast to_utf16 and from_utf16 round-trip across ASCII, accented, CJK, and emoji" {
+    for line in ["plain ascii 123", "café", "日本語", "a😀b🚀c", "\tindented é 😀 end"] {
+        let i: u64 = 0
+        while i <= line.len() {
+            if line.is_char_boundary(i) {
+                let u16 = to_utf16(line, i)
+                assert from_utf16(line, u16) == i
+            }
+            i += 1
+        }
+    }
+}

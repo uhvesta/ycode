@@ -170,6 +170,22 @@ priv fn has_word(bytes: [u8], word: [u8]) -> bool {
     false
 }
 
+/// Whether `word` stands by itself somewhere in `lines[from..to]`.
+priv fn lines_have_word(lines: Vec<str>, from: u64, to: u64, word: [u8]) -> bool {
+    for i in from..to { if has_word(std.bytes.of_str(lines[i]), word) { return true } }
+    false
+}
+
+/// Per-open-file tree-sitter state and cached line byte offsets for O(edit) incremental updates.
+priv struct HeldDoc {
+    path: str
+    held: ts.Held
+    meant: Meant
+    rev: u64 = 0
+    starts: Vec<u64> = []
+    total_len: u64 = 0
+}
+
 /// A grammar and its query, which languages such as Bazel and Starlark share.
 priv struct Loaded { grammar_of: str, query: str, name: str, grammar: Option<ts.Grammar>, meanings: Vec<Meaning>, coming: Option<ts.Grammar> }
 
@@ -191,11 +207,10 @@ pub struct Syntax {
     pub langs: Vec<Lang> = []
     /// The fences seen last, and their colours, so that only one that changed is read again.
     priv fenced: Vec<(str, Vec<str>, Vec<Vec<Span>>)> = []
-    /// The open files' trees, and the names that each defines.
-    priv held: Vec<(str, ts.Held, Meant)> = []
+    /// The open files' trees, cached line offsets, and the names that each defines.
+    priv held: Vec<HeldDoc> = []
     /// Reusable scratch buffers for [[Syntax.paint]] so keystrokes avoid large reallocations.
     priv buf: std.bytes.Bytes = std.bytes.Bytes.new()
-    priv starts: Vec<u64> = []
     priv toks: Vec<u8> = []
     priv ts_out: Vec<u32> = []
     priv cap_raw: Vec<u32> = []
@@ -280,19 +295,20 @@ pub fn Syntax.has(mut x: Syntax, lang: Lang) -> bool needs { ts.Sys, std.sys.Fs 
 
 /// A file whose colours were left to a thread that has them now.
 pub fn Syntax.late(x: Syntax) -> Option<str> needs { ts.Sys } {
-    for h in x.held { if h.1.has_come() { return .Some(h.0.clone()) } }
+    for h in x.held { if h.held.has_come() { return .Some(h.path.clone()) } }
     .None
 }
 
-pub fn Syntax.is_late(x: Syntax) -> bool needs { ts.Sys } { x.held.any({ h => h.1.is_late() }) }
+pub fn Syntax.is_late(x: Syntax) -> bool needs { ts.Sys } { x.held.any({ h => h.held.is_late() }) }
 
 /// Colours `lines` and finds their symbols.
 pub fn Syntax.read(mut x: Syntax, lang: Lang, lines: Vec<str>, index: Index) -> (Vec<Vec<Span>>, Vec<Symbol>) needs { ts.Sys, std.sys.Fs } {
     if lang.prose { return x.read_page(lines, index) }
-    let t = ts.Held.new()
-    let meant = Meant.new()
-    let p = x.paint(lang, t, lines, 0, index, mut meant)
-    t.drop()
+    let doc = HeldDoc { path: "", held: ts.Held.new(), meant: Meant.new() }
+    let empty_spans: Vec<Vec<Span>> = []
+    let empty_syms: Vec<Symbol> = []
+    let p = x.paint(lang, mut doc, lines, 0, 0, 0, 0, 0, empty_spans, empty_syms, false, index)
+    doc.held.drop()
     if !lang.under.is_empty() { x.lay_under(lang, lines, mut p.spans, index) }
     (p.spans, p.symbols)
 }
@@ -312,6 +328,16 @@ pub fn Syntax.sort_out(mut x: Syntax, lang: Lang, crew: ts.Crew, move found: ts.
     }
 }
 
+priv fn Syntax.held_index(mut x: Syntax, path: str) -> u64 needs { ts.Sys } {
+    match x.held.find_index({ h => h.path == path }) {
+        .Some(i) => i
+        .None => {
+            x.held.push(HeldDoc { path: path.clone(), held: ts.Held.new(), meant: Meant.new() })
+            x.held.len() - 1
+        }
+    }
+}
+
 /// Colours the rows of an open file that changed since the last call for it. `had` is how many
 /// rows it has colours for; with none, every row is done.
 pub fn Syntax.follow(mut x: Syntax, lang: Lang, path: str, lines: Vec<str>, had: u64, index: Index) -> Paint needs { ts.Sys, std.sys.Fs } {
@@ -320,17 +346,27 @@ pub fn Syntax.follow(mut x: Syntax, lang: Lang, path: str, lines: Vec<str>, had:
         let (spans, symbols) = x.read(lang, lines, index)
         return Paint { from: 0, to: lines.len(), old_to: had, spans, symbols }
     }
-    let at = x.held.find_index({ h => h.0 == path })
-    let i = match at {
-        .Some(i) => i
-        .None => {
-            x.held.push((path.clone(), ts.Held.new(), Meant.new()))
-            x.held.len() - 1
-        }
+    let i = x.held_index(path)
+    let doc = std.mem.replace(mut x.held[i], HeldDoc { path: "", held: ts.Held { handle: 0 }, meant: Meant.new() })
+    let empty_spans: Vec<Vec<Span>> = []
+    let empty_syms: Vec<Symbol> = []
+    let p = x.paint(lang, mut doc, lines, had, 0, 0, 0, 0, empty_spans, empty_syms, false, index)
+    x.held[i] = move doc
+    p
+}
+
+/// Fast incremental path for an open [[Doc]]: splices only the edited lines into tree-sitter
+/// when possible and trims unchanged leading/trailing rows before allocating `Vec<Span>`.
+pub fn Syntax.follow_doc(mut x: Syntax, lang: Lang, d: Doc, index: Index) -> Paint needs { ts.Sys, std.sys.Fs } {
+    let had = d.spans.len()
+    if lang.prose || !lang.under.is_empty() {
+        let (spans, symbols) = x.read(lang, d.buffer.lines, index)
+        return Paint { from: 0, to: d.buffer.lines.len(), old_to: had, spans, symbols }
     }
-    let meant = std.mem.replace(mut x.held[i].2, Meant.new())
-    let p = x.paint(lang, x.held[i].1, lines, had, index, mut meant)
-    x.held[i].2 = move meant
+    let i = x.held_index(d.path)
+    let doc = std.mem.replace(mut x.held[i], HeldDoc { path: "", held: ts.Held { handle: 0 }, meant: Meant.new() })
+    let p = x.paint(lang, mut doc, d.buffer.lines, had, d.buffer.rev, d.buffer.edit_from, d.buffer.edit_old_to, d.buffer.edit_new_to, d.spans, d.symbols, had > 0, index)
+    x.held[i] = move doc
     p
 }
 
@@ -356,10 +392,11 @@ priv fn Syntax.read_page(mut x: Syntax, lines: Vec<str>, index: Index) -> (Vec<V
 
 /// Colours what is between a template's `{{ }}` as the language it writes.
 priv fn Syntax.lay_under(mut x: Syntax, lang: Lang, lines: Vec<str>, mut spans: Vec<Vec<Span>>, index: Index) needs { ts.Sys, std.sys.Fs } {
-    let t = ts.Held.new()
-    let meant = Meant.new()
-    let p = x.paint(Lang { id: lang.under.clone(), grammar: lang.under.clone(), query: lang.under.clone(), under: "", ..lang.clone() }, t, without_marks(lines), 0, index, mut meant)
-    t.drop()
+    let doc = HeldDoc { path: "", held: ts.Held.new(), meant: Meant.new() }
+    let empty_spans: Vec<Vec<Span>> = []
+    let empty_syms: Vec<Symbol> = []
+    let p = x.paint(Lang { id: lang.under.clone(), grammar: lang.under.clone(), query: lang.under.clone(), under: "", ..lang.clone() }, mut doc, without_marks(lines), 0, 0, 0, 0, 0, empty_spans, empty_syms, false, index)
+    doc.held.drop()
     for i in 0..lines.len() {
         let over = Vec.filled<u8>(lines[i].len(), T_PLAIN)
         for sp in p.spans[i] { for k in sp.start.to_u64()..sp.end.to_u64() { over[k] = sp.tok } }
@@ -411,111 +448,297 @@ pub fn spans_of(toks: Vec<u8>) -> Vec<Span> {
 
 /// Lets go of the trees of files that `open` doesn't name.
 pub fn Syntax.keep(mut x: Syntax, open: Vec<str>) needs { ts.Sys } {
-    for h in x.held { if !open.contains(h.0) { h.1.drop() } }
-    x.held.retain { h => open.contains(h.0) }
+    for h in x.held { if !open.contains(h.path) { h.held.drop() } }
+    x.held.retain { h => open.contains(h.path) }
 }
 
-priv fn Syntax.paint(mut x: Syntax, lang: Lang, t: ts.Held, lines: Vec<str>, had: u64, index: Index, mut meant: Meant) -> Paint needs { ts.Sys, std.sys.Fs } {
+priv fn row_matches_toks(row: Vec<Span>, toks: Vec<u8>, start: u64, n: u64) -> bool {
+    if n == 0 { return row.is_empty() }
+    let a: u64 = 0
+    let si: u64 = 0
+    let rn = row.len()
+    while a < n {
+        let tok = toks[start + a]
+        let b = a + 1
+        while b < n && toks[start + b] == tok { b += 1 }
+        if si >= rn || row[si].start.to_u64() != a || row[si].end.to_u64() != b || row[si].tok != tok { return false }
+        si += 1
+        a = b
+    }
+    si == rn
+}
+
+priv fn first_sym_at(syms: Vec<Symbol>, line: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = syms.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if syms[mid].at.line < line { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+priv fn line_syms_match(old_syms: Vec<Symbol>, old_line: u64, new_syms: Vec<Symbol>, new_line: u64) -> bool {
+    let oi = first_sym_at(old_syms, old_line)
+    let ni = first_sym_at(new_syms, new_line)
+    while oi < old_syms.len() && old_syms[oi].at.line == old_line {
+        if ni >= new_syms.len() || new_syms[ni].at.line != new_line { return false }
+        if old_syms[oi].at.col != new_syms[ni].at.col || old_syms[oi].kind != new_syms[ni].kind || old_syms[oi].name != new_syms[ni].name { return false }
+        oi += 1
+        ni += 1
+    }
+    ni >= new_syms.len() || new_syms[ni].at.line != new_line
+}
+
+/// Updates cached `starts` and `total_len` after replacing `lines[from..old_to]` with `lines[from..new_to]`.
+priv fn patch_starts(mut starts: Vec<u64>, mut total_len: u64, lines: Vec<str>, from: u64, old_to: u64, new_to: u64, old_span: u64, new_span: u64) {
+    let grow = new_span >= old_span
+    let delta = if grow { new_span - old_span } else { old_span - new_span }
+    total_len = if grow { total_len + delta } else { total_len - delta }
+    if old_to == new_to {
+        let pos = starts[from]
+        for i in from..new_to {
+            starts[i] = pos
+            pos += lines[i].len() + 1
+        }
+        if delta > 0 {
+            if grow {
+                for i in new_to..starts.len() { starts[i] += delta }
+            } else {
+                for i in new_to..starts.len() { starts[i] -= delta }
+            }
+        }
+        return
+    }
+    if old_to + 1 == new_to && from + 1 == old_to {
+        // Single newline inserted (pressing Return).
+        let next_start = starts[from] + lines[from].len() + 1
+        let _ = try starts.insert(from + 1, next_start)
+        if delta > 0 {
+            if grow {
+                for i in new_to..starts.len() { starts[i] += delta }
+            } else {
+                for i in new_to..starts.len() { starts[i] -= delta }
+            }
+        }
+        return
+    }
+    if new_to + 1 == old_to && from + 1 == new_to {
+        // Two adjacent lines joined (backspace/delete across newline).
+        let _ = starts.try_remove(from + 1)
+        if delta > 0 {
+            if grow {
+                for i in new_to..starts.len() { starts[i] += delta }
+            } else {
+                for i in new_to..starts.len() { starts[i] -= delta }
+            }
+        }
+        return
+    }
+    // General multi-line edit: rebuild offsets in a single pass.
+    starts.clear()
+    let pos: u64 = 0
+    for line in lines {
+        starts.push(pos)
+        pos += line.len() + 1
+    }
+    total_len = pos
+}
+
+priv fn Syntax.paint(mut x: Syntax, lang: Lang, mut doc: HeldDoc, lines: Vec<str>, had: u64, rev: u64, edit_from: u64, edit_old_to: u64, edit_new_to: u64, old_spans: Vec<Vec<Span>>, old_syms: Vec<Symbol>, can_trim: bool, index: Index) -> Paint needs { ts.Sys, std.sys.Fs } {
     let at = x.need(lang, x.patience)
     let buf = std.mem.replace(mut x.buf, std.bytes.Bytes.new())
-    let starts = std.mem.replace(mut x.starts, [])
     let toks = std.mem.replace(mut x.toks, [])
     let ts_out = std.mem.replace(mut x.ts_out, [])
     let cap_raw = std.mem.replace(mut x.cap_raw, [])
     let caps = std.mem.replace(mut x.caps, [])
-    buf.clear()
-    starts.clear()
     caps.clear()
-    for line in lines {
-        starts.push(buf.len())
-        buf.push_str(line)
-        buf.push_byte(10)
-    }
-    let bytes = buf.view_of()
     let from: u64 = 0
     let to = lines.len()
     let symbols: Vec<Symbol> = []
     if x.loaded[at].coming is .Some(_) { x.missed = true }
-    let guess: Option<Guess> = .None
+    let buf_base: u64 = 0
+    let spliced = false
+    let limit = if x.patience > 1_000 || had == 0 { ts.NO_LIMIT } else { x.soon }
     if x.loaded[at].grammar is .Some(g) {
-        if g.update_with(t, bytes, if x.patience > 1_000 || had == 0 { ts.NO_LIMIT } else { x.soon }, mut ts_out) is .Some(touched) {
+        let touched_opt: Option<ts.Touched> = .None
+        if had > 0 && rev > 0 && doc.rev > 0 && doc.rev + 1 == rev && doc.starts.len() == had && edit_from < edit_old_to && edit_old_to <= had && edit_new_to <= lines.len() && !doc.held.is_late() {
+            let old_start = doc.starts[edit_from]
+            let old_end = if edit_old_to < doc.starts.len() { doc.starts[edit_old_to] } else { doc.total_len }
+            buf.clear()
+            for i in edit_from..edit_new_to {
+                buf.push_str(lines[i])
+                buf.push_byte(10)
+            }
+            let new_span = buf.len()
+            if g.splice_with(doc.held, old_start.to_u32(), old_end.to_u32(), edit_from.to_u32(), buf.view_of(), limit, mut ts_out) is .Some(t) {
+                patch_starts(mut doc.starts, mut doc.total_len, lines, edit_from, edit_old_to, edit_new_to, old_end - old_start, new_span)
+                doc.rev = if t.late { 0 } else { rev }
+                spliced = true
+                touched_opt = .Some(t)
+            }
+        }
+        if !spliced {
+            buf.clear()
+            doc.starts.clear()
+            for line in lines {
+                doc.starts.push(buf.len())
+                buf.push_str(line)
+                buf.push_byte(10)
+            }
+            doc.total_len = buf.len()
+            buf_base = 0
+            touched_opt = g.update_with(doc.held, buf.view_of(), limit, mut ts_out)
+            doc.rev = match touched_opt { .Some(t) if !t.late => rev, _ => 0 }
+        }
+        if touched_opt is .Some(touched) {
             if !touched.whole && had > 0 {
-                from = line_of(starts, touched.from.to_u64())
-                to = line_of(starts, touched.to.to_u64()) + 1
+                from = line_of(doc.starts, touched.from.to_u64())
+                to = lesser(line_of(doc.starts, touched.to.to_u64()) + 1, lines.len())
             }
             if touched.late {
                 let old_to = (to + had).saturating_sub(lines.len())
                 if old_to < from {
-                    x.buf = move buf; x.starts = move starts; x.toks = move toks; x.ts_out = move ts_out; x.cap_raw = move cap_raw; x.caps = move caps
+                    x.buf = move buf; x.toks = move toks; x.ts_out = move ts_out; x.cap_raw = move cap_raw; x.caps = move caps
                     return Paint { from: 0, to: 0, old_to: 0, spans: [], symbols: [] }
                 }
-                meant.shift(from, to, old_to)
+                doc.meant.shift(from, to, old_to)
                 let widths = Vec.with_capacity<u64>(to - from)
                 for i in from..to { widths.push(lines[i].len()) }
-                let tail = (starts[to - 1] + lines[to - 1].len()).saturating_sub(touched.to.to_u64())
-                let head = touched.from.to_u64() - starts[from]
-                x.buf = move buf; x.starts = move starts; x.toks = move toks; x.ts_out = move ts_out; x.cap_raw = move cap_raw; x.caps = move caps
+                let tail = (doc.starts[to - 1] + lines[to - 1].len()).saturating_sub(touched.to.to_u64())
+                let head = touched.from.to_u64() - doc.starts[from]
+                x.buf = move buf; x.toks = move toks; x.ts_out = move ts_out; x.cap_raw = move cap_raw; x.caps = move caps
                 return Paint { from, to, old_to, spans: [], symbols: [], guess: .Some(Guess { head, tail, widths }) }
             }
-            let end = if to < starts.len() { starts[to] } else { bytes.len() }
-            t.captures_into(starts[from].to_u32(), end.to_u32(), mut cap_raw, mut caps)
+            if spliced {
+                // Only materialize bytes for the changed line window `from..to`.
+                buf.clear()
+                buf_base = doc.starts[from]
+                for i in from..to {
+                    buf.push_str(lines[i])
+                    buf.push_byte(10)
+                }
+            }
+            let end = if to < doc.starts.len() { doc.starts[to] } else { doc.total_len }
+            doc.held.captures_into(doc.starts[from].to_u32(), end.to_u32(), mut cap_raw, mut caps)
             if x.loaded[at].meanings.any({ m => m.defines > 0 }) {
+                let bytes = buf.view_of()
                 let fresh: Vec<Defined> = []
                 for c in caps {
                     let m = x.loaded[at].meanings[c.name.to_u64()]
-                    if m.defines == 0 || c.start.to_u64() < starts[from] || c.start.to_u64() >= end { continue }
-                    let name = std.text.from_utf8_lossy(bytes[c.start.to_u64()..lesser(c.end.to_u64(), bytes.len())])
-                    fresh.push(Defined { name: if m.path { module_of(name) } else { name }, line: line_of(starts, c.start.to_u64()), what: m.defines })
+                    let cs = c.start.to_u64()
+                    if m.defines == 0 || cs < doc.starts[from] || cs >= end { continue }
+                    let ce = lesser(c.end.to_u64(), buf_base + bytes.len())
+                    let name = std.text.from_utf8_lossy(bytes[cs - buf_base..ce - buf_base])
+                    fresh.push(Defined { name: if m.path { module_of(name) } else { name }, line: line_of(doc.starts, cs), what: m.defines })
                 }
                 let whole = from == 0 && to == lines.len()
                 let old_to: u64 = if whole { NO_ROW } else { to + had - lines.len() }
-                let changed = meant.take(from, if whole { NO_ROW } else { to }, old_to, move fresh)
+                let changed = doc.meant.take(from, if whole { NO_ROW } else { to }, old_to, move fresh)
                 // A name that means something else now is looked for in the rows that didn't change.
-                if !whole && changed.any({ w => has_word(bytes[0..starts[from]], std.bytes.of_str(w)) || has_word(bytes[end..bytes.len()], std.bytes.of_str(w)) }) {
+                if !whole && changed.any({ w => lines_have_word(lines, 0, from, std.bytes.of_str(w)) || lines_have_word(lines, to, lines.len(), std.bytes.of_str(w)) }) {
                     from = 0
                     to = lines.len()
-                    t.captures_into(0, bytes.len().to_u32(), mut cap_raw, mut caps)
+                    if buf_base != 0 || buf.len() != doc.total_len {
+                        buf.clear()
+                        for line in lines {
+                            buf.push_str(line)
+                            buf.push_byte(10)
+                        }
+                        buf_base = 0
+                    }
+                    doc.held.captures_into(0, doc.total_len.to_u32(), mut cap_raw, mut caps)
                 }
             }
         }
+    } else {
+        buf.clear()
+        doc.starts.clear()
+        for line in lines {
+            doc.starts.push(buf.len())
+            buf.push_str(line)
+            buf.push_byte(10)
+        }
+        doc.total_len = buf.len()
+        doc.rev = 0
+        buf_base = 0
     }
-    let base = starts[from]
-    let end = if to < starts.len() { starts[to] } else { bytes.len() }
+    let bytes = buf.view_of()
+    let bytes_end = buf_base + bytes.len()
+    let base = doc.starts[from]
+    let end = if to < doc.starts.len() { doc.starts[to] } else { doc.total_len }
     let need_toks = end - base
-    toks.clear()
-    for _ in 0..need_toks { toks.push(T_PLAIN) }
+    if toks.len() < need_toks {
+        for _ in toks.len()..need_toks { toks.push(T_PLAIN) }
+    }
+    for i in 0..need_toks { toks[i] = T_PLAIN }
     let kin = family(lang.query)
     for c in caps {
         let m = x.loaded[at].meanings[c.name.to_u64()]
         if m.skip || m.defines > 0 { continue }
         let a = c.start.to_u64()
-        let b = lesser(c.end.to_u64(), bytes.len())
+        let b = lesser(c.end.to_u64(), doc.total_len)
         let tok = m.tok
         if m.lookup > 2 {
-            if !meant.has(bytes[a..b], m.lookup) { continue }
+            if a < buf_base || b > bytes_end || !doc.meant.has(bytes[a - buf_base..b - buf_base], m.lookup) { continue }
         } else if m.lookup > 0 {
-            if index.declares(bytes[a..b], kin) & m.lookup == 0 { tok = if m.lookup == 1 { T_TYPE_SYSTEM } else { T_FUNC_SYSTEM } }
+            if a < buf_base || b > bytes_end || index.declares(bytes[a - buf_base..b - buf_base], kin) & m.lookup == 0 { tok = if m.lookup == 1 { T_TYPE_SYSTEM } else { T_FUNC_SYSTEM } }
         }
-        if m.holes != .None { fill_holes(bytes[a..b], m.holes, a, mut toks, base); continue }
+        if m.holes != .None {
+            let ca = greater(a, buf_base)
+            let cb = lesser(b, bytes_end)
+            if ca < cb { fill_holes(bytes[ca - buf_base..cb - buf_base], m.holes, ca, mut toks, base) }
+            continue
+        }
         // A long comment can start above these rows and end below them.
         // `fn Queue.push` declares all of `Queue.push`; its first word alone is captured.
-        if m.symbol is .Some(.Function) {
-            while b + 1 < bytes.len() && bytes[b] == '.' && word_byte(bytes[b + 1]) {
+        if m.symbol is .Some(.Function) && b >= buf_base {
+            while b + 1 < bytes_end && bytes[b - buf_base] == '.' && word_byte(bytes[b + 1 - buf_base]) {
                 b += 1
-                while b < bytes.len() && word_byte(bytes[b]) { b += 1 }
+                while b < bytes_end && word_byte(bytes[b - buf_base]) { b += 1 }
             }
         }
         for i in greater(a, base)..lesser(b, end) { toks[i - base] = tok }
-        if m.symbol is .Some(kind) && a >= base {
-            let line = line_of(starts, a)
-            let quoted = b > a + 2 && bytes[a] == '"' && bytes[b - 1] == '"'
-            let name = if quoted { std.text.from_utf8_lossy(bytes[a + 1..b - 1]) } else { std.text.from_utf8_lossy(bytes[a..b]) }
-            symbols.push(Symbol { name, kind, at: Pos { line, col: a - starts[line] } })
+        if m.symbol is .Some(kind) && a >= base && a >= buf_base {
+            let line = line_of(doc.starts, a)
+            let be = lesser(b, bytes_end)
+            let quoted = be > a + 2 && bytes[a - buf_base] == '"' && bytes[be - 1 - buf_base] == '"'
+            let name = if quoted { std.text.from_utf8_lossy(bytes[a + 1 - buf_base..be - 1 - buf_base]) } else { std.text.from_utf8_lossy(bytes[a - buf_base..be - buf_base]) }
+            symbols.push(Symbol { name, kind, at: Pos { line, col: a - doc.starts[line] } })
         }
     }
-    let spans = Vec.with_capacity<Vec<Span>>(to - from)
-    for i in from..to {
-        let start = starts[i] - base
+    // One declaration can match twice, as a function and as a method; keep the later, finer one.
+    let unique: Vec<Symbol> = []
+    if !symbols.is_empty() {
+        unique = Vec.with_capacity<Symbol>(symbols.len())
+        for s in move symbols {
+            let last = unique.len()
+            if last > 0 && unique[last - 1].at == s.at { unique.truncate(last - 1) }
+            unique.push(move s)
+        }
+    }
+    let trim_from = from
+    let trim_to = to
+    let trim_old_to = if had == 0 { 0 } else { to + had - lines.len() }
+    if can_trim && had == old_spans.len() && trim_old_to <= had {
+        while trim_from < trim_to && trim_from < trim_old_to {
+            if !row_matches_toks(old_spans[trim_from], toks, doc.starts[trim_from] - base, lines[trim_from].len()) { break }
+            if !line_syms_match(old_syms, trim_from, unique, trim_from) { break }
+            trim_from += 1
+        }
+        while trim_to > trim_from && trim_old_to > trim_from {
+            if !row_matches_toks(old_spans[trim_old_to - 1], toks, doc.starts[trim_to - 1] - base, lines[trim_to - 1].len()) { break }
+            if !line_syms_match(old_syms, trim_old_to - 1, unique, trim_to - 1) { break }
+            trim_to -= 1
+            trim_old_to -= 1
+        }
+        if (trim_from != from || trim_to != to) && !unique.is_empty() {
+            unique.retain { s => s.at.line >= trim_from && s.at.line < trim_to }
+        }
+    }
+    let spans = Vec.with_capacity<Vec<Span>>(trim_to - trim_from)
+    for i in trim_from..trim_to {
+        let start = doc.starts[i] - base
         let n = lines[i].len()
         if n == 0 { spans.push([]); continue }
         let row = Vec.with_capacity<Span>(8)
@@ -530,22 +753,11 @@ priv fn Syntax.paint(mut x: Syntax, lang: Lang, t: ts.Held, lines: Vec<str>, had
         spans.push(move row)
     }
     x.buf = move buf
-    x.starts = move starts
     x.toks = move toks
     x.ts_out = move ts_out
     x.cap_raw = move cap_raw
     x.caps = move caps
-    // One declaration can match twice, as a function and as a method; keep the later, finer one.
-    let unique: Vec<Symbol> = []
-    if !symbols.is_empty() {
-        unique = Vec.with_capacity<Symbol>(symbols.len())
-        for s in move symbols {
-            let last = unique.len()
-            if last > 0 && unique[last - 1].at == s.at { unique.truncate(last - 1) }
-            unique.push(move s)
-        }
-    }
-    Paint { from, to, old_to: if had == 0 { 0 } else { to + had - lines.len() }, spans, symbols: unique }
+    Paint { from: trim_from, to: trim_to, old_to: trim_old_to, spans, symbols: unique }
 }
 
 /// Rows that keep the colours of `first` before an edit and those of `last` after it.
