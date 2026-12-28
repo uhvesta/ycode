@@ -147,3 +147,13 @@ test "colours that are shown already need no drawing" {
     assert !p.is_shown([two.clone(), two.clone()], [at.clone()]) && !p.is_shown([two.clone(), one.clone()], []) && !p.is_shown([one.clone()], [at.clone()])
     assert !p.is_shown([two.clone(), one.clone()], [at.clone(), at.clone()])
 }
+
+test "a patch's names are read as git writes them" {
+    let names: Vec<(str, str)> = [
+        ("a/x y b/x y", "x y"), ("a/b/x b/y.txt b/b/x b/y.txt", "b/x b/y.txt"), ("\"a/h\\303\\251 \\\"q\\\"\" \"b/h\\303\\251 \\\"q\\\"\"", "hé \"q\""),
+        ("a/old.rs b/new.rs", "new.rs"), ("a/gone \"b/tab\\there\"", "tab\there"), ("\"a/\\001\" b/one", "one"), ("x x", "x"), ("", ""),
+    ]
+    for (line, name) in names { assert patched_name(line) == name }
+    let files = parse_diff("diff --git \"a/\\303\\251\" \"b/\\303\\251\"\n--- \"a/\\303\\251\"\n+++ \"b/\\303\\251\"\n@@ -1 +1 @@\n-a\n+b\ndiff --git \"a/\\303\\251 1\" \"b/\\303\\251 2\"\nsimilarity index 100%\nrename from \"\\303\\251 1\"\nrename to \"\\303\\251 2\"\n")
+    assert files.len() == 2 && files[0].path == "é" && files[1].path == "é 2" && files[1].old_path == "é 1" && files[1].status == "R"
+}

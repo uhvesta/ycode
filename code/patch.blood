@@ -38,12 +38,42 @@ pub struct FileDiff {
 priv fn patch_path(raw: str, prefixed: bool) -> str {
     let t = raw.clone()
     if (try t.find("\t")).ok() is .Some(i) { t = t[0..i].clone() }
-    if t.len() > 1 && t.starts_with("\"") && t.ends_with("\"") {
-        let inner = t[1..t.len() - 1].clone()
-        t = inner.replace("\\\"", "\"").replace("\\\\", "\\")
-    }
+    if t.len() > 1 && t.starts_with("\"") && t.ends_with("\"") { t = unquoted(t[1..t.len() - 1]) }
     if t == "/dev/null" { return "" }
     if prefixed && t.len() > 2 && (t.starts_with("a/") || t.starts_with("b/")) { t[2..].clone() } else { t }
+}
+
+/// What git writes in quotes, where a letter can be `\t`, `\"` or, byte by byte, `\303\251`.
+priv fn unquoted(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        i += 1
+        if b != '\\' || i == text.len() { out.push_byte(b); continue }
+        let c = text.byte(i)
+        i += 1
+        if c < '0' || c > '7' {
+            out.push_byte(match c { 'a' => 7, 'b' => 8, 't' => 9, 'n' => 10, 'v' => 11, 'f' => 12, 'r' => 13, _ => c })
+            continue
+        }
+        let n = (c - '0').to_u32()
+        for _ in 0..2 { if i < text.len() && text.byte(i) >= '0' && text.byte(i) <= '7' { n = n * 8 + (text.byte(i) - '0').to_u32(); i += 1 } }
+        out.push_byte((n & 0xFF).to_u8())
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The file that `a/NAME b/NAME` is about, from a `diff --git` line. Of two names it is the last.
+pub fn patched_name(names: str) -> str {
+    let half = names.len() / 2
+    // With a blank in the name, only that both are the same tells where one ends.
+    if names.len() % 2 == 1 && names.byte(half) == ' ' {
+        let name = patch_path(names[half + 1..].clone(), true)
+        if patch_path(names[0..half].clone(), true) == name { return name }
+    }
+    let from = if names.ends_with("\"") { (try names.rfind(" \"b/")).ok() } else { (try names.rfind(" b/")).ok() }
+    patch_path(match from { .Some(i) => names[i + 1..].clone(), .None => names.clone() }, true)
 }
 
 priv fn part(text: str, at: diff.Span) -> str { text[at.start..at.end].clone() }
@@ -85,10 +115,7 @@ pub fn parse_diff(text: str) -> Vec<FileDiff> {
                 let line = part(text, t)
                 if line.starts_with("diff --git ") {
                     // Both names are the same unless `rename` or `---` lines say otherwise.
-                    let rest = line[11..].clone()
-                    let half = rest.len() / 2
-                    let name = if rest.starts_with("a/") && half + 1 < rest.len() { patch_path(rest[half + 1..].clone(), true) } else { patch_path(rest, true) }
-                    out.push(FileDiff { path: move name })
+                    out.push(FileDiff { path: patched_name(line[11..].clone()) })
                     headed = true
                 } else if headed {
                     if line.starts_with("new file") { out[f].status = "A" } else if line.starts_with("deleted file") { out[f].status = "D" } else if line.starts_with("rename from ") {
