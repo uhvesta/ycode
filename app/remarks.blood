@@ -18,7 +18,7 @@ pub struct Card { pub line: u64, pub below: u64, pub rows: u64, pub which: Optio
 
 priv const CARD_LINE: f32 = 17.0
 
-priv fn card_letters(w: f32) -> u64 { greater(((w - 28.0) / 6.9).to_u64(), 12) }
+priv fn card_letters(w: f32) -> u64 { std.num.max(((w - 28.0) / 6.9).to_u64(), 12) }
 
 pub fn card_height(text: str, w: f32, draft: bool) -> f32 {
     folded(text, card_letters(if draft { w - 20.0 } else { w })).len().to_f32() * CARD_LINE + (if draft { 78.0 } else { 46.0 })
@@ -39,11 +39,11 @@ pub fn State.cards(s: State) -> Vec<Card> {
     let w = s.card_width()
     let lh = s.line_height()
     for i in 0..s.remarks.len() {
-        if s.remarks[i].path == path { out.push(Card { line: lesser(s.remarks[i].line, last), below: 0, rows: (card_height(s.remarks[i].text, w, false) / lh).ceil().to_u64(), which: .Some(i) }) }
+        if s.remarks[i].path == path { out.push(Card { line: std.num.min(s.remarks[i].line, last), below: 0, rows: (card_height(s.remarks[i].text, w, false) / lh).ceil().to_u64(), which: .Some(i) }) }
     }
-    if s.draft is .Some(d) && d.on.path == path { out.push(Card { line: lesser(d.on.line, last), below: 0, rows: (card_height(d.on.text, w, true) / lh).ceil().to_u64(), which: .None }) }
+    if s.draft is .Some(d) && d.on.path == path { out.push(Card { line: std.num.min(d.on.line, last), below: 0, rows: (card_height(d.on.text, w, true) / lh).ceil().to_u64(), which: .None }) }
     out.sort_by { a, b => a.line.cmp(b.line) }
-    for i in 1..greater(out.len(), 1) { if out[i].line == out[i - 1].line { out[i].below = out[i - 1].below + out[i - 1].rows } }
+    for i in 1..std.num.max(out.len(), 1) { if out[i].line == out[i - 1].line { out[i].below = out[i - 1].below + out[i - 1].rows } }
     out
 }
 
@@ -62,7 +62,7 @@ pub fn start_remark(mut s: State) {
     if s.docs[d].page is .Some(p) {
         let .Some((a, _)) = p.picked() else { return }
         let (top, foot) = page_lines(s, p)
-        line = lesser(foot, s.docs[d].buffer.lines.len() - 1)
+        line = std.num.min(foot, s.docs[d].buffer.lines.len() - 1)
         count = line.saturating_sub(top) + 1
         quote = s.page_text().trim_end().clone()
         col = a.1
@@ -100,7 +100,7 @@ pub fn drop_remark(mut s: State, i: u64) {
 
 /// Follows an edit of the file at `path` that took it from `old` lines to `new`.
 pub fn move_remarks(mut s: State, path: str, kept: u64, old: u64, new: u64) {
-    for r in mut s.remarks { if r.path == path { r.line = moved_line(r.line, kept, old, new); r.count = lesser(r.count, r.line + 1) } }
+    for r in mut s.remarks { if r.path == path { r.line = moved_line(r.line, kept, old, new); r.count = std.num.min(r.count, r.line + 1) } }
     change(mut s.draft) { mut d => if d.on.path == path { d.on.line = moved_line(d.on.line, kept, old, new) } }
 }
 
@@ -152,7 +152,7 @@ pub fn Driver.hand_remarks(mut d: Driver) needs { ts.Sys, std.sys.Fs, std.sys.Cl
         let lines = d.lines_of(r.path)
         let n = lines.len()
         let some: Vec<str> = []
-        for i in lesser(r.line + 1 - r.count, n)..lesser(r.line + 1, n) { some.push(lines[i].clone()) }
+        for i in std.num.min(r.line + 1 - r.count, n)..std.num.min(r.line + 1, n) { some.push(lines[i].clone()) }
         about.push(std.text.join(some, "\n"))
     }
     d.perform(.HandOver(d.store.state.remarks_text(about)))
@@ -185,7 +185,7 @@ pub fn remarks_from(text: str) -> Vec<Remark> {
         let line = if x.get_view("line") is .Some(n) { n.as_u64() ?? 0 } else { 0 }
         let count = if x.get_view("count") is .Some(n) { n.as_u64() ?? 1 } else { 1 }
         if line == 0 || field_str(x, "text").is_empty() { continue }
-        out.push(Remark { path: field_str(x, "file"), line: line - 1, count: lesser(greater(count, 1), line), text: field_str(x, "text"), by: field_str(x, "by"), quote: field_str(x, "quote"), col: if x.get_view("col") is .Some(n) { n.as_u64() ?? 0 } else { 0 } })
+        out.push(Remark { path: field_str(x, "file"), line: line - 1, count: std.num.min(std.num.max(count, 1), line), text: field_str(x, "text"), by: field_str(x, "by"), quote: field_str(x, "quote"), col: if x.get_view("col") is .Some(n) { n.as_u64() ?? 0 } else { 0 } })
     }
     out
 }

@@ -36,10 +36,6 @@ pub struct Buffer {
     pub goal: Option<u64> = .None
 }
 
-pub fn lesser(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
-
-pub fn greater(a: u64, b: u64) -> u64 { if a > b { a } else { b } }
-
 pub fn Buffer.from_text(text: str) -> Buffer {
     let n = text.len()
     let count: u64 = 1
@@ -157,7 +153,7 @@ priv fn splice(mut b: Buffer, from: Pos, to: Pos, text: str) {
         let new_t = b.edit_new_to
         if f < b.lsp_from { b.lsp_from = f }
         if old_t > b.lsp_new_to { b.lsp_old_to += old_t - b.lsp_new_to }
-        let hi = greater(b.lsp_new_to, old_t)
+        let hi = std.num.max(b.lsp_new_to, old_t)
         b.lsp_new_to = (hi - old_t) + new_t
     }
     // Fast path 1: single-line edit with no newline (typing, backspace, single-line replace).
@@ -348,7 +344,7 @@ pub fn Buffer.all_selected(b: Buffer) -> str {
 /// and undo goes back.
 pub fn Buffer.take_disk(mut b: Buffer, text: str) {
     let fresh = Buffer.from_text(text).lines
-    let n = lesser(fresh.len(), b.lines.len())
+    let n = std.num.min(fresh.len(), b.lines.len())
     let head: u64 = 0
     while head < n && fresh[head] == b.lines[head] { head += 1 }
     if head == n && fresh.len() == b.lines.len() { b.saved_rev = b.rev; return }
@@ -438,7 +434,7 @@ pub fn Buffer.target(b: Buffer, from: Pos, how: Move, page: u64) -> Pos {
         .Up => b.row_target(from, line == 0, if line == 0 { 0 } else { line - 1 })
         .Down => b.row_target(from, line + 1 >= b.lines.len(), line + 1)
         .PageUp => b.row_target(from, line == 0, line.saturating_sub(page))
-        .PageDown => b.row_target(from, line + 1 >= b.lines.len(), lesser(line + page, b.lines.len() - 1))
+        .PageDown => b.row_target(from, line + 1 >= b.lines.len(), std.num.min(line + page, b.lines.len() - 1))
     }
 }
 
@@ -521,7 +517,7 @@ pub fn Buffer.type_text(mut b: Buffer, text: str) {
 pub fn Buffer.newline(mut b: Buffer, unit: str) {
     let (from, _) = b.range()
     let line = b.lines[from.line].clone()
-    let ws = lesser(line.skip_bytes(0, { c => c == ' ' || c == '\t' }), from.col)
+    let ws = std.num.min(line.skip_bytes(0, { c => c == ' ' || c == '\t' }), from.col)
     let pad = line[0..ws]
     let before: u8 = if from.col > 0 { line.byte(from.col - 1) } else { 0 }
     let after: u8 = if from.col < line.len() { line.byte(from.col) } else { 0 }
@@ -567,7 +563,7 @@ pub fn Buffer.indent(mut b: Buffer, unit: str, out: bool) {
         } else if line.starts_with("\t") {
             rows.push(line[1..].clone())
         } else {
-            let ws = lesser(line.skip_bytes(0, { c => c == ' ' }), unit.len())
+            let ws = std.num.min(line.skip_bytes(0, { c => c == ' ' }), unit.len())
             rows.push(line[ws..].clone())
         }
     }
@@ -584,7 +580,7 @@ pub fn Buffer.toggle_comment(mut b: Buffer, mark: str) {
         let ws = b.lines[i].skip_bytes(0, { c => c == ' ' || c == '\t' })
         if ws == b.lines[i].len() { continue }
         if !b.lines[i].matches_at(ws, mark) { all = false }
-        least = lesser(least, ws)
+        least = std.num.min(least, ws)
     }
     if least == 1_000_000 { return }
     let rows: Vec<str> = []

@@ -44,8 +44,7 @@ pub fn is_host(s: str) -> bool {
 
 /// The folder that copies of other machines' files are under, and one machine's.
 pub fn far_folder() -> str needs { std.sys.Env } {
-    let set = std.sys.Env.var("XDG_CACHE_HOME") ?? ""
-    "${if set.starts_with("/") { set } else { "${std.sys.Env.var("HOME") ?? ""}/.cache" }}/ycode/far"
+    "${std.sys.cache_dir() ?? "/.cache"}/ycode/far"
 }
 
 pub fn far_base(host: str) -> str needs { std.sys.Env } { "${far_folder()}/$host" }
@@ -84,7 +83,7 @@ priv fn ssh_over(socket: str, host: str, ask: bool) -> Vec<str> {
 /// A command as one word for a shell.
 pub fn words(args: Vec<str>) -> str {
     let out = ""
-    for a in args { out = if out.is_empty() { shell_quoted(a) } else { "$out ${shell_quoted(a)}" } }
+    for a in args { out = if out.is_empty() { std.os.shell_quote(a) } else { "$out ${std.os.shell_quote(a)}" } }
     out
 }
 
@@ -97,16 +96,16 @@ pub struct How { pub login: bool = false, pub tty: bool = false, pub settled: bo
 pub fn command_at(folder: str, args: Vec<str>, cwd: str, how: How) -> std.sys.Command {
     match far_of(folder, cwd) {
         .None => std.sys.Command { args: args.slice(1, args.len()), cwd: cwd.clone(), ..std.sys.command(args[0]) }
-        .Some((host, path)) => far_script(folder, host, "cd ${shell_quoted(path)} && exec ${words(args)}", how)
+        .Some((host, path)) => far_script(folder, host, "cd ${std.os.shell_quote(path)} && exec ${words(args)}", how)
     }
 }
 
 pub fn far_script(folder: str, host: str, script: str, how: How) -> std.sys.Command {
     let args: Vec<str> = if how.tty { ["-tt", "-o", "LogLevel=ERROR"] } else { [] }
     for a in ssh_args(folder, host, false) { args.push(a.clone()) }
-    args.push(if how.login { "exec \"$$SHELL\" -lc ${shell_quoted(script)}" } else { "exec /bin/sh -c ${shell_quoted(script)}" })
+    args.push(if how.login { "exec \"$$SHELL\" -lc ${std.os.shell_quote(script)}" } else { "exec /bin/sh -c ${std.os.shell_quote(script)}" })
     if !how.settled { return std.sys.Command { args, ..std.sys.command("ssh") } }
-    let wait = "i=0; while [ $$i -lt 200 ] && [ -n \"$$(ls -A ${shell_quoted("$folder/.unsent/$host")} 2>/dev/null)\" ]; do sleep 0.05; i=$$((i+1)); done; exec ssh ${words(args)}"
+    let wait = "i=0; while [ $$i -lt 200 ] && [ -n \"$$(ls -A ${std.os.shell_quote("$folder/.unsent/$host")} 2>/dev/null)\" ]; do sleep 0.05; i=$$((i+1)); done; exec ssh ${words(args)}"
     std.sys.Command { args: ["-c", wait], ..std.sys.command("/bin/sh") }
 }
 
@@ -124,7 +123,7 @@ priv fn over(folder: str, host: str, script: str, input: [u8]) -> std.bytes.Byte
     let own = socket_of(folder, host, true)
     let at = if own.starts_with("~/") { "${std.sys.Env.var("HOME") ?? ""}/${own[2..]}" } else { own.clone() }
     let args = ssh_over(if (try std.sys.Fs.exists(at)).ok() ?? false { own } else { socket_of(folder, host, false) }, host, false)
-    args.push("exec /bin/sh -c ${shell_quoted(script)}")
+    args.push("exec /bin/sh -c ${std.os.shell_quote(script)}")
     let cmd = std.sys.Command { args, ..std.sys.command("ssh") }
     let .Some(child) = (try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })).ok() else { fail Lost.Because("can't run ssh") }
     let _ = try child.write_all(input)
@@ -176,7 +175,7 @@ pub fn Pace.packs(p: Pace, size: u64) -> bool {
 pub fn Pace.took(mut p: Pace, was_packed: bool, size: u64, carried: u64, ns: u64) {
     if size < SMALL * 4 { return }
     let us = ns / 1000 + 1
-    if was_packed { p.packed = greater(size * 1_000_000 / us, 1); p.wire = carried * 1_000_000 / us } else { p.plain = greater(size * 1_000_000 / us, 1) }
+    if was_packed { p.packed = std.num.max(size * 1_000_000 / us, 1); p.wire = carried * 1_000_000 / us } else { p.plain = std.num.max(size * 1_000_000 / us, 1) }
     // Connections change, so the slower way has another chance now and then.
     p.loads += 1
     if p.loads % 32 == 0 { if p.packed >= p.plain { p.plain = 0 } else { p.packed = 0 } }
@@ -188,7 +187,7 @@ priv fn tool_note(folder: str, host: str) -> str { "$folder/.there-$host" }
 
 /// A shell function `z` that packs, with the best that is there.
 priv fn packer(tool: str) -> str {
-    "t=${shell_quoted(tool)}; z() { if [ -n \"$$t\" ] && [ -x \"$$t\" ]; then \"$$t\" pack; elif command -v gzip >/dev/null; then gzip -1; else cat; fi; }
+    "t=${std.os.shell_quote(tool)}; z() { if [ -n \"$$t\" ] && [ -x \"$$t\" ]; then \"$$t\" pack; elif command -v gzip >/dev/null; then gzip -1; else cat; fi; }
 "
 }
 
@@ -240,11 +239,11 @@ if stat -c %s . >/dev/null 2>&1; then xargs -0 stat -c '%s %Y %F:%n'; else xargs
 
 /// Lists the folder, unless the list still comes to `was`. A long one is packed.
 priv fn list_script(root: str, was: str, tool: str) -> str {
-    "${packer(tool)}cd ${shell_quoted(root)} || exit 1
+    "${packer(tool)}cd ${std.os.shell_quote(root)} || exit 1
 d=$$(date +%s); l=$$($LIST
 )
 k=$$(printf %s \"$$l\" | { sha256sum || shasum || cksum; } 2>/dev/null)
-if [ \"$$k\" = ${shell_quoted(was)} ]; then echo same; exit 0; fi
+if [ \"$$k\" = ${std.os.shell_quote(was)} ]; then echo same; exit 0; fi
 printf '%s\\n' \"$$k\" \"$$d\" \"$$l\" | if [ $${#l} -ge $SMALL ]; then z; else cat; fi"
 }
 
@@ -258,7 +257,7 @@ pub fn Mirror.open(host: str, path: str) -> Mirror needs { std.sys.Env, std.sys.
     let whole = path.clone()
     if !path.starts_with("/") {
         let from_home = if path == "~" { "." } else if path.starts_with("~/") { path[2..].clone() } else { path.clone() }
-        whole = std.text.from_utf8_lossy(over(folder, host, "cd ${shell_quoted(if from_home.is_empty() { "." } else { from_home })} && pwd -P", [])?.view_of()).trim().clone()
+        whole = std.text.from_utf8_lossy(over(folder, host, "cd ${std.os.shell_quote(if from_home.is_empty() { "." } else { from_home })} && pwd -P", [])?.view_of()).trim().clone()
     }
     if !whole.starts_with("/") || whole.contains("/../") || whole.contains("\n") { fail Lost.Because("$host: can't open $path") }
     while whole.len() > 1 && whole.ends_with("/") { whole = whole[0..whole.len() - 1].clone() }
@@ -283,7 +282,7 @@ priv fn is_inside(path: str) -> bool {
 /// Copies what changed over there, and says how many files that was.
 pub fn Mirror.sync(mut m: Mirror) -> u64 needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Lost } {
     m.send_rest()?
-    let head = "cd ${shell_quoted(m.root)} || exit 1\n"
+    let head = "cd ${std.os.shell_quote(m.root)} || exit 1\n"
     let got = std.text.from_utf8_lossy(unpacked(over(m.folder, m.host, list_script(m.root, m.listed, m.tool), [])?)?.view_of())
     if got == "same\n" { return 0 }
     let all = got.split("\n")
@@ -462,7 +461,7 @@ priv fn send_with(folder: str, path: str, tool: str) needs { std.sys.Env, std.sy
     let small: Vec<u8> = if body.len() < SMALL { [] } else if !tool.is_empty() { std.compress.zstd.compress(body.view_of()) } else { std.compress.gzip.compress_level(body.view_of(), 1) }
     let packs = small.len() > 0 && small.len() < body.len() / 10 * 9
     // It arrives whole before it replaces anything, and the file keeps its owner and its mode.
-    let script = "f=${shell_quoted(there)}; t=\"$$f.ycode~\"; mkdir -p \"$${f%/*}/\" && ${if !packs { "cat" } else if tool.is_empty() { "gzip -dc" } else { "${shell_quoted(tool)} unpack" }} > \"$$t\" && [ \"$$(wc -c < \"$$t\")\" -eq ${body.len()} ] && cat \"$$t\" > \"$$f\" && rm -f \"$$t\""
+    let script = "f=${std.os.shell_quote(there)}; t=\"$$f.ycode~\"; mkdir -p \"$${f%/*}/\" && ${if !packs { "cat" } else if tool.is_empty() { "gzip -dc" } else { "${std.os.shell_quote(tool)} unpack" }} > \"$$t\" && [ \"$$(wc -c < \"$$t\")\" -eq ${body.len()} ] && cat \"$$t\" > \"$$f\" && rm -f \"$$t\""
     let _ = over(folder, host, script, if packs { small.view_of() } else { body.view_of() })?
     // Saved again since: that save's own sending is to come.
     if ((try std.sys.Fs.read_text(mark)).ok() ?? "") == before { let _ = try std.sys.Fs.remove(mark) }
@@ -484,7 +483,7 @@ pub fn fetch_copy(host: str, there: str) -> str needs { std.sys.Env, std.sys.Fs,
     let folder = far_folder()
     let to = "$folder/$host$there"
     if (try std.sys.Fs.exists(unsent_mark(folder, host, there))).ok() ?? false { return to }
-    let body = over(folder, host, "[ -f ${shell_quoted(there)} ] && [ \"$$(wc -c < ${shell_quoted(there)})\" -lt 20000000 ] && cat ${shell_quoted(there)}", [])?
+    let body = over(folder, host, "[ -f ${std.os.shell_quote(there)} ] && [ \"$$(wc -c < ${std.os.shell_quote(there)})\" -lt 20000000 ] && cat ${std.os.shell_quote(there)}", [])?
     make_folders(folder_of(to))
     if (try std.sys.Fs.write_atomic(to, body.view_of())) is .Err(e) { fail Lost.Because("can't write $to: ${e.kind}") }
     to
@@ -532,7 +531,7 @@ priv fn far_run(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process
         }
         let took = std.sys.Clock.now() - began
         // Looking takes about a fiftieth of the time, or a fifth while things change.
-        let rest = greater(took * 50, if eyes.len_linear() > 0 && !m.listed.is_empty() { 20_000_000_000 } else { 3_000_000_000 })
+        let rest = std.num.max(took * 50, if eyes.len_linear() > 0 && !m.listed.is_empty() { 20_000_000_000 } else { 3_000_000_000 })
         let until = std.sys.Clock.now() + (if rest > 60_000_000_000 { 60_000_000_000 } else { rest })
         while std.sys.Clock.now() < until {
             // The editor has gone.
@@ -568,7 +567,7 @@ priv fn shut(mut eyes: Vec<std.sys.IoChild>) needs { std.sys.Process } {
 /// Starts the helper that tells of changes.
 priv fn Mirror.watch(m: Mirror, mut eyes: Vec<std.sys.IoChild>) needs { std.sys.Process } {
     let args = ssh_over(socket_of(m.folder, m.host, true), m.host, false)
-    args.push("exec ${shell_quoted(m.tool)} watch ${shell_quoted(m.root)}")
+    args.push("exec ${std.os.shell_quote(m.tool)} watch ${std.os.shell_quote(m.root)}")
     let cmd = std.sys.Command { args, ..std.sys.command("ssh") }
     match try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }) { .Ok(child) => eyes.push_linear(move child), .Err(_) => () }
 }

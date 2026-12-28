@@ -125,15 +125,11 @@ priv fn show_selected(mut s: State) {
             if !(r.placed[k].what is .Note(_)) { break }
         }
         let over: f32 = 8.0
-        let to = if top < r.scroll + over { top - over - h * 0.15 } else if end > r.scroll + h - 8.0 { lesser_f(end - h * 0.75, top - over) } else { r.scroll }
+        let to = if top < r.scroll + over { top - over - h * 0.15 } else if end > r.scroll + h - 8.0 { std.num.min(end - h * 0.75, top - over) } else { r.scroll }
         r.scroll = clamp_scroll(to, r.height() + END, h)
     }
     follow_twig(mut s)
 }
-
-pub fn lesser_f(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
-
-pub fn greater_f(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
 
 /// Whether a comment is being written.
 priv fn drafting(s: State) -> bool { match s.review { .Some(r) => r.draft is .Some(_), .None => false } }
@@ -365,7 +361,7 @@ priv fn review_command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Reques
         .PeekDefinition => if s.peek is .Some(_) { s.peek = .None } else { let _ = ask_here(mut s, .Peek, mut fx) }
         .Definition => {
             if ask_here(mut s, .Define, mut fx) { return true }
-            let at: Option<(str, u64)> = match s.review { .Some(r) => match r.selected() { .Some((f, i, _)) => .Some((r.files[f].path.clone(), greater(r.rows(f)[i].new, 1))), .None => .None }, .None => .None }
+            let at: Option<(str, u64)> = match s.review { .Some(r) => match r.selected() { .Some((f, i, _)) => .Some((r.files[f].path.clone(), std.num.max(r.rows(f)[i].new, 1))), .None => .None }, .None => .None }
             if at is .Some((path, line)) {
                 remember(mut s)
                 open(mut s, s.in_project(path), .Some(Pos { line: line - 1, col: 0 }), mut fx)

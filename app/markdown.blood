@@ -144,7 +144,7 @@ priv fn flow(mut g: Gauge, mut v: ui.View<Action>, mut out: Slab, bits: Vec<Bit>
         if at + space + wide > x + w && at > x { at = x; top += tall; space = 0.0 }
         // A word longer than the line goes on in the next.
         while wide > w && text.len() > 1 {
-            let cut = byte_col(text, greater((display_col(text, text.len()).to_f32() * w / wide).to_u64(), 1))
+            let cut = byte_col(text, std.num.max((display_col(text, text.len()).to_f32() * w / wide).to_u64(), 1))
             if cut == 0 || cut >= text.len() { break }
             out.words.push(Words { x: at, y: top + (tall - b.look.size * 1.6) * 0.5, w, text: text[0..cut].clone(), size: b.look.size, face: b.look.face, hue: b.look.hue, link: b.look.link, at: from })
             from += cut.to_u32()
@@ -166,7 +166,7 @@ priv struct Reading { bits: Vec<Bit> = [], links: Vec<str>, look: Look, strong: 
 
 priv fn Reading.take(mut r: Reading, ev: md.Inline) {
     let now = r.look
-    if r.strong > 0 { now.face = 3 } else if r.em > 0 { now.face = greater_u8(r.look.face, 1) }
+    if r.strong > 0 { now.face = 3 } else if r.em > 0 { now.face = std.num.max(r.look.face, 1) }
     now.struck = r.struck > 0
     if r.link > 0 { now.link = r.link; now.hue = HUE_LINK }
     let had = r.bits.len()
@@ -206,8 +206,6 @@ priv fn inline_bits(text: [u8], look: Look, cell: bool, mut inlines: md.Inlines,
     bits
 }
 
-priv fn greater_u8(a: u8, b: u8) -> u8 { if a > b { a } else { b } }
-
 /// A list or a quotation around what comes: the number its next item has, if they are numbered.
 @derive(Copy)
 priv struct Level { number: Option<u64> = .None, quote: bool, tight: bool = false }
@@ -232,7 +230,7 @@ pub fn set_page(d: Doc, w: f32, size: f32, mut g: Gauge, mut v: ui.View<Action>)
     md.parse_events(text.finish(), .Gfm) { batch, mut inlines =>
         for i in 0..batch.events.len {
             let from = line_of(starts, batch.sources[i].start)
-            let to = line_of(starts, greater(batch.sources[i].end, batch.sources[i].start + 1) - 1) + 1
+            let to = line_of(starts, std.num.max(batch.sources[i].end, batch.sources[i].start + 1) - 1) + 1
             match batch.events[i] {
                 .Quote { count } => for _ in 0..count { levels.push(Level { quote: true }) }
                 .EndQuote { count } => levels.truncate(levels.len().saturating_sub(count))
@@ -323,7 +321,7 @@ priv fn code_line(mut g: Gauge, mut v: ui.View<Action>, mut out: Slab, d: Doc, l
     let lead = source.len().saturating_sub(text.len())
     let spans: Vec<Span> = if whole { d.spans[line].clone() } else { source = text.clone(); lead = 0; [Span { start: 0, end: text.len().to_u32(), tok: T_PLAIN }] }
     for sp in spans {
-        let a = greater(sp.start.to_u64(), lead)
+        let a = std.num.max(sp.start.to_u64(), lead)
         if sp.end.to_u64() <= a { continue }
         // Tabs are left out, so that words are what they are in the text.
         let i = a
@@ -426,7 +424,7 @@ priv fn without_tags(text: str) -> str {
 
 /// A place in `text` that is no further than `at` and between characters.
 priv fn whole_at(text: str, at: u64) -> u64 {
-    let i = lesser(at, text.len())
+    let i = std.num.min(at, text.len())
     while i > 0 && i < text.len() && text.byte(i) >= 128 && text.byte(i) < 192 { i -= 1 }
     i
 }
@@ -486,7 +484,7 @@ pub fn Slab.near(b: Slab, g: Gauge, x: f32, y: f32) -> u64 {
 
 /// Which part of a block a comment is about.
 pub fn Slab.quoted(b: Slab, r: Remark) -> Option<(u64, u64)> {
-    if r.quote.is_empty() || b.from > r.line || greater(b.to, b.from + 1) + r.count <= r.line + 1 { return .None }
+    if r.quote.is_empty() || b.from > r.line || std.num.max(b.to, b.from + 1) + r.count <= r.line + 1 { return .None }
     let text = std.text.from_utf8_lossy(b.text.view_of())
     if text.is_empty() { return .None }
     if nearest(text, r.quote, r.col) is .Some(at) { return .Some((at, at + r.quote.len())) }
@@ -608,10 +606,10 @@ pub fn State.page_text(s: State) -> str {
     let .Some(p) = s.docs[s.active].page else { return "" }
     let .Some((a, b)) = p.picked() else { return "" }
     let set = std.hot.box_take<Setting>(s.page_box)
-    for i in a.0..lesser(b.0 + 1, set.slabs.len()) {
+    for i in a.0..std.num.min(b.0 + 1, set.slabs.len()) {
         let n = set.slabs[i].text.len()
-        let to = if i == b.0 { lesser(b.1, n) } else { n }
-        let from = if i == a.0 { lesser(a.1, to) } else { 0 }
+        let to = if i == b.0 { std.num.min(b.1, n) } else { n }
+        let from = if i == a.0 { std.num.min(a.1, to) } else { 0 }
         if i > a.0 { out.push_byte('\n'); if !(set.slabs[i - 1].tight && set.slabs[i].tight) { out.push_byte('\n') } }
         out.push_bytes(set.slabs[i].text.view_of()[from..to])
     }
@@ -628,13 +626,13 @@ pub fn page_lines(s: State, p: Page) -> (u64, u64) {
     if b.0 < set.slabs.len() {
         if b.1 == 0 && b.0 > a.0 { b = (b.0 - 1, set.slabs[b.0 - 1].text.len()) }
         ends = (match set.slabs[a.0].code { .Some(line) => line + breaks(set.slabs[a.0].text, a.1), .None => set.slabs[a.0].from },
-            match set.slabs[b.0].code { .Some(line) => line + breaks(set.slabs[b.0].text, b.1), .None => greater(set.slabs[b.0].to, set.slabs[b.0].from + 1) - 1 })
+            match set.slabs[b.0].code { .Some(line) => line + breaks(set.slabs[b.0].text, b.1), .None => std.num.max(set.slabs[b.0].to, set.slabs[b.0].from + 1) - 1 })
     }
     std.hot.box_put(s.page_box, move set)
     ends
 }
 
-priv fn breaks(text: Vec<u8>, to: u64) -> u64 { let n: u64 = 0; for i in 0..lesser(to, text.len()) { if text[i] == '\n' { n += 1 } }; n }
+priv fn breaks(text: Vec<u8>, to: u64) -> u64 { let n: u64 = 0; for i in 0..std.num.min(to, text.len()) { if text[i] == '\n' { n += 1 } }; n }
 
 /// Selects the whole page.
 pub fn pick_page(mut s: State) {
@@ -707,7 +705,7 @@ priv fn State.page_most(s: State) -> f32 {
 pub fn leave_page(mut s: State, line: u64) {
     let i = s.active
     s.docs[i].page = .None
-    s.docs[i].buffer.place(Pos { line: lesser(line, s.docs[i].buffer.lines.len() - 1), col: 0 }, false)
+    s.docs[i].buffer.place(Pos { line: std.num.min(line, s.docs[i].buffer.lines.len() - 1), col: 0 }, false)
     show_caret(mut s)
 }
 

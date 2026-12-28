@@ -29,9 +29,9 @@ pub fn Driver.bring_back(mut d: Driver) needs { std.sys.Env, std.sys.Fs, std.sys
 pub fn Driver.list_saved(mut d: Driver) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net } {
     let ended = hold.sessions().filter({ a => a.pid == 0 && a.ended })
     ended.reverse()
-    for i in SAVED..greater(SAVED, ended.len()) { hold.forget(ended[i].name) }
+    for i in SAVED..std.num.max(SAVED, ended.len()) { hold.forget(ended[i].name) }
     let out: Vec<(str, str)> = []
-    for a in ended.slice(0, lesser(SAVED, ended.len())) { if a.group == d.store.state.root { out.push((a.name.clone(), if a.title.is_empty() { a.cwd.clone() } else { "${a.title}  ${a.cwd}" })) } }
+    for a in ended.slice(0, std.num.min(SAVED, ended.len())) { if a.group == d.store.state.root { out.push((a.name.clone(), if a.title.is_empty() { a.cwd.clone() } else { "${a.title}  ${a.cwd}" })) } }
     d.send(.TermsSaved(out))
 }
 
@@ -85,7 +85,7 @@ priv fn Driver.start_session(mut d: Driver, a: hold.About) needs { std.sys.Env, 
 /// A project's name as the start of its sessions' names.
 priv fn session_stem(project: str) -> str {
     let out = std.bytes.Bytes.new()
-    for i in 0..lesser(project.len(), 24) {
+    for i in 0..std.num.min(project.len(), 24) {
         let b = project.byte(i)
         out.push_byte(if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || (b == '-' && i > 0) || b == '_' { b } else { '_' })
     }
@@ -125,7 +125,7 @@ pub fn Driver.hear_terms(mut d: Driver) -> bool needs { std.sys.Net, std.sys.Clo
 
 priv fn Term.due(t: Term, now: u64) -> Option<u64> {
     let .Some(own) = t.pane.next_tick_deadline_ns(now) else { return t.ahead.until() }
-    .Some(lesser(own, t.ahead.until() ?? own))
+    .Some(std.num.min(own, t.ahead.until() ?? own))
 }
 
 /// When the terminals on show next change by themselves: a cursor blinks, a size settles.
@@ -133,7 +133,7 @@ pub fn Driver.terms_due(d: Driver, now: u64) -> Option<u64> {
     let best: Option<u64> = .None
     for side in [false, true] {
         if !d.store.state.shows_terms(side) { continue }
-        for i in d.store.state.seen_terms(side) { if d.store.state.terms[i].due(now) is .Some(at) { best = .Some(match best { .Some(b) => lesser(b, at), .None => at }) } }
+        for i in d.store.state.seen_terms(side) { if d.store.state.terms[i].due(now) is .Some(at) { best = .Some(match best { .Some(b) => std.num.min(b, at), .None => at }) } }
     }
     best
 }
@@ -183,15 +183,13 @@ pub fn Driver.place_term(mut d: Driver, name: str, place: Dock) needs { std.sys.
 /// there if it has `hold`, so that it outlives the connection too. It puts a small `ycode` command
 /// there, for that shell only.
 pub fn remote_shell(copies: str, host: str, name: str, folder: str) -> Vec<str> {
-    let far = "d=$${XDG_CACHE_HOME:-$$HOME/.cache}/ycode/bin; mkdir -p \"$$d\" && printf %s ${std.enc.base64_str(std.bytes.of_str(REMOTE_YCODE), .Standard)} | base64 -d > \"$$d/ycode\" && chmod 755 \"$$d/ycode\"; export PATH=\"$$PATH:$$d\" YCODE_TERM=1; ${if folder.is_empty() { "" } else { "cd ${shell_quoted(folder)}; " }}if command -v hold >/dev/null 2>&1; then exec hold open $name; else exec \"$${SHELL:-/bin/sh}\" -l; fi"
+    let far = "d=$${XDG_CACHE_HOME:-$$HOME/.cache}/ycode/bin; mkdir -p \"$$d\" && printf %s ${std.enc.base64_str(std.bytes.of_str(REMOTE_YCODE), .Standard)} | base64 -d > \"$$d/ycode\" && chmod 755 \"$$d/ycode\"; export PATH=\"$$PATH:$$d\" YCODE_TERM=1; ${if folder.is_empty() { "" } else { "cd ${std.os.shell_quote(folder)}; " }}if command -v hold >/dev/null 2>&1; then exec hold open $name; else exec \"$${SHELL:-/bin/sh}\" -l; fi"
     // SSH hands this to the user's shell there, which need not be a POSIX one.
     let args: Vec<str> = ["ssh", "-t"]
     for a in ssh_args(copies, host, true) { args.push(a.clone()) }
-    args.push("exec /bin/sh -c ${shell_quoted(far)}")
+    args.push("exec /bin/sh -c ${std.os.shell_quote(far)}")
     args
 }
-
-pub fn shell_quoted(s: str) -> str { "'${std.text.replace(s, "'", "'\\''")}'" }
 
 /// `ycode` on a machine reached over SSH: asks the editor that shows this terminal for a file.
 priv const REMOTE_YCODE: str = "#!/bin/sh

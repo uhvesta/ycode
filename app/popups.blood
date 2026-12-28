@@ -25,7 +25,7 @@ priv fn write_matched(mut v: ui.View<Action>, x: f32, y: f32, h: f32, text: str,
 pub fn palette(s: State, c: Chrome, p: Palette, mut v: ui.View<Action>) {
     let w: f32 = 640.0
     let row = PALETTE_ROW
-    let shown = lesser(p.picks.len(), PALETTE_ROWS)
+    let shown = std.num.min(p.picks.len(), PALETTE_ROWS)
     let list_h = shown.to_f32() * row
     let h = 56.0 + (if shown > 0 { list_h + 10.0 } else { 0.0 })
     let hint = match p.mode { .Files => if p.keep { "New Tab: Which File?" } else { "Open Quickly" }, .Symbols => "Jump to Symbol", .Actions => "Quick Actions", .Themes => "Change Theme", .Line => "Jump to Line", .Scheme => "Scheme", .Rename => "New name", .Terminals => "Host, user@host, or a terminal to resume", .TermName => "Name of the terminal", .Refs(head) => if head { "What to merge" } else { "Merge into" } }
@@ -45,7 +45,7 @@ pub fn palette(s: State, c: Chrome, p: Palette, mut v: ui.View<Action>) {
                 let (first, top) = first_of(p.scroll, row, 0.0)
                 v.col("box", ui.Box { w: .Fill, h: fixed(list_h) }) { mut v =>
                     rolling(mut v, "rows", first, top, p.picks.len()) { mut v =>
-                        for i in first..lesser(first + shown + 1, p.picks.len()) {
+                        for i in first..std.num.min(first + shown + 1, p.picks.len()) {
                             let on = i == p.selected
                             v.row_ix(i, ui.Box { w: .Fill, h: fixed(row), style: v.style(ui.Style { hover_bg: if on { .None } else { .Some(c.hover) } }) }) { mut v =>
                                 if on { fill(mut v, 6.0, 0.0, w - 12.0, row, c.row, 8.0) }
@@ -75,7 +75,7 @@ pub fn palette(s: State, c: Chrome, p: Palette, mut v: ui.View<Action>) {
                     }
                     let total_h = p.picks.len().to_f32() * row
                     if total_h > list_h {
-                        let thumb_h = greater_f(list_h * (list_h / total_h), 24.0)
+                        let thumb_h = std.num.max(list_h * (list_h / total_h), 24.0)
                         let max_scroll = total_h - list_h
                         let frac = if max_scroll > 0.0 { p.scroll / max_scroll } else { 0.0 }
                         fill(mut v, w - 6.0, frac * (list_h - thumb_h), 3.0, thumb_h, c.faint.with_alpha(0.5), 1.5)
@@ -90,7 +90,7 @@ pub fn palette(s: State, c: Chrome, p: Palette, mut v: ui.View<Action>) {
 pub fn completion_list(s: State, c: Chrome, done: Completion, mut v: ui.View<Action>) {
     let .Some(d) = s.doc() else { return }
     let row: f32 = 24.0
-    let shown = lesser(done.shown.len(), 8)
+    let shown = std.num.min(done.shown.len(), 8)
     if shown == 0 { return }
     let first = if done.selected >= shown { done.selected - shown + 1 } else { 0 }
     let lh = s.line_height()
@@ -164,7 +164,7 @@ pub fn State.peek_box(s: State, p: Peek) -> Option<(f32, f32, f32, f32)> {
         }
     }
     let .Some((over, under)) = line else { return .None }
-    let h = PEEK_HEAD + lesser(p.lines.len(), PEEK_ROWS).to_f32() * s.line_height() + 12.0
+    let h = PEEK_HEAD + std.num.min(p.lines.len(), PEEK_ROWS).to_f32() * s.line_height() + 12.0
     let left = (if s.show_navigator { s.nav_width } else { 0.0 }) + 14.0
     let w = s.editor_width() - 28.0 - (if s.in_review() { STRIP } else if s.show_minimap { MINIMAP } else { 0.0 })
     let top = s.toolbar() + TABS + JUMP + (if s.find is .Some(_) { FIND } else { 0.0 })
@@ -181,7 +181,7 @@ pub fn peek_card(s: State, c: Chrome, p: Peek, mut v: ui.View<Action>) {
     let lh = s.line_height()
     let t = s.colors()
     let head = PEEK_HEAD
-    let shown = lesser(p.lines.len(), PEEK_ROWS)
+    let shown = std.num.min(p.lines.len(), PEEK_ROWS)
     // In a review, whether this is part of what changed is worth knowing.
     let fresh = s.fresh_lines(p.path)
     v.col("peek", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top: y } }) { mut v =>
@@ -219,10 +219,10 @@ pub fn peek_card(s: State, c: Chrome, p: Peek, mut v: ui.View<Action>) {
                 let rest = "${s.relative(p.path)}:${p.at.line + 1}${if fresh.contains(p.at.line + 1) { "  ·  new in this change" } else { "" }}"
                 let room = w - x - nw - 130.0
                 let said = if room > 60.0 { fit(mut v, rest, room, small) } else { "" }
-                v.row("here", ui.Box { w: fixed(nw + 34.0 + greater_f(room, 0.0)), h: .Fill }) { mut v =>
+                v.row("here", ui.Box { w: fixed(nw + 34.0 + std.num.max(room, 0.0)), h: .Fill }) { mut v =>
                     file_icon(mut v, 2.0, 7.5, 13.0, s.langs, lang_for(s.langs, p.path))
                     write(mut v, 22.0, 0.0, nw + 4.0, head, name, c.text, font)
-                    write(mut v, 32.0 + nw, 0.0, greater_f(room, 0.0), head, said, c.dim, small)
+                    write(mut v, 32.0 + nw, 0.0, std.num.max(room, 0.0), head, said, c.dim, small)
                     v.spacer("pad", fixed(1.0), .Fill)
                 }
                 v.space()
@@ -234,7 +234,7 @@ pub fn peek_card(s: State, c: Chrome, p: Peek, mut v: ui.View<Action>) {
                 let see = Window { from: 0, to: ((w - 70.0) / cell).to_u64() }
                 let small = ui.Font { size_pt: s.font_size - 2.0, face: ui.FACE_MONO, explicit_face: true, align: .Right }
                 let first = (p.scroll / lh).to_u64()
-                for i in first..lesser(p.lines.len(), first + shown + 1) {
+                for i in first..std.num.min(p.lines.len(), first + shown + 1) {
                     let y = 6.0 + i.to_f32() * lh - p.scroll
                     if fresh.contains(p.from + i + 1) { fill(mut v, 0.0, y, w, lh, tint(t.bg, c.ok, 0.13), 0.0) }
                     if p.from + i == p.at.line { fill(mut v, 0.0, y, w, lh, tint(t.bg, c.accent, 0.2), 0.0) }
@@ -320,7 +320,7 @@ pub fn quick_help(s: State, c: Chrome, help: Help, mut v: ui.View<Action>) {
     while rows.len() > 0 && rows[rows.len() - 1].text.is_empty() { let _ = rows.try_pop() }
     let most: u64 = 16
     let more = rows.len() > most
-    let shown = lesser(rows.len(), most)
+    let shown = std.num.min(rows.len(), most)
     if shown == 0 { return }
     let place = match s.declared { .Some(x) if x.0 == help.at => x.1.clone(), _ => "" }
     let foot: f32 = if place.is_empty() { 0.0 } else { 26.0 }
@@ -373,7 +373,7 @@ pub fn code_menu_card(s: State, c: Chrome, m: CodeMenu, mut v: ui.View<Action>) 
     let places = !m.rows.is_empty() && m.rows[0].does is .Go { .. }
     let row: f32 = if places { 40.0 } else { 24.0 }
     let w: f32 = if places { 440.0 } else { 250.0 }
-    let shown = lesser(m.rows.len(), if places { 8 } else { 12 })
+    let shown = std.num.min(m.rows.len(), if places { 8 } else { 12 })
     let first = if m.selected >= shown { m.selected - shown + 1 } else { 0 }
     let h = shown.to_f32() * row + 10.0
     if x + w > s.width - 8.0 { x = s.width - 8.0 - w }

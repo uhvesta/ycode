@@ -118,7 +118,7 @@ pub fn twig_list(s: State, c: Chrome, mut v: ui.View<Action>) {
     let working = match s.review { .Some(r) => r.source is .Working, .None => true }
     let (first, top) = first_of(s.list_scroll, TWIG, LIST_PAD)
     rolling(mut v, "changes", first, top, s.twigs.len()) { mut v =>
-        for i in first..lesser(s.twigs.len(), first + s.fits(TWIG)) {
+        for i in first..std.num.min(s.twigs.len(), first + s.fits(TWIG)) {
             let t = s.twigs[i].clone()
             let x = 10.0 + t.depth.to_f32() * 12.0
             let plain = t.what is .Pulls | .Title

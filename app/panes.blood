@@ -61,7 +61,7 @@ priv fn within(x: f32, least: f32, most: f32) -> f32 { if x > most && most > lea
 /// Moves an edge to `x`, or `y` if it lies flat.
 pub fn move_edge(mut s: State, edge: Edge, x: f32, y: f32) {
     match edge {
-        .Navigator => s.nav_width = within(x, 170.0, lesser_f(s.width * 0.5, s.width - s.side_room() - (if s.show_inspector { s.inspector_width } else { 0.0 }) - 320.0))
+        .Navigator => s.nav_width = within(x, 170.0, std.num.min(s.width * 0.5, s.width - s.side_room() - (if s.show_inspector { s.inspector_width } else { 0.0 }) - 320.0))
         .Inspector => s.inspector_width = within(s.width - x, 180.0, 480.0)
         .Side => s.side_width = within(s.width - (if s.show_inspector { s.inspector_width } else { 0.0 }) - x, 200.0, s.width - (if s.show_navigator { s.nav_width } else { 0.0 }) - 320.0)
         .Low => { s.low_height = within(s.height - STATUS - y, 90.0, s.height - 190.0); s.low_full = false }
@@ -152,7 +152,7 @@ pub fn State.spot_at(s: State, name: str, x: f32, y: f32) -> Option<(Landing, ui
             let (l, t) = (cx + p.x, cy + p.y)
             if fx > 0.3 && fx < 0.7 && fy > 0.3 && fy < 0.7 { return .Some((.Swap(other), ui.Rect.new(l, t, p.w, p.h))) }
             // The nearest edge.
-            let near = lesser_f(lesser_f(fx, 1.0 - fx), lesser_f(fy, 1.0 - fy))
+            let near = std.num.min(std.num.min(fx, 1.0 - fx), std.num.min(fy, 1.0 - fy))
             let (way, box): (Way, ui.Rect) = if near == fx { (.Left, ui.Rect.new(l, t, p.w * 0.5, p.h)) } else if near == 1.0 - fx { (.Right, ui.Rect.new(l + p.w * 0.5, t, p.w * 0.5, p.h)) } else if near == fy { (.Up, ui.Rect.new(l, t, p.w, p.h * 0.5)) } else { (.Down, ui.Rect.new(l, t + p.h * 0.5, p.w, p.h * 0.5)) }
             return .Some((.Beside { term: other, way }, box))
         }
@@ -185,7 +185,7 @@ pub fn haul(mut s: State, what: Hauled, press: Press, x: f32, y: f32, mut fx: tc
             if on && now.what is .Tab(i) {
                 // A tab moves as it goes over the others.
                 let each = s.tab_width()
-                let to = lesser((within(x - (if s.show_navigator { s.nav_width } else { 0.0 }), 0.0, s.width) / each).to_u64(), s.docs.len().saturating_sub(1))
+                let to = std.num.min((within(x - (if s.show_navigator { s.nav_width } else { 0.0 }), 0.0, s.width) / each).to_u64(), s.docs.len().saturating_sub(1))
                 let at = i
                 while at != to && at < s.docs.len() {
                     let next = if to > at { at + 1 } else { at - 1 }

@@ -87,7 +87,7 @@ pub fn Doc.unwrapped_row(d: Doc, line: u64) -> u64 {
     for f in d.folds {
         if f.0 >= line { break }
         if f.1 <= to { continue }
-        hidden += lesser(line, f.1) - f.0
+        hidden += std.num.min(line, f.1) - f.0
         to = f.1
     }
     line - hidden
@@ -102,7 +102,7 @@ pub fn Doc.unwrapped_line(d: Doc, row: u64) -> u64 {
         line += f.1 - f.0
         to = f.1
     }
-    lesser(line, d.buffer.lines.len())
+    std.num.min(line, d.buffer.lines.len())
 }
 
 /// The block that `line` opens: the lines below that are indented further. A closing bracket
@@ -799,7 +799,7 @@ pub fn State.columns(s: State) -> u64 {
 /// Keeps the rows of the file on show in step, and what is at the top in its place.
 pub fn State.fit_rows(mut s: State) {
     if s.active >= s.docs.len() { return }
-    let width = if s.wrap && s.width > 0.0 { greater(s.columns(), 21) - 1 } else { 0 }
+    let width = if s.wrap && s.width > 0.0 { std.num.max(s.columns(), 21) - 1 } else { 0 }
     let was = s.docs[s.active].wrapped.width
     if was == width && s.docs[s.active].wrapped.rev == s.docs[s.active].buffer.rev && s.docs[s.active].wrapped.folds == s.docs[s.active].folds && s.remarks.is_empty() && s.draft is .None && s.docs[s.active].wrapped.cards.is_empty() { return }
     let cards: Vec<(u64, u64)> = []
@@ -811,7 +811,7 @@ pub fn State.fit_rows(mut s: State) {
     let at = s.docs[s.active].scroll / lh
     let (line, part) = s.docs[s.active].seat(at.to_u64())
     s.docs[s.active].wrap_to(width, cards)
-    let part = lesser(part, s.docs[s.active].height_of(line) - 1)
+    let part = std.num.min(part, s.docs[s.active].height_of(line) - 1)
     s.docs[s.active].scroll = ((s.docs[s.active].row_of(line) + part).to_f32() + at - at.trunc()) * lh
 }
 
@@ -852,7 +852,7 @@ pub fn State.editor_height(s: State) -> f32 {
 }
 
 /// Lines a page holds.
-pub fn State.page(s: State) -> u64 { greater((s.editor_height() / s.line_height()).to_u64(), 2) - 1 }
+pub fn State.page(s: State) -> u64 { std.num.max((s.editor_height() / s.line_height()).to_u64(), 2) - 1 }
 
 /// Whether every folder above entry `i` is open. `stops` is the depth of the closed one so far.
 /// Counts visible entries in the project tree without allocating a `Vec`.

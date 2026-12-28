@@ -221,7 +221,7 @@ pub fn crumb_command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request,
 
 pub fn crumbs_card(s: State, c: Chrome, m: Crumbs, mut v: ui.View<Action>) {
     let w: f32 = 280.0
-    let shown = lesser(greater(m.rows.len(), 1), CRUMB_ROWS)
+    let shown = std.num.min(std.num.max(m.rows.len(), 1), CRUMB_ROWS)
     let h = shown.to_f32() * CRUMB_ROW + 38.0
     let x = (if s.show_navigator { s.nav_width } else { 0.0 }) + m.x
     if x + w > s.width - 8.0 { x = s.width - 8.0 - w }
@@ -233,7 +233,7 @@ pub fn crumbs_card(s: State, c: Chrome, m: Crumbs, mut v: ui.View<Action>) {
             if !m.needle.is_empty() { fill(mut v, 15.0 + v.measure_text(m.needle, font), 9.0, 1.0, 14.0, c.accent, 0.0) }
             if m.rows.is_empty() { write(mut v, 14.0, 32.0, w - 24.0, CRUMB_ROW, "Nothing Here", c.faint, ink(13.0, 0)) }
             let (first, top) = first_of(m.scroll, CRUMB_ROW, 0.0)
-            rolling(mut v, "rows", first, top, m.rows.len()) { mut v => for i in first..lesser(first + shown + 1, m.rows.len()) {
+            rolling(mut v, "rows", first, top, m.rows.len()) { mut v => for i in first..std.num.min(first + shown + 1, m.rows.len()) {
                 let on = i == m.selected
                 v.row_ix(i, ui.Box { w: .Fill, h: fixed(CRUMB_ROW), style: v.style(ui.Style { hover_bg: if on { .None } else { .Some(c.hover) } }) }) { mut v =>
                     if on { fill(mut v, 5.0, 0.0, w - 10.0, CRUMB_ROW, c.row, 6.0) }

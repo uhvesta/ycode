@@ -39,7 +39,7 @@ pub fn put_scan(mut out: std.bytes.Bytes, path: str, stamp: Stamp, index: Index,
 priv fn number(text: [u8], mut at: u64) -> u64 {
     let n: u64 = 0
     while at < text.len() && text[at] >= '0' && text[at] <= '9' { n = n * 10 + (text[at] - '0').to_u64(); at += 1 }
-    at = lesser(at + 1, text.len())
+    at = std.num.min(at + 1, text.len())
     n
 }
 
@@ -84,8 +84,7 @@ pub fn stamp_of(path: str) -> Option<Stamp> needs { std.sys.Fs } {
 
 /// Reads what the last launch left. From now on this one's symbols are remembered too.
 pub fn Driver.recall_symbols(mut d: Driver) needs { std.sys.Fs, std.sys.Env } {
-    let set = std.sys.Env.var("XDG_CACHE_HOME") ?? ""
-    let cache = if set.starts_with("/") { set } else { "${std.sys.Env.var("HOME") ?? ""}/.cache" }
+    let cache = std.sys.cache_dir() ?? "/.cache"
     let made = std.bytes.Bytes.new()
     made.push_str("3 $LANGUAGES")
     for l in d.store.state.langs {

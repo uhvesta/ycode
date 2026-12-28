@@ -133,8 +133,8 @@ priv fn side(s: State, c: Chrome, r: Review, tints: Tints, lit: Lit, rows: Vec<D
     let cols = if w > gutter + cell { ((w - gutter) / cell).to_u64() } else { 1 }
     let shown = Window { from: r.across, to: r.across + cols }
     if line.to > line.from {
-        let a = greater(display_col(line.text, line.from), shown.from)
-        let b = lesser(display_col(line.text, line.to), shown.to)
+        let a = std.num.max(display_col(line.text, line.from), shown.from)
+        let b = std.num.min(display_col(line.text, line.to), shown.to)
         if b > a { fill(mut v, from + (a - shown.from).to_f32() * cell - 0.5, y + 1.0, (b - a).to_f32() * cell + 1.0, lh - 2.0, if line.kind is .Gone { tints.gone_word } else { tints.new_word }, 2.5) }
     }
     for (k, before, a, b) in lit.marks { if k == i && (!r.split || before == old) { swathe(mut v, from, y, lh, cell, shown, line.text, a, b, 0.0, ui.Color.srgb(255, 214, 10, 0.26), 1.0) } }
@@ -156,14 +156,14 @@ priv fn side(s: State, c: Chrome, r: Review, tints: Tints, lit: Lit, rows: Vec<D
 
 /// Fills behind the bytes `a` to `b` of a line, and `more` after them.
 priv fn swathe(mut v: ui.View<Action>, x: f32, y: f32, lh: f32, cell: f32, shown: Window, text: str, a: u64, b: u64, more: f32, color: ui.Color, inset: f32) {
-    let from = greater(display_col(text, a), shown.from)
-    let to = greater(display_col(text, b), shown.from)
+    let from = std.num.max(display_col(text, a), shown.from)
+    let to = std.num.max(display_col(text, b), shown.from)
     fill(mut v, x + (from - shown.from).to_f32() * cell, y + inset, to.saturating_sub(from).to_f32() * cell + more, lh - 2.0 * inset, color, inset * 2.0)
 }
 
 /// Where a comment's card lies: across, or under its own side.
 priv fn card_place(w: f32, r: Review, old_side: bool, s: State) -> (f32, f32) {
-    if !r.split { return (s.review_gutter() - 4.0, lesser_f(w - s.review_gutter() - 20.0, 760.0)) }
+    if !r.split { return (s.review_gutter() - 4.0, std.num.min(w - s.review_gutter() - 20.0, 760.0)) }
     let half = w * 0.5
     ((if old_side { 0.0 } else { half }) + 14.0, half - 28.0)
 }
@@ -231,7 +231,7 @@ priv fn draft_card(c: Chrome, text: str, y: f32, w: f32, s: State, r: Review, mu
 /// How many letters surely fit on a line of a comment's card.
 pub fn State.note_letters(s: State, r: Review) -> u64 {
     let (_, cw) = card_place(s.editor_width() - STRIP, r, false, s)
-    greater(((cw - 70.0) / 6.9).to_u64(), 12)
+    std.num.max(((cw - 70.0) / 6.9).to_u64(), 12)
 }
 
 /// The draft's buttons and each comment's, which take clicks of their own.

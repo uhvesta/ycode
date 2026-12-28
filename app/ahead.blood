@@ -58,7 +58,7 @@ pub fn Ahead.typed(mut a: Ahead, pane: ui.terminal.PaneState, bytes: [u8], now: 
         }
         // In the middle of a line the rest moves too. A suggestion after the cursor is only written over.
         let plain = b >= 32 && b < 127 && at + 1 < term.cols() && (is_bare(term, a.row, at) || at < c.col || is_faint(term, a.row, at))
-        let erases = b == 127 && at > a.floor && is_bare(term, a.row, greater(at, c.col))
+        let erases = b == 127 && at > a.floor && is_bare(term, a.row, std.num.max(at, c.col))
         if !(plain || erases) || bytes.len() > 40 || a.keys.len() >= 200 {
             // What is on its way still shows until the answer comes.
             if a.keys.is_empty() { a.stop() } else { a.closed = true }

@@ -75,12 +75,5 @@ pub fn change<T: std.Storable>(mut o: Option<T>, f: (mut T) -> ()) {
     }
 }
 
-pub fn line_of(starts: Vec<u64>, at: u64) -> u64 {
-    let lo: u64 = 0
-    let hi = starts.len()
-    while lo + 1 < hi {
-        let mid = (lo + hi) / 2
-        if starts[mid] <= at { lo = mid } else { hi = mid }
-    }
-    lo
-}
+/// The line that byte `at` is on, of lines that start at `starts`.
+pub fn line_of(starts: Vec<u64>, at: u64) -> u64 { starts.view_of().partition_point({ s => s <= at }).saturating_sub(1) }

@@ -269,10 +269,10 @@ priv fn over_line(s: State, c: Chrome, r: Review, issues: Vec<Diagnostic>, rows:
         if rows[k].new == 0 || d.from.line + 1 != rows[k].new || !(d.severity is .Error | .Warning) { continue }
         if worst is .None || d.severity is .Error && !(issues[worst ?? 0].severity is .Error) { worst = .Some(i) }
         let a = display_col(text, d.from.col)
-        let b = greater(display_col(text, if d.to.line == d.from.line { d.to.col } else { text.len() }), a + 1)
+        let b = std.num.max(display_col(text, if d.to.line == d.from.line { d.to.col } else { text.len() }), a + 1)
         if b <= r.across { continue }
         let x = from + a.saturating_sub(r.across).to_f32() * cell
-        fill(mut v, x, y + lh - 2.0, (b - greater(a, r.across)).to_f32() * cell, 1.5, severity_color(c, d), 0.75)
+        fill(mut v, x, y + lh - 2.0, (b - std.num.max(a, r.across)).to_f32() * cell, 1.5, severity_color(c, d), 0.75)
     }
     if worst is .Some(i) { pill_at(s, c, issues[i], from + display_col(text, text.len()).saturating_sub(r.across).to_f32() * cell + 24.0, w, y, mut v) }
 }

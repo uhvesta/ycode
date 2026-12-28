@@ -119,6 +119,6 @@ pub fn in_order(low: [u8], text: [u8]) -> bool {
 
 /// No match of `query` in `text` scores more than this.
 pub fn best_score(query: [u8], text: [u8]) -> i64 {
-    let most: i64 = greater(160, query.len() * 10).to_i64()
+    let most: i64 = std.num.max(160, query.len() * 10).to_i64()
     most - text.len().to_i64()
 }

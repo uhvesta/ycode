@@ -3,8 +3,7 @@
 namespace ycode
 
 pub fn door_folder() -> str needs { std.sys.Env } {
-    let set = std.sys.Env.var("XDG_STATE_HOME") ?? ""
-    "${if set.starts_with("/") { set } else { "${std.sys.Env.var("HOME") ?? ""}/.local/state" }}/ycode"
+    "${std.sys.state_dir() ?? "/.local/state"}/ycode"
 }
 
 /// A path with a line and a column, as compilers write them.

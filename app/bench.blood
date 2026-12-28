@@ -13,7 +13,7 @@ priv fn fine(ns: u64) -> str { let t = (ns + 500) / 1000; "${t / 1000}.${pad("${
 priv fn at_share(list: Vec<u64>, share: u64) -> u64 {
     let sorted = list.clone()
     sorted.sort()
-    if sorted.is_empty() { 0 } else { sorted[lesser(sorted.len() * share / 100, sorted.len() - 1)] }
+    if sorted.is_empty() { 0 } else { sorted[std.num.min(sorted.len() * share / 100, sorted.len() - 1)] }
 }
 
 priv fn pad(text: str, to: u64, left: bool) -> str {
@@ -37,7 +37,7 @@ pub fn bench(mut d: Driver, o: Options, began: u64) -> u8 needs { std.sys.Env, s
     while d.has_work() {
         let turn = std.sys.Clock.now()
         d.work(turn + 12_000_000)
-        longest = greater(longest, std.sys.Clock.now() - turn)
+        longest = std.num.max(longest, std.sys.Clock.now() - turn)
         std.sys.Clock.sleep(std.time.millis(1))
     }
     say_out("read every file's symbols  ${tenths(std.sys.Clock.now() - from)} ms in the background, ${d.store.state.index.rows.len()} symbols, longest turn ${tenths(longest)} ms, ${std.perf.heap_allocs() - taken} allocations")

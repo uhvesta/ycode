@@ -252,7 +252,7 @@ priv fn State.part_toward(s: State, way: Way) -> Option<Option<u64>> {
         let b = all[i]
         if i == k { continue }
         let gap = match way { .Left => a.x - (b.x + b.w), .Right => b.x - (a.x + a.w), .Up => a.y - (b.y + b.h), .Down => b.y - (a.y + a.h) }
-        let shared = if way is .Left | .Right { lesser_f(a.y + a.h, b.y + b.h) - (if a.y > b.y { a.y } else { b.y }) } else { lesser_f(a.x + a.w, b.x + b.w) - (if a.x > b.x { a.x } else { b.x }) }
+        let shared = if way is .Left | .Right { std.num.min(a.y + a.h, b.y + b.h) - (if a.y > b.y { a.y } else { b.y }) } else { std.num.min(a.x + a.w, b.x + b.w) - (if a.x > b.x { a.x } else { b.x }) }
         if gap < -2.0 || shared <= 0.0 { continue }
         // From the code, back to the terminal that had the keys last.
         if here is .None && b.term is .Some(t) && gap <= TERM_BAR + 2.0 && s.front_term(s.terms[t].side) == b.term { return .Some(b.term) }
@@ -813,7 +813,7 @@ pub fn terminals_beside(s: State, c: Chrome, mut v: ui.View<Action>) {
             rule(mut v, s, 0.0, 0.0, w, 0.5, c.line)
             rule(mut v, s, 0.0, TERM_BAR - 0.5, w, 0.5, c.line)
             let heads = s.groups(true)
-            let each = lesser_f((w - 160.0) / heads.len().to_f32(), 170.0)
+            let each = std.num.min((w - 160.0) / heads.len().to_f32(), 170.0)
             let at: f32 = 0.0
             for i in heads {
                 let mates = s.group_of(i)

@@ -449,28 +449,12 @@ priv fn row_matches_toks(row: Vec<ycode.Span>, toks: Vec<u8>, start: u64, n: u64
     si == rn
 }
 
-priv fn first_sym_at(syms: Vec<ycode.Symbol>, line: u64) -> u64 {
-    let lo: u64 = 0
-    let hi = syms.len()
-    while lo < hi {
-        let mid = (lo + hi) / 2
-        if syms[mid].at.line < line { lo = mid + 1 } else { hi = mid }
-    }
-    lo
-}
+priv fn first_sym_at(syms: Vec<ycode.Symbol>, line: u64) -> u64 { syms.view_of().partition_point({ s => s.at.line < line }) }
 
 @derive(Copy)
 priv struct RawSym { line: u64, col: u64, kind: ycode.Kind, a: u64, b: u64 }
 
-priv fn first_raw_sym_at(syms: Vec<RawSym>, line: u64) -> u64 {
-    let lo: u64 = 0
-    let hi = syms.len()
-    while lo < hi {
-        let mid = (lo + hi) / 2
-        if syms[mid].line < line { lo = mid + 1 } else { hi = mid }
-    }
-    lo
-}
+priv fn first_raw_sym_at(syms: Vec<RawSym>, line: u64) -> u64 { syms.view_of().partition_point({ s => s.line < line }) }
 
 priv fn line_raw_syms_match(old_syms: Vec<ycode.Symbol>, old_line: u64, new_syms: Vec<RawSym>, new_line: u64, bytes: [u8], buf_base: u64) -> bool {
     let oi = first_sym_at(old_syms, old_line)

@@ -290,7 +290,7 @@ pub fn talk_view(s: State, c: Chrome, r: Review, mut v: ui.View<Action>) {
     let bg = v.style(ui.Style { bg: .Some(t.bg), clip_children: true })
     long = lay_talk(s, c, r, p, set.texts, x, 26.0, w, -1.0, mut hots, mut v)
     let most = if long + 20.0 > h { long + 20.0 - h } else { 0.0 }
-    let scroll = lesser_f(r.told, most)
+    let scroll = std.num.min(r.told, most)
     v.stack("talk", ui.Box { w: .Fill, h: fixed(h), style: bg }) { mut v =>
         let _ = lay_talk(s, c, r, p, set.texts, x, 26.0 - scroll, w, h, mut hots, mut v)
         if most > 0.0 { fill(mut v, all - 9.0, 3.0 + scroll / (h + most) * h, 5.0, h * h / (h + most) - 6.0, c.faint.with_alpha(0.45), 2.5) }
@@ -455,10 +455,10 @@ priv const SAY_LINE: f32 = 18.0
 priv fn say_lines(s: State) -> Vec<str> {
     let w = s.editor_width()
     let room = if w > 900.0 { 820.0 } else { w - 60.0 }
-    folded(s.say, greater(((room - 28.0) / 7.2).to_u64(), 12))
+    folded(s.say, std.num.max(((room - 28.0) / 7.2).to_u64(), 12))
 }
 
-priv fn say_height(s: State) -> f32 { 86.0 + lesser(say_lines(s).len(), 8).to_f32() * SAY_LINE + (if s.answering is .Some(_) { 22.0 } else { 0.0 }) }
+priv fn say_height(s: State) -> f32 { 86.0 + std.num.min(say_lines(s).len(), 8).to_f32() * SAY_LINE + (if s.answering is .Some(_) { 22.0 } else { 0.0 }) }
 
 /// Where the person writes, and decides.
 priv fn say_box(s: State, c: Chrome, p: Pull, x: f32, w: f32, h: f32, mut v: ui.View<Action>) {
@@ -523,7 +523,7 @@ pub fn commits_view(s: State, c: Chrome, r: Review, mut v: ui.View<Action>) {
         if r.commits.is_empty() { write_center(mut v, 0.0, h * 0.5 - 24.0, w, 24.0, "No Commits", c.faint, 20.0, 0) }
         v.spacer("fill", .Fill, .Fill)
     }
-    let most = lesser_f(0.0, h - r.commits.len().to_f32() * row - 20.0).abs()
+    let most = std.num.min(0.0, h - r.commits.len().to_f32() * row - 20.0).abs()
     let from = r.told
     v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.ScrollTalk { from, dy, most }), .Text { text } => .Send(.Text(text.clone())), _ => .Pass } }
 }
@@ -535,7 +535,7 @@ pub fn sheet_card(s: State, c: Chrome, p: Sheet, mut v: ui.View<Action>) {
     let on = s.focus is .Sheet && s.palette is .None
     let font = ink(13.0, 0)
     let lines = folded(p.body, 76)
-    let shown = lesser(greater(lines.len(), 5), 14)
+    let shown = std.num.min(std.num.max(lines.len(), 5), 14)
     let area = shown.to_f32() * SAY_LINE + 16.0
     let h = 62.0 + area + (if new { 96.0 } else { 56.0 })
     v.col("sheet", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: (s.width - w) * 0.5, top: s.height * 0.14 } }) { mut v =>

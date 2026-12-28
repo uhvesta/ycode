@@ -155,7 +155,7 @@ pub fn Review.place(mut r: Review, lh: f32) {
             while i < n && r.rows(f)[i].kind is .Gone { i += 1 }
             let new = i
             while i < n && r.rows(f)[i].kind is .New { i += 1 }
-            for k in 0..greater(new - gone, i - new) {
+            for k in 0..std.num.max(new - gone, i - new) {
                 r.band(mut out, mut y, lh, f, if gone + k < new { .Some(gone + k) } else { .None }, if new + k < i { .Some(new + k) } else { .None })
             }
         }
@@ -174,7 +174,7 @@ priv fn Review.nearest(r: Review, b: Band) -> u64 {
             }
         }
     }
-    lesser(r.at, r.placed.len().saturating_sub(1))
+    std.num.min(r.at, r.placed.len().saturating_sub(1))
 }
 
 /// Puts the comment being written under its line.
@@ -212,15 +212,7 @@ priv fn Review.band(r: Review, mut out: Vec<Placed>, mut y: f32, lh: f32, file: 
 pub fn Review.height(r: Review) -> f32 { match r.placed.get_view(r.placed.len().saturating_sub(1)) { .Some(p) => p.y + p.h, .None => 0.0 } }
 
 /// The band at `y` points down.
-pub fn Review.band_at(r: Review, y: f32) -> u64 {
-    let lo: u64 = 0
-    let hi = r.placed.len()
-    while lo + 1 < hi {
-        let mid = (lo + hi) / 2
-        if r.placed[mid].y <= y { lo = mid } else { hi = mid }
-    }
-    lo
-}
+pub fn Review.band_at(r: Review, y: f32) -> u64 { r.placed.view_of().partition_point({ p => p.y <= y }).saturating_sub(1) }
 
 /// Selects the next line down or up.
 pub fn Review.step(mut r: Review, down: bool) {
@@ -376,7 +368,7 @@ priv fn Review.pick_row(r: Review, e: PickEnd) -> Option<(u64, u64)> {
     let .Some(i) = r.rows(r.file).find_index({ x => !(x.kind is .Hunk) && (x.kind is .Gone) == e.gone && (if e.gone { x.old } else { x.new }) == e.line }) else { return .None }
     // The line may have become another one since.
     let text = r.rows(r.file)[i].text
-    let col = lesser(e.col, text.len())
+    let col = std.num.min(e.col, text.len())
     while col > 0 && !text.is_char_boundary(col) { col -= 1 }
     .Some((i, col))
 }

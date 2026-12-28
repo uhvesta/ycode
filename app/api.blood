@@ -79,7 +79,7 @@ priv fn carry_out(mut st: tca.Store<State, Action, Request, Slot>, mut c: Caller
             let text = field_str(v, "text").trim().clone()
             if text.is_empty() { fail Lost.Because("a comment needs a text") }
             let count = if v.get_view("count") is .Some(n) { n.as_u64() ?? 1 } else { 1 }
-            send(mut st, .Remarked(Remark { path, line, count: lesser(greater(count, 1), line + 1), text, by: c.name.clone() }))
+            send(mut st, .Remarked(Remark { path, line, count: std.num.min(std.num.max(count, 1), line + 1), text, by: c.name.clone() }))
             return "{\"comments\":${remarks_json(st.state)}}"
         }
         "resolve" => {

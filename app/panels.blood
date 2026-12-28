@@ -114,7 +114,7 @@ priv fn project_tree(s: State, c: Chrome, mut v: ui.View<Action>) {
     let (skip, top) = first_of(s.tree_scroll, ROW, LIST_PAD)
     let current = match s.doc() { .Some(d) => d.path.clone(), .None => "" }
     let from = skip.saturating_sub(1)
-    let to = lesser(total, skip + s.fits(ROW))
+    let to = std.num.min(total, skip + s.fits(ROW))
     rolling(mut v, "tree", skip, top, total + 1) { mut v =>
         if skip == 0 {
             v.row("project", ui.Box { w: .Fill, h: fixed(ROW) }) { mut v =>
@@ -239,7 +239,7 @@ priv fn search_results(s: State, c: Chrome, mut v: ui.View<Action>) {
                     let hit = s.hits[k].text.clone()
                     let font = ink(11.5, 0)
                     let from = s.hits[k].from
-                    let start = lesser(hit.skip_bytes(0, { b => b == ' ' || b == '\t' }), from)
+                    let start = std.num.min(hit.skip_bytes(0, { b => b == ' ' || b == '\t' }), from)
                     if from > start + 14 { start = from - 14 }
                     while !hit.is_char_boundary(start) { start += 1 }
                     let before = "${if start > 0 && from > 14 && hit.byte(start - 1) != ' ' && hit.byte(start - 1) != '\t' { "…" } else { "" }}${hit[start..from]}"
@@ -274,7 +274,7 @@ priv fn test_list(s: State, c: Chrome, mut v: ui.View<Action>) {
     if tests.is_empty() { empty(s, c, "No Tests", mut v); return }
     let (first, top) = first_of(s.list_scroll, ROW, LIST_PAD)
     rolling(mut v, "tests", first, top, tests.len()) { mut v =>
-        for k in first..lesser(tests.len(), first + s.fits(ROW)) {
+        for k in first..std.num.min(tests.len(), first + s.fits(ROW)) {
             let i = tests[k]
             v.row_ix(i, ui.Box { w: .Fill, h: fixed(ROW) }) { mut v =>
                 badge(mut v, 26.0, 5.0, 14.0, s.index.rows[i].kind)
@@ -423,7 +423,7 @@ priv fn report_list(s: State, c: Chrome, mut v: ui.View<Action>) {
     if s.reports.is_empty() { empty(s, c, "No Reports", mut v); return }
     let (first, top) = first_of(s.list_scroll, 36.0, LIST_PAD)
     rolling(mut v, "reports", first, top, s.reports.len()) { mut v =>
-        for i in first..lesser(s.reports.len(), first + s.fits(36.0)) {
+        for i in first..std.num.min(s.reports.len(), first + s.fits(36.0)) {
             v.row_ix(i, ui.Box { w: .Fill, h: fixed(36.0) }) { mut v =>
                 let ok = s.reports[i].ok
                 fill(mut v, 15.0, 11.0, 13.0, 13.0, if ok { c.ok } else { c.error }, 6.5)
@@ -516,9 +516,9 @@ priv fn call_tree(s: State, c: Chrome, k: Calls, mut v: ui.View<Action>) {
     let rows = s.visible_calls(k)
     let (first, top) = first_of(s.list_scroll, 36.0, 0.0)
     rolling(mut v, "calls", first, top, rows.len()) { mut v =>
-        for r in first..lesser(rows.len(), first + s.fits(36.0)) {
+        for r in first..std.num.min(rows.len(), first + s.fits(36.0)) {
             let n = k.nodes[rows[r]].clone()
-            let x = 8.0 + lesser(n.depth, 9).to_f32() * 13.0
+            let x = 8.0 + std.num.min(n.depth, 9).to_f32() * 13.0
             v.row_at("call", n.id, ui.Box { w: .Fill, h: fixed(36.0), align: .Center, pad: ui.Insets { left: x }, style: v.style(ui.Style { hover_bg: .Some(c.hover) }) }) { mut v =>
                 badge(mut v, x + 20.0, 5.0, 14.0, n.kind)
                 write(mut v, x + 40.0, 3.0, s.nav_width - x - 46.0, 17.0, fit(mut v, n.name, s.nav_width - x - 54.0, ink(12.5, 0)), c.text, ink(12.5, 0))

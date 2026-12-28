@@ -156,7 +156,7 @@ priv fn mark_words(mut rows: Vec<DiffRow>) {
         while i < rows.len() && rows[i].kind is .Gone { i += 1 }
         let new = i
         while i < rows.len() && rows[i].kind is .New { i += 1 }
-        for k in 0..lesser(new - gone, i - new) {
+        for k in 0..std.num.min(new - gone, i - new) {
             let (from, a, b) = differing(rows[gone + k].text, rows[new + k].text)
             // Lines with little in common are better read whole.
             if from == 0 && a == rows[gone + k].text.len() && b == rows[new + k].text.len() { continue }
@@ -171,7 +171,7 @@ priv fn mark_words(mut rows: Vec<DiffRow>) {
 /// Where two lines start to differ, and where that part ends in each. Leading blanks that are the
 /// only thing shared don't count.
 pub fn differing(a: str, b: str) -> (u64, u64, u64) {
-    let least = lesser(a.len(), b.len())
+    let least = std.num.min(a.len(), b.len())
     let from: u64 = 0
     while from < least && a.byte(from) == b.byte(from) { from += 1 }
     let end: u64 = 0

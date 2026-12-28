@@ -105,7 +105,7 @@ priv fn Graph.arrange(mut g: Graph) {
         if !moved { break }
     }
     let widest: u64 = 0
-    for x in g.nodes { widest = greater(widest, x.column) }
+    for x in g.nodes { widest = std.num.max(widest, x.column) }
     for column in 0..widest + 1 {
         // Each goes by the mean row of its callers; those without any keep the file's order.
         let order: Vec<(f32, u64)> = []
@@ -162,7 +162,7 @@ pub fn graph_view(s: State, c: Chrome, g: Graph, mut v: ui.View<Action>) {
                     let from = ui.canvas.Pt.new(ax + NODE_W, ay + NODE_H * 0.5)
                     if g.nodes[b].column > g.nodes[a].column {
                         let to = ui.canvas.Pt.new(bx - 2.0, by + NODE_H * 0.5)
-                        let reach = lesser_f((to.x - from.x) * 0.5, 90.0)
+                        let reach = std.num.min((to.x - from.x) * 0.5, 90.0)
                         x.cubic_bezier(from, ui.canvas.Pt.new(from.x + reach, from.y), ui.canvas.Pt.new(to.x - reach, to.y), to, st)
                         x.line(ui.canvas.Pt.new(to.x - 6.0, to.y - 3.5), to, st)
                         x.line(ui.canvas.Pt.new(to.x - 6.0, to.y + 3.5), to, st)

@@ -81,7 +81,7 @@ pub fn Debugger.start(how: Debugging, launch: str, root: str, folder: str) -> Op
         // Only over there is it known which of them are installed.
         near = "$folder/$host"
         let pick = ""
-        for args in how.adapters { if !args.is_empty() { pick = "${pick}if command -v ${shell_quoted(args[0])} >/dev/null; then exec ${words(args)}; fi; " } }
+        for args in how.adapters { if !args.is_empty() { pick = "${pick}if command -v ${std.os.shell_quote(args[0])} >/dev/null; then exec ${words(args)}; fi; " } }
         adapters = [["/bin/sh", "-c", "${pick}exit 127"]]
     }
     for args in adapters {
@@ -290,7 +290,7 @@ priv fn Debugger.answer(mut d: Debugger, what: Wanted, ok: bool, v: std.json.Val
         }
         .Threads => {
             let list: Vec<(u64, str)> = []
-            if body.get_view("threads") is .Some(all) { for i in 0..lesser(all.len(), 200) { if all.at_view(i) is .Some(t) { list.push((field_u64(t, "id"), field_str(t, "name"))) } } }
+            if body.get_view("threads") is .Some(all) { for i in 0..std.num.min(all.len(), 200) { if all.at_view(i) is .Some(t) { list.push((field_u64(t, "id"), field_str(t, "name"))) } } }
             told.push(.Threads(list))
         }
         .Stack => {
@@ -316,7 +316,7 @@ priv fn Debugger.answer(mut d: Debugger, what: Wanted, ok: bool, v: std.json.Val
         .Variables { id, frame } => {
             let list: Vec<Variable> = []
             if body.get_view("variables") is .Some(all) {
-                for i in 0..lesser(all.len(), 1000) {
+                for i in 0..std.num.min(all.len(), 1000) {
                     let .Some(x) = all.at_view(i) else { continue }
                     let name = field_str(x, "name")
                     // debugpy's folders of dunder names.

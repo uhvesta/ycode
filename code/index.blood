@@ -42,7 +42,7 @@ pub fn Names.find(n: Names, name: [u8]) -> Option<u32> {
 pub fn Names.take(mut n: Names, name: [u8]) -> u32 {
     // At most three quarters full.
     if (n.ends.len() + 1) * 4 > n.table.len() * 3 {
-        n.table = Vec.filled<u32>(greater(64, n.table.len() * 2), 0)
+        n.table = Vec.filled<u32>(std.num.max(64, n.table.len() * 2), 0)
         for i in 0..n.ends.len() {
             let to = n.place(n.at(i.to_u32()))
             n.table[to] = i.to_u32() + 1
@@ -79,7 +79,7 @@ pub fn Batch.is_empty(b: Batch) -> bool { b.files.is_empty() }
 pub fn Batch.push(mut b: Batch, name: [u8], kind: Kind, line: u64, col: u64) {
     let at = b.files.len() - 1
     let first: u64 = if at == 0 { 0 } else { b.files[at - 1].1 }
-    let row = Found { end: 0, line: line.to_u32(), col: lesser(col, 65535).to_u16(), kind }
+    let row = Found { end: 0, line: line.to_u32(), col: std.num.min(col, 65535).to_u16(), kind }
     let last = b.rows.len()
     // One declaration can match twice, as a function and as a method; the later one is finer.
     if last > first && b.rows[last - 1].line == row.line && b.rows[last - 1].col == row.col {
@@ -254,7 +254,7 @@ pub fn Index.scores(x: Index, low: [u8]) -> Vec<i64> { x.scores_above(low, NO_SC
 pub fn Index.scores_above(x: Index, low: [u8], floor: i64) -> Vec<i64> {
     let out = Vec.filled<i64>(x.names.len(), NO_SCORE)
     let want = letters_no_space(low)
-    let most: i64 = greater(160, low.len() * 10).to_i64()
+    let most: i64 = std.num.max(160, low.len() * 10).to_i64()
     for i in 0..x.has.len() {
         if x.has[i] & want == want {
             let name = x.names.at(i.to_u32())

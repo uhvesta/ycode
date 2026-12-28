@@ -158,16 +158,16 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             let cell = s.cell()
             change(mut s.review) { mut r =>
                 let to = r.across.to_f32() + dx / cell
-                r.across = if to < 0.0 { 0 } else { lesser((to + 0.5).to_u64(), 400) }
+                r.across = if to < 0.0 { 0 } else { std.num.min((to + 0.5).to_u64(), 400) }
             }
         } else if s.active < s.docs.len() && !s.wrap {
             let i = s.active
             let widest: u64 = 0
-            for l in s.docs[i].buffer.lines { widest = greater(widest, l.len()) }
+            for l in s.docs[i].buffer.lines { widest = std.num.max(widest, l.len()) }
             let by = dx / s.cell()
             let step = if by < 0.0 { (0.0 - by + 0.5).to_u64() } else { (by + 0.5).to_u64() }
             let to = if by < 0.0 { s.docs[i].across.saturating_sub(step) } else { s.docs[i].across + step }
-            s.docs[i].across = lesser(to, (widest + 4).saturating_sub(s.columns()))
+            s.docs[i].across = std.num.min(to, (widest + 4).saturating_sub(s.columns()))
         }
         .ScrollTree(dy) => s.tree_scroll = clamp_scroll(s.tree_scroll + dy, s.tree_height(), s.tree_room())
         .ScrollConsole(dy) => s.console_scroll = clamp_scroll(s.console_scroll + dy, s.console.len().to_f32() * 17.0 + 12.0, s.console_room())
@@ -221,7 +221,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         .EditPull => edit_pull(mut s)
         .CopyPull => hand_over(s, mut fx)
         .TurnPage(page) => turn_page(mut s, page)
-        .ScrollTalk { from, dy, most } => change(mut s.review) { mut r => r.told = lesser_f(if from + dy < 0.0 { 0.0 } else { from + dy }, most) }
+        .ScrollTalk { from, dy, most } => change(mut s.review) { mut r => r.told = std.num.min(if from + dy < 0.0 { 0.0 } else { from + dy }, most) }
         .EndTalk(verdict) => end_talk(mut s, verdict, mut fx)
         .Answer(id) => { s.answering = id; s.focus = if id is .Some(_) { .Talk } else { .Editor } }
         .AnswerHere(id) => answer_here(mut s, id)
@@ -570,11 +570,11 @@ priv fn request_hints(s: State, mut fx: tca.Effect<Action, Request, Slot>, force
     let lh = s.line_height()
     let first_row = (d.scroll / lh).to_u64()
     let rows_visible = (s.editor_height() / lh).to_u64() + 2
-    let vis_first = lesser(d.line_at(first_row), n - 1)
-    let vis_last = lesser(d.line_at(first_row + rows_visible) + 1, n)
+    let vis_first = std.num.min(d.line_at(first_row), n - 1)
+    let vis_last = std.num.min(d.line_at(first_row + rows_visible) + 1, n)
     if !force && d.hints_to > d.hints_from && vis_first >= d.hints_from && vis_last <= d.hints_to { return }
     let start_line = vis_first.saturating_sub(40)
-    let end_line = lesser(vis_last + 40, n)
+    let end_line = std.num.min(vis_last + 40, n)
     let req = Request.InlayHints { path: d.path.clone(), start_line, end_line }
     if debounced { fx.debounce(.Hints(slot_hash(d.path)), SYNC_AFTER, move req) } else { fx.run(move req) }
 }
@@ -664,7 +664,7 @@ priv fn edited(mut s: State, mut fx: tca.Effect<Action, Request, Slot>) {
 
 /// Where line `m` is after an edit below the first `kept` lines took the file from `old` lines to `new`.
 pub fn moved_line(m: u64, kept: u64, old: u64, new: u64) -> u64 {
-    if m < kept { m } else if new >= old { m + (new - old) } else { greater(m.saturating_sub(old - new), kept.saturating_sub(1)) }
+    if m < kept { m } else if new >= old { m + (new - old) } else { std.num.max(m.saturating_sub(old - new), kept.saturating_sub(1)) }
 }
 
 /// Marks after an edit below the first `kept` lines took the file from `old` lines to `new`.
@@ -1122,7 +1122,7 @@ priv fn pointer(mut s: State, press: Press, x: f32, y: f32, mut fx: tca.Effect<A
     if press is .Down { .. } { s.help = .None; s.rested = .None; s.peek = .None; s.menu = .None; s.aim = .None; s.offer = false; s.crumbs = .None }
     let i = s.active
     let row = (if y + s.docs[i].scroll < 0.0 { 0.0 } else { y + s.docs[i].scroll }) / s.line_height()
-    let line = lesser(s.docs[i].line_at(row.to_u64()), s.docs[i].buffer.lines.len() - 1)
+    let line = std.num.min(s.docs[i].line_at(row.to_u64()), s.docs[i].buffer.lines.len() - 1)
     let gutter = s.gutter()
     let context = press is .Down { how, .. } && how is .Context
     // The right button leaves breakpoints, folds and the minimap alone.
@@ -1325,8 +1325,8 @@ priv fn show_palette_row(mut p: Palette) {
 }
 
 priv fn show_palette_center(mut p: Palette) {
-    let shown = lesser(p.picks.len(), PALETTE_ROWS)
-    let first = lesser(p.selected.saturating_sub(shown / 2), p.picks.len().saturating_sub(shown))
+    let shown = std.num.min(p.picks.len(), PALETTE_ROWS)
+    let first = std.num.min(p.selected.saturating_sub(shown / 2), p.picks.len().saturating_sub(shown))
     p.scroll = first.to_f32() * PALETTE_ROW
 }
 
@@ -1365,7 +1365,7 @@ priv fn scroll_palette(mut s: State, dy: f32) {
 
 /// Recomputes the list for the query.
 priv fn refill(mut s: State) {
-    let (mode, query, limit) = match s.palette { .Some(p) => (p.mode, p.query.clone(), greater(p.limit, PALETTE_PAGE)), .None => return }
+    let (mode, query, limit) = match s.palette { .Some(p) => (p.mode, p.query.clone(), std.num.max(p.limit, PALETTE_PAGE)), .None => return }
     let picks: Vec<Pick> = []
     let more = false
     let next_entry: u64 = 0
@@ -1377,7 +1377,7 @@ priv fn refill(mut s: State) {
                 for d in s.docs {
                     picks.push(Pick { title: d.name.clone(), detail: s.relative(d.path), kind: .File, matched: [], score: 0, does: .Open { path: d.path.clone(), at: .None } })
                 }
-                let page_limit = greater(limit, picks.len())
+                let page_limit = std.num.max(limit, picks.len())
                 more = append_empty_files(s, mut picks, mut next_entry, page_limit)
             } else {
                 // Pass 1: collect top-(limit + 1) `(score, is_file, idx)` candidates with zero string/Pick allocations.
@@ -1606,7 +1606,7 @@ priv fn list_step(mut s: State, down: bool, jump: u64) -> bool {
             let n = p.picks.len()
             if n > 0 {
                 if jump > 1 {
-                    p.selected = if down { lesser(p.selected + jump, n - 1) } else { p.selected.saturating_sub(jump) }
+                    p.selected = if down { std.num.min(p.selected + jump, n - 1) } else { p.selected.saturating_sub(jump) }
                 } else if down {
                     p.selected = if p.selected + 1 < n { p.selected + 1 } else if p.more { n - 1 } else { 0 }
                 } else {

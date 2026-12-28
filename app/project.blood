@@ -106,7 +106,7 @@ pub fn read_branch(root: str) -> str needs { std.sys.Fs } {
         if (try std.sys.Fs.read_text("$dir/.git/HEAD")).ok() is .Some(head) {
             let line = head.trim()
             let at = (try line.find("refs/heads/")).ok()
-            return if at is .Some(i) { line[i + 11..].clone() } else { line[0..lesser(line.len(), 7)].clone() }
+            return if at is .Some(i) { line[i + 11..].clone() } else { line[0..std.num.min(line.len(), 7)].clone() }
         }
         dir = (std.path.parent_view_in(.Posix, dir) ?? "").to_owned()
         if dir == "/" { break }
@@ -160,7 +160,7 @@ priv const MOST_EDITS: u64 = 512
 /// tiny (bytes for small edits, <= 1 MB worst case) and sub-millisecond on multi-thousand-line files.
 pub fn bars_of(base: Vec<str>, now: Vec<str>) -> Vec<Bar> {
     let out: Vec<Bar> = []
-    let n = lesser(base.len(), now.len())
+    let n = std.num.min(base.len(), now.len())
     let head: u64 = 0
     while head < n && base[head] == now[head] { head += 1 }
     let tail: u64 = 0
@@ -169,7 +169,7 @@ pub fn bars_of(base: Vec<str>, now: Vec<str>) -> Vec<Bar> {
     let b = now.len() - head - tail
     if a == 0 && b == 0 { return out }
     if a == 0 || b == 0 { return [bar(head, a, b)] }
-    let max_d: i64 = lesser(a + b, MOST_EDITS).to_i64()
+    let max_d: i64 = std.num.min(a + b, MOST_EDITS).to_i64()
     let ai = a.to_i64()
     let bi = b.to_i64()
     let v: Vec<u32> = Vec.filled((2 * max_d + 1).to_u64(), 0)
@@ -338,7 +338,7 @@ pub fn hunt_bytes(data: [u8], needle: [u8], exact: bool, path: str, mut hits: Ve
 }
 
 priv fn has_nul(data: [u8]) -> bool {
-    let probe = lesser(data.len(), 8192)
+    let probe = std.num.min(data.len(), 8192)
     for k in 0..probe { if data[k] == 0 { return true } }
     false
 }

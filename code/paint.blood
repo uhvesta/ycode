@@ -21,13 +21,13 @@ priv fn guessed(g: Guess, first: Vec<Span>, last: Vec<Span>) -> Vec<Vec<Span>> {
         if i == 0 {
             for s in first {
                 if s.start.to_u64() >= g.head || at >= n { break }
-                let end = lesser(lesser(s.end.to_u64(), g.head), n)
+                let end = std.num.min(std.num.min(s.end.to_u64(), g.head), n)
                 row.push(Span { start: at.to_u32(), end: end.to_u32(), tok: s.tok })
                 at = end
                 tok = s.tok
             }
         }
-        let tail = if i + 1 == g.widths.len() { greater(n.saturating_sub(lesser(g.tail, old)), at) } else { n }
+        let tail = if i + 1 == g.widths.len() { std.num.max(n.saturating_sub(std.num.min(g.tail, old)), at) } else { n }
         if at < tail { row.push(Span { start: at.to_u32(), end: tail.to_u32(), tok }); at = tail }
         if at < n {
             for s in last {
@@ -64,7 +64,7 @@ pub fn Paint.lay(move p: Paint, mut spans: Vec<Vec<Span>>, mut symbols: Vec<Symb
         let bare: Vec<Span> = []
         rows = if old_to == from { guessed(g, bare, bare) } else { guessed(g, spans[from], spans[old_to - 1]) }
         // What was declared there still is, as far as anyone knows.
-        for x in symbols { if x.at.line >= from && x.at.line < lesser(to, old_to) { fresh.push(x.clone()) } }
+        for x in symbols { if x.at.line >= from && x.at.line < std.num.min(to, old_to) { fresh.push(x.clone()) } }
     }
     if to == old_to {
         let i = from

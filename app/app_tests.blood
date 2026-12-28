@@ -1884,7 +1884,7 @@ test "incremental wrap_to matches fresh from-scratch wrap_to across random edits
         } else if pick == 3 {
             let ln = rng.below(lines)
             let a = d.buffer.clamp(Pos { line: ln, col: rng.below(d.buffer.lines[ln].len() + 1) })
-            let b_ln = lesser(ln + rng.below(2), lines - 1)
+            let b_ln = std.num.min(ln + rng.below(2), lines - 1)
             let b = d.buffer.clamp(Pos { line: b_ln, col: rng.below(d.buffer.lines[b_ln].len() + 1) })
             if a < b { d.buffer.replace(a, b, "") } else if b < a { d.buffer.replace(b, a, "") }
         } else if pick == 4 {
@@ -1958,7 +1958,7 @@ test "incremental LSP dirty line tracking reproduces exact document across rando
             } else if act == 3 {
                 let ln = rng.below(lines)
                 let a = b.clamp(Pos { line: ln, col: rng.below(b.lines[ln].len() + 1) })
-                let ln2 = lesser(ln + rng.below(3), lines - 1)
+                let ln2 = std.num.min(ln + rng.below(3), lines - 1)
                 let c = b.clamp(Pos { line: ln2, col: rng.below(b.lines[ln2].len() + 1) })
                 if a < c { b.replace(a, c, "") } else if c < a { b.replace(c, a, "") }
             } else if act == 4 {

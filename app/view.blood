@@ -414,7 +414,7 @@ priv fn paint_code(s: State, c: Chrome, d: Doc, w: f32, h: f32, mut v: ui.View<A
     let code_w = w - mini
     // Lines from `first` to `last` are on show, but for those that are folded.
     let first = d.line_at((d.scroll / lh).to_u64())
-    let last = lesser(d.line_at(((d.scroll + h) / lh).to_u64()) + 1, d.buffer.lines.len())
+    let last = std.num.min(d.line_at(((d.scroll + h) / lh).to_u64()) + 1, d.buffer.lines.len())
     let top: fn(Doc, u64, f32) -> f32 = { d, line, lh => d.row_of(line).to_f32() * lh - d.scroll }
     let caret = d.buffer.cursor
     // The columns on show. Text is cut to them; rectangles that start left of them are covered by
@@ -465,7 +465,7 @@ priv fn paint_code(s: State, c: Chrome, d: Doc, w: f32, h: f32, mut v: ui.View<A
         }
     }
     for (from, to) in picked {
-        for line in greater(from.line, first)..lesser(to.line + 1, last) {
+        for line in std.num.max(from.line, first)..std.num.min(to.line + 1, last) {
             if d.hidden_by(line) is .Some(_) { continue }
             let text = d.buffer.lines[line]
             let a = if line == from.line { display_col(text, from.col) } else { 0 }
@@ -543,7 +543,7 @@ priv fn paint_code(s: State, c: Chrome, d: Doc, w: f32, h: f32, mut v: ui.View<A
                         break
                     }
                 }
-                let hint_font = ink(greater_f(s.font_size - 1.5, 10.0), ui.FACE_MONO)
+                let hint_font = ink(std.num.max(s.font_size - 1.5, 10.0), ui.FACE_MONO)
                 for hi in d.hints {
                     if hi.pos.line != line { continue }
                     let lw = v.measure_text(hi.label, hint_font)
@@ -583,7 +583,7 @@ priv fn paint_code(s: State, c: Chrome, d: Doc, w: f32, h: f32, mut v: ui.View<A
         let p = f.hits[f.current]
         let line = d.buffer.lines[p.line]
         let y = top(d, p.line, lh)
-        let to = lesser(p.col + f.needle.len(), line.len())
+        let to = std.num.min(p.col + f.needle.len(), line.len())
         for (part, x0, x1) in d.pieces(p.line, display_col(line, p.col), display_col(line, to)) { fill(mut v, left + x0.to_f32() * cell - 1.0, y + part.to_f32() * lh + 1.0, (x1 - x0).to_f32() * cell + 2.0, lh - 2.0, ui.Color.srgb(255, 214, 10, 1.0), 3.0) }
         run_rows(mut v, d, d.wrap_of(p.line), h, gutter, y, lh, cell, shown, display_col(line, p.col), line[p.col..to], ui.Color.srgb(0, 0, 0, 1.0), code)
     }
@@ -592,7 +592,7 @@ priv fn paint_code(s: State, c: Chrome, d: Doc, w: f32, h: f32, mut v: ui.View<A
         let line = d.buffer.lines[issue.from.line]
         let a = display_col(line, issue.from.col)
         let end = if issue.to.line == issue.from.line { issue.to.col } else { line.len() }
-        let b = greater(display_col(line, end), a + 1)
+        let b = std.num.max(display_col(line, end), a + 1)
         let color = if issue.severity is .Error { c.error } else if issue.severity is .Warning { c.warning } else { c.dim }
         for (part, x0, x1) in d.pieces(issue.from.line, a, b) { fill(mut v, left + x0.to_f32() * cell, top(d, issue.from.line, lh) + (part.to_f32() + 1.0) * lh - 2.0, (x1 - x0).to_f32() * cell, 1.5, color, 0.75) }
     }
@@ -625,7 +625,7 @@ priv fn paint_code(s: State, c: Chrome, d: Doc, w: f32, h: f32, mut v: ui.View<A
                 fill(mut v, x, y, long + 2.0, lh, tint(t.bg, t.colors[T_PLAIN], 0.1), 0.0)
                 write(mut v, x, y, long + 8.0, lh, text, t.colors[T_PLAIN], code)
                 fill(mut v, x, y + lh - 2.0, long, 1.0, t.colors[T_PLAIN], 0.0)
-                x += v.measure_text(text[0..lesser(inner, text.len())], code)
+                x += v.measure_text(text[0..std.num.min(inner, text.len())], code)
             }
             fill(mut v, x - 0.75, y + 1.0, 1.75, lh - 2.0, t.cursor, 0.5)
         }
@@ -645,9 +645,9 @@ pub struct Window { from: u64, to: u64 }
 /// `line`. Lines before `to_line` add one cell on their final piece for the selected newline,
 /// hugging the text rather than stretching across the viewport.
 pub fn selection_span(line: u64, to_line: u64, last_piece: bool, c0: u64, c1: u64, left: f32, gutter: f32, code_w: f32, cell: f32) -> (f32, f32) {
-    let start = greater_f(left + c0.to_f32() * cell, gutter)
+    let start = std.num.max(left + c0.to_f32() * cell, gutter)
     let tail: f32 = if line < to_line && last_piece { cell } else { 0.0 }
-    let end = lesser_f(left + c1.to_f32() * cell + tail, code_w)
+    let end = std.num.min(left + c1.to_f32() * cell + tail, code_w)
     (start, end)
 }
 
@@ -694,7 +694,7 @@ pub fn run(mut v: ui.View<Action>, x: f32, y: f32, lh: f32, cell: f32, shown: Wi
         let cells = if ascii { to - start } else { display_col(text[start..to], to - start) }
         if col + cells > shown.from && col < shown.to {
             let cut = shown.from.saturating_sub(col)
-            let end = lesser(cells, shown.to - col)
+            let end = std.num.min(cells, shown.to - col)
             let piece = if ascii { text[start + cut..start + end] } else {
                 let b0 = byte_col(text[start..to], cut)
                 let b1 = byte_col(text[start..to], end)
@@ -743,10 +743,10 @@ priv fn minimap(s: State, c: Chrome, d: Doc, x: f32, h: f32, mut v: ui.View<Acti
     let view_top = 6.0 + d.scroll / lh * MINI_LINE - shift
     fill(mut v, x + 2.0, view_top, MINIMAP - 4.0, h / lh * MINI_LINE, tint(t.bg, t.colors[T_PLAIN].with_alpha(1.0), 0.09), 3.0)
     let first = (shift / MINI_LINE).to_u64()
-    let last = lesser(first + (h / MINI_LINE).to_u64() + 1, d.rows())
+    let last = std.num.min(first + (h / MINI_LINE).to_u64() + 1, d.rows())
     let most = MINIMAP - 16.0
     let plain_rows = d.folds.is_empty() && d.wraps.is_empty()
-    let line_limit = lesser(d.spans.len(), d.buffer.lines.len())
+    let line_limit = std.num.min(d.spans.len(), d.buffer.lines.len())
     for row in first..last {
         let line = row
         let from: u64 = 0
@@ -775,15 +775,15 @@ priv fn minimap(s: State, c: Chrome, d: Doc, x: f32, h: f32, mut v: ui.View<Acti
         let bar_tok: u8 = 0
         for sp in d.spans[line] {
             let a = sp.start.to_u64()
-            let b = lesser(sp.end.to_u64(), text.len())
+            let b = std.num.min(sp.end.to_u64(), text.len())
             while a < b && (text.byte(a) == ' ' || text.byte(a) == '\t') { a += 1 }
             if a >= b { continue }
             let start = display_from(text, at, col, a)
             if start >= to { break }
             col = display_from(text, a, start, b)
             at = b
-            let c0 = greater(start, from)
-            let c1 = lesser(col, to)
+            let c0 = std.num.max(start, from)
+            let c1 = std.num.min(col, to)
             if c1 <= c0 { continue }
             let x0 = (c0 - from + inset).to_f32() * 0.95
             let x1 = (c1 - from + inset).to_f32() * 0.95

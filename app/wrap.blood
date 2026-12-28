@@ -35,7 +35,7 @@ pub fn breaks_of(line: str, width: u64) -> (Vec<u64>, u64) {
         if b >= 128 && b < 192 { continue }
         if led && b != ' ' && b != '\t' {
             led = false
-            inset = lesser(col + 4, width / 2)
+            inset = std.num.min(col + 4, width / 2)
         }
         let next = col + (if b == '\t' { TAB - col % TAB } else { cells_at(line, i) })
         // A gap may hang over the edge, where it doesn't show.
@@ -181,13 +181,7 @@ pub fn Doc.wrap_to(mut d: Doc, width: u64, cards: Vec<(u64, u64)>) {
 
 /// The last wrapped line before `line`, as an index one past it.
 priv fn Doc.wraps_before(d: Doc, line: u64) -> u64 {
-    let lo: u64 = 0
-    let hi = d.wraps.len()
-    while lo < hi {
-        let mid = (lo + hi) / 2
-        if d.wraps[mid].line < line { lo = mid + 1 } else { hi = mid }
-    }
-    lo
+    d.wraps.view_of().partition_point({ w => w.line < line })
 }
 
 /// The first row that `line` shows on; a hidden line is on its fold's row.
@@ -199,12 +193,7 @@ pub fn Doc.row_of(d: Doc, line: u64) -> u64 {
 
 /// The line that shows on `row` and which of its rows that is, or the line count past the last.
 pub fn Doc.seat(d: Doc, row: u64) -> (u64, u64) {
-    let lo: u64 = 0
-    let hi = d.wraps.len()
-    while lo < hi {
-        let mid = (lo + hi) / 2
-        if d.wraps[mid].row <= row { lo = mid + 1 } else { hi = mid }
-    }
+    let lo = d.wraps.view_of().partition_point({ w => w.row <= row })
     if lo == 0 { return (d.unwrapped_line(row), 0) }
     let n = d.wraps[lo - 1].starts.len() + d.wraps[lo - 1].extra
     let part = row - d.wraps[lo - 1].row
@@ -250,8 +239,8 @@ pub fn Doc.place_at(d: Doc, row: u64, x: u64) -> Pos {
         let last = d.buffer.lines.len() - 1
         return Pos { line: last, col: byte_col(d.buffer.lines[last], x) }
     }
-    let (from, to, inset) = d.part(d.wrap_of(line), lesser(part, d.height_of(line) - 1))
-    Pos { line, col: byte_col(d.buffer.lines[line], lesser(from + x.saturating_sub(inset), to - 1)) }
+    let (from, to, inset) = d.part(d.wrap_of(line), std.num.min(part, d.height_of(line) - 1))
+    Pos { line, col: byte_col(d.buffer.lines[line], std.num.min(from + x.saturating_sub(inset), to - 1)) }
 }
 
 /// Where the columns from `a` to `b` of a line are: the row below its first, and the columns of the
@@ -264,7 +253,7 @@ pub fn Doc.pieces(d: Doc, line: u64, a: u64, b: u64) -> Vec<(u64, u64, u64)> {
         let (from, to, inset) = d.part(wrap, part)
         if b < from { break }
         if a >= to || (a == b && a < from) { continue }
-        out.push((part, greater(a, from) - from + inset, lesser(b, to) - from + inset))
+        out.push((part, std.num.max(a, from) - from + inset, std.num.min(b, to) - from + inset))
     }
     out
 }
@@ -276,7 +265,7 @@ pub fn Doc.step(d: Doc, from: Pos, goal: u64, down: bool, rows: u64) -> Pos {
     let last = d.rows() - 1
     if !down && row == 0 { return Pos { line: from.line, col: 0 } }
     if down && row >= last { return Pos { line: from.line, col: d.buffer.lines[from.line].len() } }
-    let to = if down { lesser(row + rows, last) } else { row.saturating_sub(rows) }
+    let to = if down { std.num.min(row + rows, last) } else { row.saturating_sub(rows) }
     // Going down, the comments under a line are stepped over.
     let (line, part) = d.seat(to)
     if down && line < d.buffer.lines.len() && part >= d.height_of(line) && d.row_of(line + 1) <= last { to = d.row_of(line + 1) }
