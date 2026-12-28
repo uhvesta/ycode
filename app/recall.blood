@@ -109,7 +109,7 @@ pub fn Recall.has_left(r: Recall) -> bool { r.at < r.left.len() }
 /// Goes through what the last launch left, and takes in the files that are still the same.
 pub fn Driver.remind(mut d: Driver, until: u64) needs { std.sys.Fs, std.sys.Clock } {
     if !d.recall.has_left() { return }
-    let files = Batch {}
+    let files = Batch.new()
     let left: Map<str, u8> = Map.new()
     for p in d.unread { left.insert(p.clone(), 1) }
     while std.sys.Clock.now() < until {

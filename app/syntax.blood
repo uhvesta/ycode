@@ -164,7 +164,7 @@ priv fn has_word(bytes: [u8], word: [u8]) -> bool {
     if n == 0 || n > bytes.len() { return false }
     let i: u64 = 0
     while i + n <= bytes.len() {
-        if bytes[i] == word[0] && (i == 0 || !word_byte(bytes[i - 1])) && bytes[i..i + n] == word && (i + n == bytes.len() || !word_byte(bytes[i + n])) { return true }
+        if bytes[i] == word[0] && (i == 0 || !is_word(bytes[i - 1])) && bytes[i..i + n] == word && (i + n == bytes.len() || !is_word(bytes[i + n])) { return true }
         i += 1
     }
     false
@@ -447,18 +447,6 @@ pub fn without_marks(lines: Vec<str>) -> Vec<str> {
     out
 }
 
-pub fn spans_of(toks: Vec<u8>) -> Vec<Span> {
-    let row: Vec<Span> = []
-    let a: u64 = 0
-    while a < toks.len() {
-        let b = a + 1
-        while b < toks.len() && toks[b] == toks[a] { b += 1 }
-        row.push(Span { start: a.to_u32(), end: b.to_u32(), tok: toks[a] })
-        a = b
-    }
-    row
-}
-
 /// Lets go of the trees of files that `open` doesn't name.
 pub fn Syntax.keep(mut x: Syntax, open: Vec<str>) needs { ts.Sys } {
     for h in x.held { if !open.contains(h.path) { h.held.drop() } }
@@ -722,9 +710,9 @@ priv fn Syntax.paint(mut x: Syntax, lang: Lang, mut doc: HeldDoc, lines: Vec<str
         // A long comment can start above these rows and end below them.
         // `fn Queue.push` declares all of `Queue.push`; its first word alone is captured.
         if m.symbol is .Some(.Function) && b >= buf_base {
-            while b + 1 < bytes_end && bytes[b - buf_base] == '.' && word_byte(bytes[b + 1 - buf_base]) {
+            while b + 1 < bytes_end && bytes[b - buf_base] == '.' && is_word(bytes[b + 1 - buf_base]) {
                 b += 1
-                while b < bytes_end && word_byte(bytes[b - buf_base]) { b += 1 }
+                while b < bytes_end && is_word(bytes[b - buf_base]) { b += 1 }
             }
         }
         for i in greater(a, base)..lesser(b, end) { toks[i - base] = tok }

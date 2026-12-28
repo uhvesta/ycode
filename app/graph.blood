@@ -23,16 +23,14 @@ pub fn last_part(name: str) -> str {
     name[after_dots(name)..].clone()
 }
 
-pub fn word_byte(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b > 127 }
-
 /// The names that `line` calls: words with a parenthesis after them, outside comments and strings.
 priv fn called_in(line: str, spans: Vec<Span>) -> Vec<str> {
     let out: Vec<str> = []
     let i: u64 = 0
     while i < line.len() {
-        if !word_byte(line.byte(i)) { i += 1; continue }
+        if !is_word(line.byte(i)) { i += 1; continue }
         let from = i
-        while i < line.len() && word_byte(line.byte(i)) { i += 1 }
+        while i < line.len() && is_word(line.byte(i)) { i += 1 }
         if i >= line.len() || line.byte(i) != '(' { continue }
         let quiet = false
         for sp in spans { if sp.start.to_u64() <= from && from < sp.end.to_u64() { quiet = sp.tok == T_COMMENT || sp.tok == T_DOC || sp.tok == T_STRING || sp.tok == T_CHARACTER } }

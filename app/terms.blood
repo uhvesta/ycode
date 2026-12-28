@@ -339,7 +339,7 @@ priv fn rgb(c: ui.Color) -> ui.terminal.Srgb { ui.terminal.Srgb { r: ui.linear_t
 
 /// The editor's theme as a terminal's: its own ground, text and selection, and sixteen colours that
 /// go with a dark or a light one.
-pub fn colours_for(t: Theme) -> ui.terminal.Theme {
+pub fn colours_for(t: Inks) -> ui.terminal.Theme {
     let base = if t.dark { ui.terminal.Theme.dark() } else { ui.terminal.Theme.light() }
     ui.terminal.Theme { fg: rgb(t.colors[T_PLAIN]), bg: rgb(t.bg), cursor: rgb(t.cursor), cursor_text: rgb(t.bg), selection_bg: rgb(t.selection), selection_alpha: 1.0, ..base }
 }

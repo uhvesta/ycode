@@ -1,0 +1,142 @@
+namespace ycode
+
+test "fuzzy prefers a prefix and refuses missing letters" {
+    let .Some(a) = fuzzy("que", "queue.go") else { assert false; return }
+    let .Some(b) = fuzzy("que", "a_quite_e.go") else { assert false; return }
+    assert a.score > b.score
+    assert fuzzy("xyz", "queue.go") is .None
+}
+
+test "several edits undo as one" {
+    let b = Buffer.from_text("old = old + 1\nold")
+    b.replace_all([
+        Edit { from: Pos { line: 0, col: 0 }, to: Pos { line: 0, col: 3 }, text: "newer" }, Edit { from: Pos { line: 1, col: 0 }, to: Pos { line: 1, col: 3 }, text: "newer" },
+        Edit { from: Pos { line: 0, col: 6 }, to: Pos { line: 0, col: 9 }, text: "newer" },
+    ])
+    assert b.text() == "newer = newer + 1\nnewer"
+    b.undo_last()
+    assert b.text() == "old = old + 1\nold"
+    b.redo_last()
+    assert b.text() == "newer = newer + 1\nnewer"
+}
+
+test "a file rewritten on disk reloads around the caret" {
+    for (old, new) in [("a\nb\nc", "a\nx\ny\nc"), ("a\nb\nc", "a\nc"), ("a\nc", "a\nb\nc"), ("a", ""), ("", "a\n"), ("a\n", "a\nb\n"), ("a\na", "a\na\na"), ("x", "y")] {
+        let b = Buffer.from_text(old)
+        b.take_disk(new)
+        assert b.text() == new && !b.is_dirty()
+        b.undo_last()
+        assert b.text() == old
+    }
+    let b = Buffer.from_text("a\nb\nc")
+    b.place(Pos { line: 2, col: 1 }, false)
+    b.take_disk("a\nb\nnew\nc")
+    assert b.cursor == Pos { line: 3, col: 1 }
+}
+
+test "Open Quickly's quick checks agree with the matcher" {
+    for (q, t) in [("qu", "Queue"), ("q u", "Queue"), ("jr", "JobRunner"), ("zz", "Queue"), ("runner", "JobRunner"), ("", "x"), ("ab", "ba")] {
+        let m = fuzzy(q, t)
+        assert in_order(std.text.ascii_lower_str(q), t) == (m is .Some(_))
+        if m is .Some(got) { assert got.score <= best_score(q, t) }
+    }
+}
+
+test "every theme has a quiet colour between plain text and its background" {
+    provide { std.sys.Host } {
+        let list = (try std.sys.Fs.list("resources/themes")).ok() ?? []
+        assert list.len() > 5
+        for f in list {
+            let text = (try std.sys.Fs.read_text("resources/themes/${f.name}")).ok() ?? ""
+            let .Some(t) = (try Theme.parse(f.name, text)).ok() else { continue }
+            let quiet = t.colors[T_QUIET.to_u64()]
+            assert quiet != t.colors[T_PLAIN.to_u64()] && quiet != t.bg && !t.bold[T_QUIET.to_u64()]
+        }
+    }
+}
+
+test "a chart's templates are Helm's, and other YAML is not" {
+    let langs = provide { std.sys.Host } { (try parse_languages((try std.sys.Fs.read_text("resources/languages.json")).ok() ?? "")).ok() ?? [] }
+    find_roots(mut langs, ["/p/web/Chart.yaml", "/p/web/templates/a.yaml", "/p/other/templates/b.yaml"])
+    assert id_of(langs, "/p/web/templates/a.yaml") == "helm" && id_of(langs, "/p/web/templates/sub/NOTES.txt") == "helm" && id_of(langs, "/p/x/_helpers.tpl") == "helm"
+    assert id_of(langs, "/p/other/templates/b.yaml") == "yaml" && id_of(langs, "/p/web/values.yaml") == "yaml"
+    assert id_of(langs, "/p/tsconfig.json") == "jsonc" && id_of(langs, "/p/package.json") == "json" && id_of(langs, "/p/Cargo.lock") == "toml" && id_of(langs, "/p/main.tf") == "terraform"
+}
+
+test "wide characters take two cells" {
+    assert display_col("日本 x", 7) == 5 && display_col("é1", 2) == 1 && display_col("🚀a", 4) == 2
+    assert byte_col("日本 x", 2) == 3 && byte_col("日本 x", 5) == 7
+}
+
+test "a name is kept once, and found again" {
+    let n = Names.new()
+    for i in 0..500 { assert n.take("name$i") == i.to_u32() }
+    for i in 0..500 { assert n.take("name$i") == i.to_u32() && n.str_at(i.to_u32()) == "name$i" }
+    assert n.len() == 500 && n.find("name77") == .Some(77) && n.find("name500") is .None
+    assert n.find("") is .None && n.take("") == 500 && n.at(500).is_empty() && n.take("after") == 501 && n.str_at(501) == "after"
+}
+
+test "languages accept one server or a list, and overrides replace what they name" {
+    let langs = (try parse_languages("[{\"id\":\"go\",\"lsp\":[[\"langserve\",\"serve\"],[\"gopls\"]]},{\"id\":\"blood\",\"lsp\":[\"blood\",\"lsp\"]}]")).ok() ?? []
+    assert langs.len() == 2
+    assert langs[0].lsp == [["langserve", "serve"], ["gopls"]]
+    assert langs[1].lsp == [["blood", "lsp"]]
+    let _ = try merge_languages(mut langs, "[{\"id\":\"go\",\"lsp\":[\"gopls\"]},{\"id\":\"blood\",\"lsp\":[]},{\"id\":\"zig\",\"extensions\":[\"zig\"],\"lsp\":[\"zls\"]}]")
+    assert langs.len() == 3
+    assert langs[0].lsp == [["gopls"]]
+    assert langs[1].lsp.is_empty()
+    assert langs[2].id == "zig" && langs[2].lsp == [["zls"]]
+}
+
+test "every bundled theme keeps comments and doc comments legible over selection" {
+    provide { std.sys.Host } {
+        let list = (try std.sys.Fs.list("resources/themes")).ok() ?? []
+        assert list.len() >= 9
+        for f in list {
+            let text = (try std.sys.Fs.read_text("resources/themes/${f.name}")).ok() ?? ""
+            let .Some(t) = (try Theme.parse(f.name, text)).ok() else { continue }
+            assert contrast(t.bg, t.selection) >= 1.2
+            assert contrast(t.selection, t.colors[T_COMMENT.to_u64()]) >= 1.85
+            assert contrast(t.selection, t.colors[T_DOC.to_u64()]) >= 1.85
+            assert contrast(t.selection, t.colors[T_PLAIN.to_u64()]) >= 3.0
+        }
+    }
+}
+
+test "harsh or translucent external theme selections are softened for comment legibility" {
+    let plist = "<plist><dict><key>DVTSourceTextBackground</key><string>0.121569 0.121569 0.141176 1</string><key>DVTSourceTextSelectionColor</key><string>0.317647 0.356863 0.439216 1</string><key>xcode.syntax.plain</key><string>1 1 1 0.85</string><key>xcode.syntax.comment</key><string>0.423529 0.47451 0.52549 1</string><key>xcode.syntax.comment.doc</key><string>0.423529 0.47451 0.52549 1</string></dict></plist>"
+    let .Some(t) = (try Theme.parse("StockDark", plist)).ok() else { assert false; return }
+    assert contrast(t.selection, t.colors[T_COMMENT.to_u64()]) >= 2.15
+    assert contrast(t.selection, t.colors[T_DOC.to_u64()]) >= 2.15
+    assert contrast(t.bg, t.selection) >= 1.4
+    // Translucent selection is flattened in sRGB to opaque alpha.
+    let alpha_plist = "<plist><dict><key>DVTSourceTextBackground</key><string>0.12 0.12 0.14 1</string><key>DVTSourceTextSelectionColor</key><string>0.2 0.45 0.9 0.35</string><key>xcode.syntax.plain</key><string>1 1 1 1</string><key>xcode.syntax.comment</key><string>0.45 0.5 0.55 1</string><key>xcode.syntax.comment.doc</key><string>0.45 0.5 0.55 1</string></dict></plist>"
+    let .Some(ta) = (try Theme.parse("AlphaDark", alpha_plist)).ok() else { assert false; return }
+    assert contrast(ta.selection, ta.colors[T_COMMENT.to_u64()]) >= 2.0
+}
+
+priv fn id_of(langs: Vec<Lang>, path: str) -> str { match lang_for(langs, path) { .Some(i) => langs[i].id.clone(), .None => "" } }
+
+test "a file without an extension is known by its first line" {
+    let langs = (try parse_languages("[{\"id\":\"python\",\"extensions\":[\"py\"],\"interpreters\":[\"python\",\"uv\"]},{\"id\":\"bash\",\"extensions\":[\"sh\"],\"interpreters\":[\"sh\",\"bash\"]}]")).ok() ?? []
+    let of: fn(Vec<Lang>, str) -> str = { langs, line => match lang_of_line(langs, line) { .Some(i) => langs[i].id.clone(), .None => "" } }
+    assert of(langs, "#!/usr/bin/env python3") == "python" && of(langs, "#!/usr/bin/python3.12 -u") == "python" && of(langs, "#! /bin/sh") == "bash"
+    assert of(langs, "#!/usr/bin/env -S uv run --script") == "python" && of(langs, "#!/usr/bin/perl") == "" && of(langs, "# python") == ""
+    assert learn_script(mut langs, "/p/tools/bq", "#!/usr/bin/env python3") && id_of(langs, "/p/tools/bq") == "python" && id_of(langs, "/p/bq") == ""
+    // Its name comes first.
+    assert !learn_script(mut langs, "/p/a.sh", "#!/usr/bin/env python3") && id_of(langs, "/p/a.sh") == "bash"
+}
+
+test "Markdown is coloured, with its headings as symbols and its fences apart" {
+    let (spans, symbols, fences) = read_prose(["---", "title: x", "---", "# One `two`", "Some `code` and **bold** and a_b_c.", "```Rust ignore", "# not a heading", "```", "## Three ##", "<!-- # no", "-->", "~~~", "open"])
+    assert symbols.map({ s => "${s.at.line} ${s.name}" }) == ["3 One two", "8 Three"]
+    assert fences == [Fence { lang: "yaml", from: 1, to: 2 }, Fence { lang: "rust", from: 6, to: 7 }, Fence { lang: "", from: 12, to: 13 }]
+    let of: fn(Vec<Span>) -> str = { row => std.text.join(row.map({ s => "${s.end}:${s.tok}" }), " ") }
+    assert of(spans[3]) == "11:$T_KEYWORD"
+    assert of(spans[4]) == "5:$T_PLAIN 11:$T_STRING 16:$T_PLAIN 24:$T_CONST 35:$T_PLAIN"
+    // Every byte of a line has a colour, whatever is in it.
+    for text in ["*", "**", "[a](b", "`", "é*é*", "- [ ] é", "\\", "<a", "|a|`|`|", "> 1. x", "[", "http://", "_", ""] {
+        let (rows, _, _) = read_prose([text.clone()])
+        assert (if text.is_empty() { rows[0].is_empty() } else { rows[0][rows[0].len() - 1].end.to_u64() == text.len() })
+    }
+}

@@ -244,12 +244,14 @@ The editor is also a C library with a Rust crate around it: see [`embed/`](embed
 - [`tca-blood-v2`](https://github.com/uhvesta/tca-blood-v2) is the state library, after The Composable
   Architecture: a zero-allocation `Store`, `Copy`-keyed debouncing and cancellation, virtual-time
   `TestStore`/`Probe`, and deterministic state-machine fuzzing (`explore`).
-- `treesitter/` binds the tree-sitter runtime (vendored, MIT) and loads grammars at run time.
+- [`ts-blood`](https://github.com/uhvesta/ts-blood) binds the tree-sitter runtime (MIT) and loads grammars at run time.
+- `code/` is code as text and what is known of it: lines and places, words, colours, themes, languages and
+  symbols. It has no window, no files and no C, so other apps use it too, as the package `ycode.code`.
 - `app/` is the editor. `reduce.blood` holds all behaviour and does no I/O; it queues `Request`s that the
   driver in `main.blood` performs. Views only read `State`.
 
 ```bash
-blood test app/
+blood test app/ code/
 ```
 
 A snapshot runs steps, then writes one frame with no window:

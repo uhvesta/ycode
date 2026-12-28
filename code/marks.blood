@@ -1,0 +1,76 @@
+/// What is said about a piece of code: its colours, its symbols and what is wrong with it.
+namespace ycode
+
+/// Bytes `start..end` of a line, drawn in one colour.
+@derive(Copy, Eq, Show)
+pub struct Span { pub start: u32, pub end: u32, pub tok: u8 }
+
+/// What a symbol is; it picks the badge beside its name.
+@derive(Copy, Eq, Show)
+pub enum Kind { Struct, Class, Enum, Protocol, Type, Extension, Function, Method, Property, Case, Constant, Target, Keyword, Text, Module, File }
+
+@derive(Eq, Show)
+pub struct Symbol { pub name: str, pub kind: Kind, pub at: Pos }
+
+@derive(Copy, Eq, Show)
+pub enum Severity { Error, Warning, Note }
+
+@derive(Eq, Show)
+pub struct Diagnostic { pub from: Pos, pub to: Pos, pub severity: Severity, pub message: str }
+
+/// One inline hint from a language server (e.g. possible exceptions/errors, inferred types, parameter names).
+@derive(Eq, Show)
+pub struct InlayHint { pub pos: Pos, pub label: str, pub tooltip: str = "", pub kind: u8 = 0, pub pad_left: bool = false, pub pad_right: bool = false }
+
+// What a piece of code is: indexes into [[Theme.colors]].
+pub const T_PLAIN: u8 = 0
+pub const T_COMMENT: u8 = 1
+pub const T_DOC: u8 = 2
+pub const T_STRING: u8 = 3
+pub const T_CHARACTER: u8 = 4
+pub const T_NUMBER: u8 = 5
+pub const T_KEYWORD: u8 = 6
+pub const T_PREPROCESSOR: u8 = 7
+pub const T_URL: u8 = 8
+pub const T_ATTRIBUTE: u8 = 9
+pub const T_DECL_TYPE: u8 = 10
+pub const T_DECL_OTHER: u8 = 11
+pub const T_TYPE: u8 = 12
+pub const T_TYPE_SYSTEM: u8 = 13
+pub const T_FUNC: u8 = 14
+pub const T_FUNC_SYSTEM: u8 = 15
+pub const T_CONST: u8 = 16
+pub const T_CONST_SYSTEM: u8 = 17
+pub const T_VAR: u8 = 18
+pub const T_VAR_SYSTEM: u8 = 19
+pub const T_MACRO: u8 = 20
+pub const T_MARK: u8 = 21
+/// What every file has to say. Xcode has no key for it, so [[Theme.parse]] works it out.
+pub const T_QUIET: u8 = 22
+pub const TOKENS: u64 = 23
+
+/// The runs of the same colour in a line, from the colour of each of its bytes.
+pub fn spans_of(toks: Vec<u8>) -> Vec<Span> {
+    let row: Vec<Span> = []
+    let a: u64 = 0
+    while a < toks.len() {
+        let b = a + 1
+        while b < toks.len() && toks[b] == toks[a] { b += 1 }
+        row.push(Span { start: a.to_u32(), end: b.to_u32(), tok: toks[a] })
+        a = b
+    }
+    row
+}
+
+/// Changes what an option holds, where it lies.
+pub fn change<T: std.Storable>(mut o: Option<T>, f: (mut T) -> ()) {
+    let taken = std.mem.replace(mut o, .None)
+    match move taken {
+        .Some(held) => {
+            let x = move held
+            f(mut x)
+            o = .Some(move x)
+        }
+        .None => ()
+    }
+}

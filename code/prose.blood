@@ -1,0 +1,109 @@
+/// Markdown's source: its colours, its headings and the code in its fences.
+namespace ycode
+
+/// The lines `from..to` inside a fence, and the language it names.
+@derive(Eq, Show)
+pub struct Fence { pub lang: str, pub from: u64, pub to: u64 }
+
+/// Colours Markdown a line at a time. Its headings are its symbols.
+pub fn read_prose(lines: Vec<str>) -> (Vec<Vec<Span>>, Vec<Symbol>, Vec<Fence>) {
+    let spans = Vec.with_capacity<Vec<Span>>(lines.len())
+    let symbols: Vec<Symbol> = []
+    let fences: Vec<Fence> = []
+    // The mark that ends the fence we are in: which character, and how many of them.
+    let open: Option<(u8, u64)> = .None
+    let hushed = false
+    for i in 0..lines.len() {
+        let line = lines[i].clone()
+        let n = line.len()
+        let toks = Vec.filled<u8>(n, T_PLAIN)
+        let at = line.skip_bytes(0, { b => b == ' ' || b == '\t' || b == '>' })
+        let run: u64 = 0
+        if at < n { while at + run < n && line.byte(at + run) == line.byte(at) { run += 1 } }
+        if open is .Some((ch, count)) {
+            if at < n && line.byte(at) == ch && run >= count && at + run == n {
+                stain(mut toks, 0, n, T_COMMENT)
+                if fences.len() > 0 { fences[fences.len() - 1].to = i }
+                open = .None
+            }
+            spans.push(spans_of(toks))
+            continue
+        }
+        if i == 0 && line == "---" && lines[1..].find_index({ l => l == "---" }) is .Some(_) {
+            open = .Some(('-', 3))
+            fences.push(Fence { lang: "yaml", from: 1, to: lines.len() })
+            stain(mut toks, 0, n, T_COMMENT)
+        } else if at < n && (line.byte(at) == '`' || line.byte(at) == '~') && run >= 3 && !(line.byte(at) == '`' && line[at + run..n].contains("`")) {
+            open = .Some((line.byte(at), run))
+            stain(mut toks, 0, at + run, T_COMMENT)
+            stain(mut toks, at + run, n, T_ATTRIBUTE)
+            let info = line[at + run..n].trim().clone()
+            let end = info.skip_bytes(0, { b => b != ' ' && b != ',' && b != '{' })
+            fences.push(Fence { lang: std.text.lower(info[0..end]), from: i + 1, to: lines.len() })
+        } else if at < n && line.byte(at) == '#' && run <= 6 && (at + run == n || line.byte(at + run) == ' ') && !hushed {
+            stain(mut toks, 0, n, T_KEYWORD)
+            let name = line[at + run..n].trim().clone()
+            while name.ends_with("#") { name = name[0..name.len() - 1].trim().clone() }
+            for mark in ["`", "**"] { name = std.text.replace(name, mark, "") }
+            if !name.is_empty() { symbols.push(Symbol { name, kind: .Text, at: Pos { line: i, col: at } }) }
+        } else { prose_line(line, at, mut toks, mut hushed) }
+        spans.push(spans_of(toks))
+    }
+    (spans, symbols, fences)
+}
+
+priv fn stain(mut toks: Vec<u8>, from: u64, to: u64, tok: u8) { for i in from..to { toks[i] = tok } }
+
+/// A line of text: its list mark, then what is inline. `hushed` is whether it is inside `<!-- -->`.
+priv fn prose_line(line: str, at: u64, mut toks: Vec<u8>, mut hushed: bool) {
+    let n = line.len()
+    if !hushed {
+        for i in 0..at { if line.byte(i) == '>' { toks[i] = T_COMMENT } }
+        let mark = at
+        if at + 1 < n && (line.byte(at) == '-' || line.byte(at) == '*' || line.byte(at) == '+') && line.byte(at + 1) == ' ' { mark = at + 1 } else {
+            let digits = line.skip_bytes(at, { b => b >= '0' && b <= '9' })
+            if digits > at && digits + 1 < n && (line.byte(digits) == '.' || line.byte(digits) == ')') && line.byte(digits + 1) == ' ' { mark = digits + 1 }
+        }
+        stain(mut toks, at, mark, T_NUMBER)
+        if mark > at && mark + 4 <= n && (line[mark + 1..mark + 4] == "[ ]" || line[mark + 1..mark + 4] == "[x]") { stain(mut toks, mark + 1, mark + 4, T_KEYWORD) }
+    }
+    let table = at < n && line.byte(at) == '|'
+    let i = at
+    while i < n {
+        if hushed {
+            if line[i..n].starts_with("-->") { stain(mut toks, i, i + 3, T_COMMENT); hushed = false; i += 3 } else { toks[i] = T_COMMENT; i += 1 }
+            continue
+        }
+        let b = line.byte(i)
+        if b == '\\' { i += 2 } else if b == '`' {
+            let end = i
+            while end < n && line.byte(end) == '`' { end += 1 }
+            let close = closing(line, end, line[i..end])
+            if close is .Some(to) { stain(mut toks, i, to, T_STRING); i = to } else { i = end }
+        } else if (b == '*' || b == '_') && (i == 0 || b == '*' || !is_word(line.byte(i - 1))) {
+            let end = i
+            while end < n && end < i + 3 && line.byte(end) == b { end += 1 }
+            let close: Option<u64> = if end < n && line.byte(end) != ' ' { closing(line, end, line[i..end]) } else { .None }
+            // What is inside keeps its own colours, as links and code have.
+            if close is .Some(to) && (b == '*' || to == n || !is_word(line.byte(to))) { for k in i..to { if toks[k] == T_PLAIN { toks[k] = if end - i > 1 { T_CONST } else { T_TYPE } } } }
+            i = end
+        } else if b == '[' {
+            let end = closing(line, i + 1, "]")
+            if end is .Some(e) && e < n && line.byte(e) == '(' && closing(line, e, ")") is .Some(to) {
+                stain(mut toks, i, e, T_FUNC)
+                stain(mut toks, e, to, T_URL)
+            } else if end is .Some(e) && e < n && (line.byte(e) == ':' || line.byte(e) == '[') { stain(mut toks, i, e, T_FUNC) }
+            i += 1
+        } else if b == '<' && line[i..n].starts_with("<!--") { hushed = true } else if b == '<' && i + 1 < n && (is_word(line.byte(i + 1)) || line.byte(i + 1) == '/') && closing(line, i, ">") is .Some(to) {
+            stain(mut toks, i, to, if line[i..to].contains("://") { T_URL } else { T_PREPROCESSOR })
+            i = to
+        } else if b == 'h' && toks[i] == T_PLAIN && (line[i..n].starts_with("https://") || line[i..n].starts_with("http://")) {
+            let to = line.skip_bytes(i, { b => b != ' ' && b != ')' && b != '>' && b != '|' })
+            stain(mut toks, i, to, T_URL)
+            i = to
+        } else { if table && b == '|' { toks[i] = T_COMMENT }; i += 1 }
+    }
+}
+
+/// Where the next `mark` after `from` ends.
+pub fn closing(line: str, from: u64, mark: str) -> Option<u64> { match (try line[from..line.len()].find(mark)).ok() { .Some(at) => .Some(from + at + mark.len()), .None => .None } }

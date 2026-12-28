@@ -96,7 +96,7 @@ pub fn badge(mut v: ui.View<Action>, x: f32, y: f32, size: f32, kind: Kind) {
 pub fn file_icon(mut v: ui.View<Action>, x: f32, y: f32, size: f32, langs: Vec<Lang>, lang: Option<u64>) {
     match lang {
         .Some(l) if langs[l].badge.len() > 0 => {
-            fill(mut v, x, y, size, size, langs[l].tint, size * 0.22)
+            fill(mut v, x, y, size, size, ui.Color.from_rgb(langs[l].tint, 1.0), size * 0.22)
             write_center(mut v, x - 6.0, y, size + 12.0, size, langs[l].badge, WHITE, size * 0.58, 3)
         }
         _ => {

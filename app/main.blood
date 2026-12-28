@@ -142,6 +142,7 @@ pub fn prepare(o: Options) -> Driver needs { std.sys.Clock, ts.Sys, std.sys.Fs, 
     if (try std.sys.Fs.read_text("$home/.config/ycode/languages.json")).ok() is .Some(extra) {
         if (try merge_languages(mut langs, extra)) is .Err(e) { problems.push("$home/.config/ycode/languages.json: $e") }
     }
+    for l in mut langs { l.lsp_keys = l.lsp.map { command => lsp_key(command) } }
     for path in ["$resources/keymap.json", "$home/.config/ycode/keymap.json"] {
         let .Some(text) = (try std.sys.Fs.read_text(path)).ok() else { continue }
         match try parse_keymap(text, mut keymap) {
@@ -232,8 +233,8 @@ pub struct Driver {
     /// When the crew's answers were last flushed to the UI.
     priv gathered: u64 = 0
     /// Buffered symbol batches drained eagerly from the crew between UI flushes.
-    priv fresh_batch: Batch = Batch {}
-    priv again_batch: Batch = Batch {}
+    priv fresh_batch: Batch = Batch.new()
+    priv again_batch: Batch = Batch.new()
     /// Files the crew has now: path, whether read for the first time, and language index.
     priv asked: Map<u64, (str, bool, u64)>
     priv next_ask: u64 = 1
@@ -338,11 +339,11 @@ pub fn Driver.work(mut d: Driver, until: u64) needs { std.sys.Net, std.sys.Env, 
     if flush {
         d.gathered = now
         if !d.fresh_batch.is_empty() {
-            let fresh = std.mem.replace(mut d.fresh_batch, Batch {})
+            let fresh = std.mem.replace(mut d.fresh_batch, Batch.new())
             d.send(.Scanned { files: move fresh, fresh: true })
         }
         if !d.again_batch.is_empty() {
-            let again = std.mem.replace(mut d.again_batch, Batch {})
+            let again = std.mem.replace(mut d.again_batch, Batch.new())
             d.send(.Scanned { files: move again, fresh: false })
         }
         if d.store.state.unread != left { d.send(.Indexing(left)) }

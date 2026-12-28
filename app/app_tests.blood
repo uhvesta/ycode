@@ -2,7 +2,7 @@ namespace ycode
 
 priv fn sample() -> State {
     let keymap: Vec<Binding> = []
-    let theme = Theme { name: "Plain", bg: ui.Color.srgb(0, 0, 0, 1.0), line: ui.Color.srgb(9, 9, 9, 1.0), selection: ui.Color.srgb(60, 60, 60, 1.0), cursor: ui.Color.srgb(255, 255, 255, 1.0), invisibles: ui.Color.srgb(90, 90, 90, 1.0), colors: Vec.filled(TOKENS, ui.Color.srgb(255, 255, 255, 1.0)), bold: Vec.filled(TOKENS, false), dark: true }
+    let theme = Inks.of(Theme { name: "Plain", bg: 0, line: 0x090909, selection: 0x3C3C3C, cursor: 0xFFFFFF, invisibles: 0x5A5A5A, colors: Vec.filled(TOKENS, 0xFFFFFF), bold: Vec.filled(TOKENS, false), dark: true })
     State {
         project: "demo", root: "/demo", branch: "main", themes: [theme], langs: [], keymap, entries: [], index: Index.new(), diagnostics: Map.new(),
     }
@@ -116,13 +116,6 @@ test "options read a size and a project in any order" {
     assert parse_options(["review"]).review == .Some("")
 }
 
-test "fuzzy prefers a prefix and refuses missing letters" {
-    let .Some(a) = fuzzy("que", "queue.go") else { assert false; return }
-    let .Some(b) = fuzzy("que", "a_quite_e.go") else { assert false; return }
-    assert a.score > b.score
-    assert fuzzy("xyz", "queue.go") is .None
-}
-
 test "the caret pulls a long line into view, and back" {
     let long = Vec.filled(400, "x")
     let st = opened(std.text.join(long, ""))
@@ -157,33 +150,6 @@ test "a rename's edits are read in both shapes" {
     assert understand(by_file, .Some(.Rename)) == .Some(.Edits(want.clone()))
     let listed = std.json.Value.parse("{\"result\":{\"documentChanges\":[{\"textDocument\":{\"uri\":\"file:///x.go\"},\"edits\":$edit}]}}")?
     assert understand(listed, .Some(.Rename)) == .Some(.Edits(want))
-}
-
-test "several edits undo as one" {
-    let b = Buffer.from_text("old = old + 1\nold")
-    b.replace_all([
-        Edit { from: Pos { line: 0, col: 0 }, to: Pos { line: 0, col: 3 }, text: "newer" }, Edit { from: Pos { line: 1, col: 0 }, to: Pos { line: 1, col: 3 }, text: "newer" },
-        Edit { from: Pos { line: 0, col: 6 }, to: Pos { line: 0, col: 9 }, text: "newer" },
-    ])
-    assert b.text() == "newer = newer + 1\nnewer"
-    b.undo_last()
-    assert b.text() == "old = old + 1\nold"
-    b.redo_last()
-    assert b.text() == "newer = newer + 1\nnewer"
-}
-
-test "a file rewritten on disk reloads around the caret" {
-    for (old, new) in [("a\nb\nc", "a\nx\ny\nc"), ("a\nb\nc", "a\nc"), ("a\nc", "a\nb\nc"), ("a", ""), ("", "a\n"), ("a\n", "a\nb\n"), ("a\na", "a\na\na"), ("x", "y")] {
-        let b = Buffer.from_text(old)
-        b.take_disk(new)
-        assert b.text() == new && !b.is_dirty()
-        b.undo_last()
-        assert b.text() == old
-    }
-    let b = Buffer.from_text("a\nb\nc")
-    b.place(Pos { line: 2, col: 1 }, false)
-    b.take_disk("a\nb\nnew\nc")
-    assert b.cursor == Pos { line: 3, col: 1 }
 }
 
 test "a change on disk never replaces unsaved edits" {
@@ -279,14 +245,6 @@ test "git status is read with its commit" {
     ]
 }
 
-test "Open Quickly's quick checks agree with the matcher" {
-    for (q, t) in [("qu", "Queue"), ("q u", "Queue"), ("jr", "JobRunner"), ("zz", "Queue"), ("runner", "JobRunner"), ("", "x"), ("ab", "ba")] {
-        let m = fuzzy(q, t)
-        assert in_order(std.text.ascii_lower_str(q), t) == (m is .Some(_))
-        if m is .Some(got) { assert got.score <= best_score(q, t) }
-    }
-}
-
 test "colours after random edits match colours from scratch" {
     let wrong = provide { ts.Sys, std.sys.Host } { edit_at_random(false) }
     assert wrong == ""
@@ -306,7 +264,7 @@ priv fn edit_at_random(hurried: bool) -> str needs { ts.Sys, std.sys.Fs, std.sys
     let seed: u64 = 7
     for path in [
         "samples/courier/internal/queue/queue.go", "samples/ember/src/cache.rs", "samples/tidepool/tidepool/predict.py", "samples/ledger/src/main/java/dev/ledger/Ledger.java",
-        "samples/Trailhead/Sources/Trailhead/RouteStore.swift", "samples/ripple/src/scheduler.ts", "samples/harbor/server/BUILD.bazel", "samples/harbor/tools/stamp.bzl", "app/fuzzy.blood",
+        "samples/Trailhead/Sources/Trailhead/RouteStore.swift", "samples/ripple/src/scheduler.ts", "samples/harbor/server/BUILD.bazel", "samples/harbor/tools/stamp.bzl", "code/fuzzy.blood",
         "samples/beacon/values.yaml", "samples/beacon/beacon.json", "samples/beacon/beacon.toml", "samples/beacon/scripts/roll.sh", "samples/beacon/infra/main.tf",
     ] {
         let text = (try std.sys.Fs.read_text(path)).ok() ?? ""
@@ -392,7 +350,7 @@ test "a class with a constructor is a type of the project, and access stands out
         let langs = (try parse_languages((try std.sys.Fs.read_text("resources/languages.json")).ok() ?? "")).ok() ?? []
         let java = lang_for(langs, "A.java") ?? 0
         let index = Index.new()
-        let both = Batch {}
+        let both = Batch.new()
         both.open("Account.java")
         both.push(std.bytes.of_str("Account"), .Class, 0, 6)
         both.push(std.bytes.of_str("Account"), .Method, 1, 2)
@@ -409,19 +367,6 @@ test "a class with a constructor is a type of the project, and access stands out
 test "a Go import goes by the last part that isn't a version" {
     assert module_of("\"fmt\"") == "fmt" && module_of("\"net/http\"") == "http" && module_of("\"x.dev/chi/v5\"") == "chi"
     assert module_of("\"gopkg.in/yaml.v3\"") == "yaml" && module_of("\"x.dev/go-redis/v9\"") == "redis" && module_of("\"\"") == ""
-}
-
-test "every theme has a quiet colour between plain text and its background" {
-    provide { std.sys.Host } {
-        let list = (try std.sys.Fs.list("resources/themes")).ok() ?? []
-        assert list.len() > 5
-        for f in list {
-            let text = (try std.sys.Fs.read_text("resources/themes/${f.name}")).ok() ?? ""
-            let .Some(t) = (try Theme.parse(f.name, text)).ok() else { continue }
-            let quiet = t.colors[T_QUIET.to_u64()]
-            assert quiet != t.colors[T_PLAIN.to_u64()] && quiet != t.bg && !t.bold[T_QUIET.to_u64()]
-        }
-    }
 }
 
 test "colours that are shown already need no drawing" {
@@ -458,26 +403,9 @@ test "a new file is noticed without reading every folder" {
     }
 }
 
-test "a chart's templates are Helm's, and other YAML is not" {
-    let langs = provide { std.sys.Host } { (try parse_languages((try std.sys.Fs.read_text("resources/languages.json")).ok() ?? "")).ok() ?? [] }
-    find_roots(mut langs, ["/p/web/Chart.yaml", "/p/web/templates/a.yaml", "/p/other/templates/b.yaml"])
-    assert id_of(langs, "/p/web/templates/a.yaml") == "helm" && id_of(langs, "/p/web/templates/sub/NOTES.txt") == "helm" && id_of(langs, "/p/x/_helpers.tpl") == "helm"
-    assert id_of(langs, "/p/other/templates/b.yaml") == "yaml" && id_of(langs, "/p/web/values.yaml") == "yaml"
-    assert id_of(langs, "/p/tsconfig.json") == "jsonc" && id_of(langs, "/p/package.json") == "json" && id_of(langs, "/p/Cargo.lock") == "toml" && id_of(langs, "/p/main.tf") == "terraform"
-}
-
-priv fn id_of(langs: Vec<Lang>, path: str) -> str { match lang_for(langs, path) { .Some(i) => langs[i].id.clone(), .None => "" } }
-
-test "a file without an extension is known by its first line" {
-    let langs = (try parse_languages("[{\"id\":\"python\",\"extensions\":[\"py\"],\"interpreters\":[\"python\",\"uv\"]},{\"id\":\"bash\",\"extensions\":[\"sh\"],\"interpreters\":[\"sh\",\"bash\"]}]")).ok() ?? []
-    let of: fn(Vec<Lang>, str) -> str = { langs, line => match lang_of_line(langs, line) { .Some(i) => langs[i].id.clone(), .None => "" } }
-    assert of(langs, "#!/usr/bin/env python3") == "python" && of(langs, "#!/usr/bin/python3.12 -u") == "python" && of(langs, "#! /bin/sh") == "bash"
-    assert of(langs, "#!/usr/bin/env -S uv run --script") == "python" && of(langs, "#!/usr/bin/perl") == "" && of(langs, "# python") == ""
-    assert learn_script(mut langs, "/p/tools/bq", "#!/usr/bin/env python3") && id_of(langs, "/p/tools/bq") == "python" && id_of(langs, "/p/bq") == ""
-    // Its name comes first.
-    assert !learn_script(mut langs, "/p/a.sh", "#!/usr/bin/env python3") && id_of(langs, "/p/a.sh") == "bash"
+test "a new file saved without an extension gets its language from its first line" {
     let st = opened("#!/usr/bin/env python3\nx = 1\n")
-    st.state.langs = langs
+    st.state.langs = (try parse_languages("[{\"id\":\"python\",\"interpreters\":[\"python\"]}]")).ok() ?? []
     st.state.docs[0].path = "/p/new"
     send(mut st, .Command(.Save))
     assert st.state.docs[0].lang == .Some(0)
@@ -1132,11 +1060,6 @@ test "down goes by rows and keeps its column, and home rows don't stick" {
     assert d.step(Pos { line: 0, col: 3 }, 3, false, 1) == (Pos { line: 0, col: 0 })
 }
 
-test "wide characters take two cells" {
-    assert display_col("日本 x", 7) == 5 && display_col("é1", 2) == 1 && display_col("🚀a", 4) == 2
-    assert byte_col("日本 x", 2) == 3 && byte_col("日本 x", 5) == 7
-}
-
 test "composed text is not in the file until it is done" {
     let st = opened("ab")
     send(mut st, .Compose { text: "に", caret: 3 })
@@ -1335,16 +1258,8 @@ test "what comes packed is unpacked, whichever way" {
     assert (try unpacked(move cut)) is .Err(_)
 }
 
-test "a name is kept once, and found again" {
-    let n = Names.new()
-    for i in 0..500 { assert n.take("name$i") == i.to_u32() }
-    for i in 0..500 { assert n.take("name$i") == i.to_u32() && n.str_at(i.to_u32()) == "name$i" }
-    assert n.len() == 500 && n.find("name77") == .Some(77) && n.find("name500") is .None
-    assert n.find("") is .None && n.take("") == 500 && n.at(500).is_empty() && n.take("after") == 501 && n.str_at(501) == "after"
-}
-
 priv fn some_symbols() -> Batch {
-    let b = Batch {}
+    let b = Batch.new()
     b.open("/p/empty.go")
     b.open("/p/a b.go")
     b.push("Run", .Function, 1, 4)
@@ -1368,7 +1283,7 @@ test "the index keeps each file's symbols and what the project declares" {
     assert x.declares("Run", 2) == 3 && x.declares("push", 2) == 2 && x.declares("Queue.push", 2) == 0 && x.declares("pop", 2) == 0
     let called = x.called("push")
     assert called.contains(x.rows[1].name) && !called.contains(x.rows[0].name)
-    let again = Batch {}
+    let again = Batch.new()
     again.open("/p/a b.go")
     again.push("Stop", .Function, 9, 0)
     x.drop_files(again)
@@ -1383,7 +1298,7 @@ test "remembered symbols come back as they were" {
     put_scan(mut out, "/p/empty.go", Stamp { mtime: 8, size: 0 }, x, 0, 0)
     put_scan(mut out, "/p/a b.go", Stamp { mtime: 7, size: 9 }, x, 0, 2)
     let at: u64 = 0
-    let b = Batch {}
+    let b = Batch.new()
     let .Some((none, s, no)) = take_file(out.view_of(), mut at) else { assert false; return }
     assert none == "/p/empty.go" && no == 0 && s == Stamp { mtime: 8, size: 0 }
     let .Some((path, _, count)) = take_file(out.view_of(), mut at) else { assert false; return }
@@ -1397,7 +1312,7 @@ test "remembered symbols come back as they were" {
     // One that was cut short ends early instead of going wrong.
     for n in 0..out.len() {
         let at: u64 = 0
-        while take_file(out.view_of()[0..n], mut at) is .Some((path, _, count)) { let b = Batch {}; b.open(path); take_rows(out.view_of()[0..n], mut at, count, true, mut b) }
+        while take_file(out.view_of()[0..n], mut at) is .Some((path, _, count)) { let b = Batch.new(); b.open(path); take_rows(out.view_of()[0..n], mut at, count, true, mut b) }
     }
 }
 
@@ -1446,20 +1361,7 @@ test "another tool sets breakpoints and shows where its program stopped" {
     }
 }
 
-test "Markdown is coloured, with its headings as symbols and its fences apart" {
-    let (spans, symbols, fences) = read_prose(["---", "title: x", "---", "# One `two`", "Some `code` and **bold** and a_b_c.", "```Rust ignore", "# not a heading", "```", "## Three ##", "<!-- # no", "-->", "~~~", "open"])
-    assert symbols.map({ s => "${s.at.line} ${s.name}" }) == ["3 One two", "8 Three"]
-    assert fences == [Fence { lang: "yaml", from: 1, to: 2 }, Fence { lang: "rust", from: 6, to: 7 }, Fence { lang: "", from: 12, to: 13 }]
-    let of: fn(Vec<Span>) -> str = { row => std.text.join(row.map({ s => "${s.end}:${s.tok}" }), " ") }
-    assert of(spans[3]) == "11:$T_KEYWORD"
-    assert of(spans[4]) == "5:$T_PLAIN 11:$T_STRING 16:$T_PLAIN 24:$T_CONST 35:$T_PLAIN"
-    // Every byte of a line has a colour, whatever is in it.
-    for text in ["*", "**", "[a](b", "`", "é*é*", "- [ ] é", "\\", "<a", "|a|`|`|", "> 1. x", "[", "http://", "_", ""] {
-        let (rows, _, _) = read_prose([text.clone()])
-        assert (if text.is_empty() { rows[0].is_empty() } else { rows[0][rows[0].len() - 1].end.to_u64() == text.len() })
-    }
-    assert slug("What's new, in `0.2`?") == "whats-new-in-02"
-}
+test "a heading's address" { assert slug("What's new, in `0.2`?") == "whats-new-in-02" }
 
 test "a comment stays with its line, takes rows, and is told with the code" {
     let st = opened("one\ntwo\nthree\nfour\nfive")
@@ -1826,7 +1728,7 @@ test "places to fill in, paths and directives have colours, and a name keeps to 
         let x = Syntax.new("resources")
         let langs = (try parse_languages((try std.sys.Fs.read_text("resources/languages.json")).ok() ?? "")).ok() ?? []
         let index = Index.new()
-        let other = Batch {}
+        let other = Batch.new()
         other.open("a.go")
         other.push(std.bytes.of_str("greet"), .Function, 0, 0)
         index.take(other)
@@ -1901,18 +1803,6 @@ test "text in a review is selected by dragging, copied and commented on" {
     assert text(st.state) == "one\nold"
     send(mut st, .ReviewPress { press: .Up, x: 0.0, y: 0.0 })
     assert !st.state.dragging && lh > 0.0
-}
-
-test "languages accept one server or a list, and overrides replace what they name" {
-    let langs = (try parse_languages("[{\"id\":\"go\",\"lsp\":[[\"langserve\",\"serve\"],[\"gopls\"]]},{\"id\":\"blood\",\"lsp\":[\"blood\",\"lsp\"]}]")).ok() ?? []
-    assert langs.len() == 2
-    assert langs[0].lsp == [["langserve", "serve"], ["gopls"]]
-    assert langs[1].lsp == [["blood", "lsp"]]
-    let _ = try merge_languages(mut langs, "[{\"id\":\"go\",\"lsp\":[\"gopls\"]},{\"id\":\"blood\",\"lsp\":[]},{\"id\":\"zig\",\"extensions\":[\"zig\"],\"lsp\":[\"zls\"]}]")
-    assert langs.len() == 3
-    assert langs[0].lsp == [["gopls"]]
-    assert langs[1].lsp.is_empty()
-    assert langs[2].id == "zig" && langs[2].lsp == [["zls"]]
 }
 
 test "a bundled server is picked locally, and left to PATH on another machine" {
@@ -2262,7 +2152,7 @@ priv fn follow_doc_parity() -> str needs { ts.Sys, std.sys.Fs } {
     let x = Syntax.new("resources")
     let langs = (try parse_languages((try std.sys.Fs.read_text("resources/languages.json")).ok() ?? "")).ok() ?? []
     x.langs = langs.clone()
-    let path = "app/fuzzy.blood"
+    let path = "code/fuzzy.blood"
     let text = (try std.sys.Fs.read_text(path)).ok() ?? ""
     if text.len() < 100 { return "can't read $path" }
     let .Some(l) = lang_for(langs, path) else { return "no lang" }
@@ -2381,33 +2271,6 @@ test "selection highlights hug each line's text plus one cell for a selected new
     assert ho1 <= ho0
 }
 
-test "every bundled theme keeps comments and doc comments legible over selection" {
-    provide { std.sys.Host } {
-        let list = (try std.sys.Fs.list("resources/themes")).ok() ?? []
-        assert list.len() >= 9
-        for f in list {
-            let text = (try std.sys.Fs.read_text("resources/themes/${f.name}")).ok() ?? ""
-            let .Some(t) = (try Theme.parse(f.name, text)).ok() else { continue }
-            assert contrast_ratio(t.bg, t.selection) >= 1.2
-            assert contrast_ratio(t.selection, t.colors[T_COMMENT.to_u64()]) >= 1.85
-            assert contrast_ratio(t.selection, t.colors[T_DOC.to_u64()]) >= 1.85
-            assert contrast_ratio(t.selection, t.colors[T_PLAIN.to_u64()]) >= 3.0
-        }
-    }
-}
-
-test "harsh or translucent external theme selections are softened for comment legibility" {
-    let plist = "<plist><dict><key>DVTSourceTextBackground</key><string>0.121569 0.121569 0.141176 1</string><key>DVTSourceTextSelectionColor</key><string>0.317647 0.356863 0.439216 1</string><key>xcode.syntax.plain</key><string>1 1 1 0.85</string><key>xcode.syntax.comment</key><string>0.423529 0.47451 0.52549 1</string><key>xcode.syntax.comment.doc</key><string>0.423529 0.47451 0.52549 1</string></dict></plist>"
-    let .Some(t) = (try Theme.parse("StockDark", plist)).ok() else { assert false; return }
-    assert contrast_ratio(t.selection, t.colors[T_COMMENT.to_u64()]) >= 2.15
-    assert contrast_ratio(t.selection, t.colors[T_DOC.to_u64()]) >= 2.15
-    assert contrast_ratio(t.bg, t.selection) >= 1.4
-    // Translucent selection is flattened in sRGB to opaque alpha.
-    let alpha_plist = "<plist><dict><key>DVTSourceTextBackground</key><string>0.12 0.12 0.14 1</string><key>DVTSourceTextSelectionColor</key><string>0.2 0.45 0.9 0.35</string><key>xcode.syntax.plain</key><string>1 1 1 1</string><key>xcode.syntax.comment</key><string>0.45 0.5 0.55 1</string><key>xcode.syntax.comment.doc</key><string>0.45 0.5 0.55 1</string></dict></plist>"
-    let .Some(ta) = (try Theme.parse("AlphaDark", alpha_plist)).ok() else { assert false; return }
-    assert ta.selection.a == 1.0 && contrast_ratio(ta.selection, ta.colors[T_COMMENT.to_u64()]) >= 2.0
-}
-
 test "Open Quickly shows open tabs plus paginated workspace files on scroll and query" {
     let st = opened("hello")
     // Populate 95 workspace files (plus a dir and the already-open file).
@@ -2448,7 +2311,7 @@ test "inlay hints load lazily for visible lines, toggle, cycle error levels, and
     let body = ""
     for i in 0..160 { body = "${body}line $i\n" }
     let st = opened(body)
-    st.state.langs = [Lang { id: "python", name: "Python", badge: "Py", extensions: ["py"], filenames: [], grammar: "", query: "", comment: "#", indent: 4, lsp: [["langserve", "serve"]], lsp_id: "python", build: "", run: "", check: "", debug: .None, tint: WHITE, tabs: false }]
+    st.state.langs = [Lang { id: "python", name: "Python", badge: "Py", extensions: ["py"], filenames: [], grammar: "", query: "", comment: "#", indent: 4, lsp: [["langserve", "serve"]], lsp_id: "python", build: "", run: "", check: "", debug: .None, tint: 0xFFFFFF, tabs: false }]
     st.state.docs[0].lang = .Some(0)
     let lang_id = "python"
     while st.next_request(0) is .Some(_) {}

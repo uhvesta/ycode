@@ -1,0 +1,70 @@
+/// A theme's colours as the window library takes them.
+namespace ycode
+
+pub struct Inks {
+    pub name: str
+    pub bg: ui.Color
+    pub line: ui.Color
+    pub selection: ui.Color
+    pub cursor: ui.Color
+    pub colors: Vec<ui.Color>
+    pub bold: Vec<bool>
+    pub dark: bool
+}
+
+pub fn Inks.of(t: Theme) -> Inks {
+    let c: fn(u32) -> ui.Color = { rgb => ui.Color.from_rgb(rgb, 1.0) }
+    let colors: Vec<ui.Color> = Vec.with_capacity(t.colors.len())
+    for rgb in t.colors { colors.push(c(rgb)) }
+    Inks { name: t.name.clone(), bg: c(t.bg), line: c(t.line), selection: c(t.selection), cursor: c(t.cursor), colors, bold: t.bold.clone(), dark: t.dark }
+}
+
+/// `over` laid on `base` at `share`, mixed in sRGB as Core Graphics does. The renderer blends in
+/// linear light, where a faint white comes out far too bright.
+pub fn tint(base: ui.Color, over: ui.Color, share: f32) -> ui.Color { ui.Color.mix_srgb(base, over, share) }
+
+/// The colours around the editor. They follow the theme's lightness, as Xcode's windows follow
+/// the system appearance.
+@derive(Copy)
+pub struct Chrome {
+    pub toolbar: ui.Color
+    pub sidebar: ui.Color
+    pub bar: ui.Color
+    pub panel: ui.Color
+    pub line: ui.Color
+    pub text: ui.Color
+    pub dim: ui.Color
+    pub faint: ui.Color
+    pub accent: ui.Color
+    pub row: ui.Color
+    pub pill: ui.Color
+    pub hover: ui.Color
+    pub popup: ui.Color
+    pub popup_line: ui.Color
+    pub error: ui.Color
+    pub warning: ui.Color
+    pub ok: ui.Color
+    pub folder: ui.Color
+    /// What another tool put there.
+    pub agent: ui.Color
+}
+
+pub fn Chrome.of(dark: bool) -> Chrome {
+    let c: fn(u32) -> ui.Color = { rgb => ui.Color.from_rgb(rgb, 1.0) }
+    if dark {
+        return Chrome {
+            toolbar: c(0x37363A), sidebar: c(0x2A292D), bar: c(0x2C2B30), panel: c(0x252428), line: c(0x111114),
+            text: c(0xDFDFE0), dim: c(0x9A999D), faint: c(0x6A696D), accent: c(0x0A84FF), row: c(0x0059D1),
+            pill: c(0x47464B), hover: c(0x414045),
+            popup: c(0x323136), popup_line: c(0x55545A), error: c(0xFF5F57), warning: c(0xF5C543), ok: c(0x32D74B),
+            folder: c(0x5AA7E8), agent: c(0xAF52DE),
+        }
+    }
+    Chrome {
+        toolbar: c(0xF6F5F7), sidebar: c(0xE9E8EB), bar: c(0xF0EFF1), panel: c(0xF6F6F7), line: c(0xD2D1D4),
+        text: c(0x262626), dim: c(0x6E6D72), faint: c(0xA3A2A7), accent: c(0x007AFF), row: c(0x0063E1),
+        pill: c(0xE4E3E7), hover: c(0xDFDEE2),
+        popup: c(0xF5F4F6), popup_line: c(0xC4C3C7), error: c(0xE0383E), warning: c(0xE2A400), ok: c(0x28A745),
+        folder: c(0x3D9BE9), agent: c(0x9B4DCA),
+    }
+}

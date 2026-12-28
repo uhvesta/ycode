@@ -2,21 +2,6 @@
 /// are other people's (dlv, debugpy, lldb-dap, gdb), named in `languages.json`.
 namespace ycode
 
-/// How a language's programs are debugged.
-@derive(Eq, Show)
-pub struct Debugging {
-    /// A shell command that builds what will be debugged, or "".
-    pub prepare: str
-    /// The adapters to try, in order.
-    pub adapters: Vec<Vec<str>>
-    /// What an adapter that talks over a socket prints before its address, or "".
-    pub listens: str
-    /// The file that names the project's program, or "".
-    pub manifest: str
-    /// The arguments of the `launch` request, as JSON.
-    pub launch: str
-}
-
 @derive(Copy, Eq, Show)
 pub enum Step { Continue, Pause, Over, Into, Out }
 
@@ -361,7 +346,7 @@ pub fn plain_name(name: str) -> str {
 pub fn manifest_name(text: str) -> str {
     for raw in text.split("\n") {
         let line = raw.trim().clone()
-        if !line.starts_with("name") || line.len() < 6 || word_byte(line.byte(4)) { continue }
+        if !line.starts_with("name") || line.len() < 6 || is_word(line.byte(4)) { continue }
         let part = line.split("\"")
         if part.len() >= 3 { return part[1].clone() }
     }

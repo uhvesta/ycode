@@ -1,0 +1,11 @@
+/// Code as text and what is known of it: lines and places in them, words, colours, themes, languages
+/// and symbols. It draws nothing and reaches for nothing, so any app can use it.
+Package {
+    name: "ycode.code"
+    version: "0.1.0"
+    caps: []
+    test_caps: [.Env, .Fs]
+    deps: [
+        Dep { name: "color", source: .Blood }
+    ]
+}

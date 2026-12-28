@@ -33,7 +33,7 @@ pub struct Buffer {
     priv undo: Vec<Change> = []
     priv redo: Vec<Change> = []
     /// The display column that up and down try to return to.
-    priv goal: Option<u64> = .None
+    pub goal: Option<u64> = .None
 }
 
 pub const TAB: u64 = 4

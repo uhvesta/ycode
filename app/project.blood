@@ -255,8 +255,8 @@ pub fn find_resources() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.
 }
 
 /// Every `.xccolortheme` in the app's folder, Xcode's own, and the user's.
-pub fn read_themes(resources: str, mut problems: Vec<str>) -> Vec<Theme> needs { std.sys.Env, std.sys.Fs } {
-    let out: Vec<Theme> = []
+pub fn read_themes(resources: str, mut problems: Vec<str>) -> Vec<Inks> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<Inks> = []
     let home = std.sys.Env.var("HOME") ?? ""
     for dir in ["$resources/themes", "$home/Library/Developer/Xcode/UserData/FontAndColorThemes", "$home/.config/ycode/themes"] {
         let list = (try std.sys.Fs.list(dir)).ok() ?? []
@@ -268,7 +268,7 @@ pub fn read_themes(resources: str, mut problems: Vec<str>) -> Vec<Theme> needs {
             match try Theme.parse(name, text) {
                 .Ok(t) => {
                     out.retain { old => old.name != t.name }
-                    out.push(move t)
+                    out.push(Inks.of(t))
                 }
                 .Err(_) => problems.push("$name: not a theme")
             }

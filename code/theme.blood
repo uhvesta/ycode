@@ -1,0 +1,151 @@
+/// Editor themes, read from Xcode's own `.xccolortheme` files.
+namespace ycode
+
+
+/// The `xcode.syntax.*` key behind each token class before [[T_QUIET]], in order.
+priv const SYNTAX_KEYS: [str; 22] = [
+    "plain", "comment", "comment.doc", "string", "character", "number", "keyword", "preprocessor", "url", "attribute",
+    "declaration.type", "declaration.other", "identifier.type", "identifier.type.system", "identifier.function",
+    "identifier.function.system", "identifier.constant", "identifier.constant.system", "identifier.variable",
+    "identifier.variable.system", "identifier.macro", "mark",
+]
+
+/// Colours are `0xRRGGBB`, and lie flat on the background: what is translucent in the file is mixed with it.
+pub struct Theme {
+    pub name: str
+    pub bg: u32
+    /// The line that the caret is on.
+    pub line: u32
+    pub selection: u32
+    pub cursor: u32
+    pub invisibles: u32
+    /// By `T_PLAIN` and those after it.
+    pub colors: Vec<u32>
+    pub bold: Vec<bool>
+    pub dark: bool
+}
+
+/// The file has no background or no plain-text colour.
+@derive(Eq, Show)
+pub struct NotATheme { pub name: str }
+
+/// Reads four floats, `r g b a`, in sRGB. Returns the colour and how much it covers.
+priv fn parse_color(s: str) -> Option<(u32, f32)> {
+    let parts: Vec<f64> = []
+    for word in s.split(" ") {
+        if word.is_empty() { continue }
+        let .Some(x) = (try std.num.parse_f64(word)).ok() else { return .None }
+        parts.push(x)
+    }
+    if parts.len() != 4 { return .None }
+    let rgb: u32 = 0
+    for i in 0..3 { rgb = rgb << 8 | (parts[i].clamp(0.0, 1.0) * 255.0 + 0.5).to_u32() }
+    .Some((rgb, parts[3].to_f32()))
+}
+
+/// Every `<key>..</key>` that a `<string>..</string>` follows. A theme has no repeated keys
+/// except fonts, which reuse the syntax keys and hold no colour.
+priv fn plist_pairs(text: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let at: u64 = 0
+    loop {
+        let .Some(k) = (try text.find_from("<key>", at)).ok() else { break }
+        let .Some(k_end) = (try text.find_from("</key>", k)).ok() else { break }
+        at = k_end + 6
+        let next: u64 = text.skip_bytes(at, { b => b == ' ' || b == '\n' || b == '\t' || b == '\r' })
+        if !text.matches_at(next, "<string>") { continue }
+        let .Some(v_end) = (try text.find_from("</string>", next)).ok() else { break }
+        out.push((text[k + 5..k_end].clone(), text[next + 8..v_end].clone()))
+        at = v_end
+    }
+    out
+}
+
+pub fn Theme.parse(name: str, text: str) -> Theme fails { NotATheme } {
+    let gray: u32 = 0x808080
+    let t = Theme {
+        name: name.clone(), bg: gray, line: gray, selection: gray, cursor: gray, invisibles: gray,
+        colors: Vec.filled(TOKENS, gray), bold: Vec.filled(TOKENS, false), dark: true,
+    }
+    // How much of each colour covers what is under it.
+    let covers: Vec<f32> = Vec.filled(TOKENS, 1.0)
+    let (line, selection, cursor, invisibles): (f32, f32, f32, f32) = (1.0, 1.0, 1.0, 1.0)
+    let has_bg = false
+    let has_plain = false
+    for (key, value) in plist_pairs(text) {
+        let color = parse_color(value)
+        if key.starts_with("xcode.syntax.") {
+            for i in 0..SYNTAX_KEYS.len() {
+                if key[13..] != SYNTAX_KEYS[i] { continue }
+                match color {
+                    .Some((rgb, a)) => {
+                        t.colors[i] = rgb
+                        covers[i] = a
+                        if i == 0 { has_plain = true }
+                    }
+                    .None => t.bold[i] = value.contains("Bold") || value.contains("Semibold") || value.contains("Heavy")
+                }
+            }
+            continue
+        }
+        let .Some((rgb, a)) = color else { continue }
+        if key == "DVTSourceTextBackground" {
+            t.bg = rgb
+            t.dark = linear(rgb).relative_luminance() < 0.35
+            has_bg = true
+        } else if key == "DVTSourceTextCurrentLineHighlightColor" {
+            t.line = rgb
+            line = a
+        } else if key == "DVTSourceTextSelectionColor" {
+            t.selection = rgb
+            selection = a
+        } else if key == "DVTSourceTextInsertionPointColor" {
+            t.cursor = rgb
+            cursor = a
+        } else if key == "DVTSourceTextInvisiblesColor" {
+            t.invisibles = rgb
+            invisibles = a
+        }
+    }
+    // Flattened here, since a renderer would blend a translucent colour in linear light.
+    t.line = blend(t.bg, t.line, line)
+    t.selection = blend(t.bg, t.selection, selection)
+    t.cursor = blend(t.bg, t.cursor, cursor)
+    t.invisibles = blend(t.bg, t.invisibles, invisibles)
+    for i in 0..TOKENS { t.colors[i] = blend(t.bg, t.colors[i], covers[i]) }
+    t.selection = legible_selection(t.bg, t.selection, t.colors[T_COMMENT.to_u64()], t.colors[T_DOC.to_u64()])
+    // Between plain text and a comment. A theme that sets marks apart has such a colour already.
+    let mark = t.colors[T_MARK.to_u64()]
+    t.colors[T_QUIET.to_u64()] = if mark != t.colors[T_COMMENT.to_u64()] && mark != gray { mark } else { blend(t.bg, t.colors[T_PLAIN.to_u64()], 0.7) }
+    if !has_bg || !has_plain { fail NotATheme { name: name.clone() } }
+    t
+}
+
+priv fn linear(rgb: u32) -> color.Rgb { color.Rgb.from_srgb_u8((rgb >> 16 & 255).to_u8(), (rgb >> 8 & 255).to_u8(), (rgb & 255).to_u8()) }
+
+/// How far apart two colours are to the eye, from 1 to 21 (WCAG 2.1).
+pub fn contrast(a: u32, b: u32) -> f64 { color.contrast_ratio(linear(a), linear(b)) }
+
+/// `over` laid on `base` at `share`, mixed in sRGB as Core Graphics does.
+pub fn blend(base: u32, over: u32, share: f32) -> u32 {
+    let t = share.clamp(0.0, 1.0)
+    let out: u32 = 0
+    for at in [16u32, 8, 0] { out = out << 8 | ((base >> at & 255).to_f32() * (1.0 - t) + (over >> at & 255).to_f32() * t + 0.5).to_u32() }
+    out
+}
+
+/// Softens a harsh selection colour toward `bg` when it would wash out comments or doc comments
+/// (common in stock Xcode dark themes imported from disk).
+priv fn legible_selection(bg: u32, sel: u32, comment: u32, doc: u32) -> u32 {
+    let worst: fn(u32, u32, u32) -> f64 = { under, a, b => std.num.min(contrast(under, a), contrast(under, b)) }
+    let base = worst(bg, comment, doc)
+    let want = std.num.min(2.2, base * 0.72)
+    if worst(sel, comment, doc) >= want || base <= 1.2 { return sel }
+    let lo: f32 = 0.45
+    let hi: f32 = 1.0
+    for _ in 0..8 {
+        let mid = (lo + hi) * 0.5
+        if worst(blend(bg, sel, mid), comment, doc) >= want { lo = mid } else { hi = mid }
+    }
+    blend(bg, sel, lo)
+}

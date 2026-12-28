@@ -65,6 +65,8 @@ pub struct Batch {
     priv text: Vec<u8> = []
 }
 
+pub fn Batch.new() -> Batch { Batch {} }
+
 /// `end` is where its name ends in the batch's text.
 @derive(Copy, Eq, Show)
 priv struct Found { end: u32, line: u32, col: u16, kind: Kind }

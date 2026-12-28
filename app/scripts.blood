@@ -1,0 +1,15 @@
+namespace ycode
+
+/// Reads how the files start that have no extension, of those in `paths`.
+pub fn find_scripts(mut langs: Vec<Lang>, paths: Vec<str>) needs { std.sys.Fs } {
+    let left: u64 = 2000
+    for path in paths {
+        if base_name(path).contains(".") || lang_for(langs, path) is .Some(_) { continue }
+        if left == 0 { return }
+        left -= 1
+        let head = std.bytes.Bytes.new()
+        if (try std.sys.Fs.open(path, .ReadNonBlock)).ok() is .Some(fd) { let _ = try std.sys.Fs.read_at(fd, 0, 128, mut head); let _ = try std.sys.Fs.close(move fd) }
+        if head.len() < 3 || head.view_of()[0] != '#' || head.view_of()[1] != '!' { continue }
+        let _ = learn_script(mut langs, path, std.text.from_utf8_lossy(head.view_of()).split("\n")[0])
+    }
+}

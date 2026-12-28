@@ -1,27 +1,6 @@
 /// The app's state, the actions that change it, and the requests a reducer can make.
 namespace ycode
 
-/// Bytes `start..end` of a line, drawn in one colour.
-@derive(Copy, Eq, Show)
-pub struct Span { pub start: u32, pub end: u32, pub tok: u8 }
-
-/// What a symbol is; it picks the badge beside its name.
-@derive(Copy, Eq, Show)
-pub enum Kind { Struct, Class, Enum, Protocol, Type, Extension, Function, Method, Property, Case, Constant, Target, Keyword, Text, Module, File }
-
-@derive(Eq, Show)
-pub struct Symbol { pub name: str, pub kind: Kind, pub at: ycode.Pos }
-
-@derive(Copy, Eq, Show)
-pub enum Severity { Error, Warning, Note }
-
-@derive(Eq, Show)
-pub struct Diagnostic { pub from: ycode.Pos, pub to: ycode.Pos, pub severity: Severity, pub message: str }
-
-/// One inline hint from a language server (e.g. possible exceptions/errors, inferred types, parameter names).
-@derive(Eq, Show)
-pub struct InlayHint { pub pos: ycode.Pos, pub label: str, pub tooltip: str = "", pub kind: u8 = 0, pub pad_left: bool = false, pub pad_right: bool = false }
-
 pub struct Doc {
     pub path: str
     pub name: str
@@ -263,7 +242,7 @@ pub struct State {
     pub top: str = ""
     pub project: str
     pub branch: str = ""
-    pub themes: Vec<ycode.Theme>
+    pub themes: Vec<Inks>
     pub theme: u64 = 0
     pub langs: Vec<ycode.Lang>
     pub keymap: Vec<ycode.Binding>
@@ -737,22 +716,9 @@ pub enum Request {
     Ask { path: str, from: u64, to: u64, text: str }
 }
 
-/// Changes what an option holds, where it lies.
-pub fn change<T: std.Storable>(mut o: Option<T>, f: (mut T) -> ()) {
-    let taken = std.mem.replace(mut o, .None)
-    match move taken {
-        .Some(held) => {
-            let x = move held
-            f(mut x)
-            o = .Some(move x)
-        }
-        .None => ()
-    }
-}
-
 pub fn State.doc(s: State) -> Option<view Doc> { s.docs.get_view(s.active) }
 
-pub fn State.colors(s: State) -> view ycode.Theme { s.themes[s.theme] }
+pub fn State.colors(s: State) -> view Inks { s.themes[s.theme] }
 
 pub fn State.find_doc(s: State, path: str) -> Option<u64> { s.docs.find_index({ d => d.path == path }) }
 
