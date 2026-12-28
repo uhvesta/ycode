@@ -1,7 +1,7 @@
 /// Code as text and what is known of it: lines and places in them, words, colours, themes, languages
 /// and symbols. It draws nothing and reaches for nothing, so any app can use it.
 Package {
-    name: "ycode.code"
+    name: "ycode"
     version: "0.1.0"
     caps: []
     test_caps: [.Env, .Fs]

@@ -246,7 +246,7 @@ The editor is also a C library with a Rust crate around it: see [`embed/`](embed
   `TestStore`/`Probe`, and deterministic state-machine fuzzing (`explore`).
 - [`ts-blood`](https://github.com/uhvesta/ts-blood) binds the tree-sitter runtime (MIT) and loads grammars at run time.
 - `code/` is code as text and what is known of it: lines and places, words, colours, themes, languages and
-  symbols. It has no window, no files and no C, so other apps use it too, as the package `ycode.code`.
+  symbols. It has no window, no files and no C, so other apps use it too, as the package `ycode`.
 - `app/` is the editor. `reduce.blood` holds all behaviour and does no I/O; it queues `Request`s that the
   driver in `main.blood` performs. Views only read `State`.
 
