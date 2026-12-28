@@ -6,6 +6,9 @@ priv struct Timing { name: str, reduce: Vec<u64> = [], work: Vec<u64> = [], buil
 
 priv fn tenths(ns: u64) -> str { let t = (ns + 50_000) / 100_000; "${t / 10}.${t % 10}" }
 
+/// The same to a thousandth, for what takes less than a tenth of a millisecond.
+priv fn fine(ns: u64) -> str { let t = (ns + 500) / 1000; "${t / 1000}.${pad("${t % 1000}", 3, true).replace(" ", "0")}" }
+
 /// The value that `share` percent of `list` is at or under.
 priv fn at_share(list: Vec<u64>, share: u64) -> u64 {
     let sorted = list.clone()
@@ -20,7 +23,8 @@ priv fn pad(text: str, to: u64, left: bool) -> str {
 
 priv fn Timing.line(t: Timing) -> str {
     let cells: Vec<str> = [pad(t.name, 26, false)]
-    for v in [at_share(t.reduce, 50), at_share(t.work, 50), at_share(t.build, 50), at_share(t.cpu, 100), at_share(t.draw, 50), at_share(t.all, 50), at_share(t.all, 95), at_share(t.all, 100)] { cells.push(pad(tenths(v), 8, true)) }
+    for v in [at_share(t.reduce, 50), at_share(t.work, 50), at_share(t.build, 50), at_share(t.cpu, 100)] { cells.push(pad(fine(v), 8, true)) }
+    for v in [at_share(t.draw, 50), at_share(t.all, 50), at_share(t.all, 95), at_share(t.all, 100)] { cells.push(pad(tenths(v), 8, true)) }
     cells.push(pad("${at_share(t.taken, 50)}", 9, true))
     std.text.join(cells, "")
 }
