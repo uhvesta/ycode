@@ -42,16 +42,18 @@ test "Open Quickly's quick checks agree with the matcher" {
     }
 }
 
-test "every theme has a quiet colour between plain text and its background" {
+test "the bundled themes are those of the files" {
     provide { std.sys.Host } {
-        let list = (try std.sys.Fs.list("resources/themes")).ok() ?? []
-        assert list.len() > 5
-        for f in list {
-            let text = (try std.sys.Fs.read_text("resources/themes/${f.name}")).ok() ?? ""
-            let .Some(t) = (try Theme.parse(f.name, text)).ok() else { continue }
-            let quiet = t.colors[T_QUIET.to_u64()]
-            assert quiet != t.colors[T_PLAIN.to_u64()] && quiet != t.bg && !t.bold[T_QUIET.to_u64()]
-        }
+        let list = (try std.sys.Fs.list("code/themes")).ok() ?? []
+        assert list.len() == BUNDLED_THEMES.len() && bundled_themes().len() == BUNDLED_THEMES.len()
+        for (name, text) in BUNDLED_THEMES { assert (try std.sys.Fs.read_text("code/themes/$name.xccolortheme")).ok() == .Some(text.clone()) } // or else run scripts/themes.sh
+    }
+}
+
+test "every theme has a quiet colour between plain text and its background" {
+    for t in bundled_themes() {
+        let quiet = t.colors[T_QUIET.to_u64()]
+        assert quiet != t.colors[T_PLAIN.to_u64()] && quiet != t.bg && !t.bold[T_QUIET.to_u64()]
     }
 }
 
@@ -89,17 +91,11 @@ test "languages accept one server or a list, and overrides replace what they nam
 }
 
 test "every bundled theme keeps comments and doc comments legible over selection" {
-    provide { std.sys.Host } {
-        let list = (try std.sys.Fs.list("resources/themes")).ok() ?? []
-        assert list.len() >= 9
-        for f in list {
-            let text = (try std.sys.Fs.read_text("resources/themes/${f.name}")).ok() ?? ""
-            let .Some(t) = (try Theme.parse(f.name, text)).ok() else { continue }
-            assert contrast(t.bg, t.selection) >= 1.2
-            assert contrast(t.selection, t.colors[T_COMMENT.to_u64()]) >= 1.85
-            assert contrast(t.selection, t.colors[T_DOC.to_u64()]) >= 1.85
-            assert contrast(t.selection, t.colors[T_PLAIN.to_u64()]) >= 3.0
-        }
+    for t in bundled_themes() {
+        assert contrast(t.bg, t.selection) >= 1.2
+        assert contrast(t.selection, t.colors[T_COMMENT.to_u64()]) >= 1.85
+        assert contrast(t.selection, t.colors[T_DOC.to_u64()]) >= 1.85
+        assert contrast(t.selection, t.colors[T_PLAIN.to_u64()]) >= 3.0
     }
 }
 

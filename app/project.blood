@@ -254,11 +254,12 @@ pub fn find_resources() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.
     .None
 }
 
-/// Every `.xccolortheme` in the app's folder, Xcode's own, and the user's.
-pub fn read_themes(resources: str, mut problems: Vec<str>) -> Vec<Inks> needs { std.sys.Env, std.sys.Fs } {
+/// The themes that come with the app, Xcode's own, and every `.xccolortheme` of the user's.
+pub fn read_themes(mut problems: Vec<str>) -> Vec<Inks> needs { std.sys.Env, std.sys.Fs } {
     let out: Vec<Inks> = []
+    for t in bundled_themes() { out.push(Inks.of(t)) }
     let home = std.sys.Env.var("HOME") ?? ""
-    for dir in ["$resources/themes", "$home/Library/Developer/Xcode/UserData/FontAndColorThemes", "$home/.config/ycode/themes"] {
+    for dir in ["$home/Library/Developer/Xcode/UserData/FontAndColorThemes", "$home/.config/ycode/themes"] {
         let list = (try std.sys.Fs.list(dir)).ok() ?? []
         list.sort_by { a, b => a.name.cmp(b.name) }
         for e in list {

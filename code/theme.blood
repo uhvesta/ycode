@@ -121,6 +121,13 @@ pub fn Theme.parse(name: str, text: str) -> Theme fails { NotATheme } {
     t
 }
 
+/// Those of [[BUNDLED_THEMES]], ready to use.
+pub fn bundled_themes() -> Vec<Theme> {
+    let out: Vec<Theme> = []
+    for (name, text) in BUNDLED_THEMES { if (try Theme.parse(name, text)).ok() is .Some(t) { out.push(move t) } }
+    out
+}
+
 priv fn linear(rgb: u32) -> color.Rgb { color.Rgb.from_srgb_u8((rgb >> 16 & 255).to_u8(), (rgb >> 8 & 255).to_u8(), (rgb & 255).to_u8()) }
 
 /// How far apart two colours are to the eye, from 1 to 21 (WCAG 2.1).

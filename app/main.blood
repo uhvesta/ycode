@@ -150,8 +150,7 @@ pub fn prepare(o: Options) -> Driver needs { std.sys.Clock, ts.Sys, std.sys.Fs, 
             .Err(e) => problems.push("$path: $e")
         }
     }
-    let themes = read_themes(resources, mut problems)
-    if themes.is_empty() { fail NotReady.Because("no themes in $resources/themes") }
+    let themes = read_themes(mut problems)
     let root = (try std.sys.Fs.resolve(o.project)).ok() ?? o.project.clone()
     let state = State {
         project: base_name(root), branch: read_branch(root), theme: themes.find_index({ t => t.name == o.theme }) ?? 0, themes, langs, keymap,
