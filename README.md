@@ -33,10 +33,9 @@ that version instead. The tap takes the change from a deploy key in the secret `
 
 ## Build and run
 
-You need Blood 0.0.23 for ycode, Blood 0.0.25 for langserve, a C compiler, `curl` and, for Blood's own grammar, `npx`.
+You need Blood 0.0.25, a C compiler, `curl` and, for Blood's own grammar, `npx`.
 
 ```bash
-blood toolchain install 0.0.25
 scripts/grammars.sh
 scripts/langserve.sh
 scripts/there.sh   # only for projects on other machines
@@ -52,7 +51,7 @@ cd app && blood build -o ../build/ycode && cd ..
 
 It finds `resources/` beside `build/`; elsewhere, set `YCODE_RESOURCES`.
 
-**Linux.** The `ui` 0.0.23 package holds inline assembly that `blood build` tells clang to refuse. Until
+**Linux.** The `ui` package holds inline assembly that `blood build` tells clang to refuse. Until
 the next release, build with clang 19 and `export BLOOD_CC=$PWD/scripts/cc`, which drops that flag.
 
 **macOS.** The app for Apple silicon is built and tested on Linux, then installed with Homebrew and

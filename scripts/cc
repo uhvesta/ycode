@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The C compiler for Blood on Linux: BLOOD_CC=$PWD/scripts/cc.
 #
-# The ui 0.0.23 package holds inline assembly, which Blood has clang refuse; that flag is dropped.
+# The ui package holds inline assembly, which Blood has clang refuse; that flag is dropped.
 # Code for a Mac is built against the SDK in $MACOS_SDK, which scripts/mac-sdk.sh fetches.
 args=() lld= link=1
 for a in "$@"; do

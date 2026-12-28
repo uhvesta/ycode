@@ -1,6 +1,6 @@
 Workspace {
     members: ["app", "embed", "hold", "there"]
-    toolchain: "0.0.23"
+    toolchain: "0.0.25"
     // `ui.terminal` can also show a terminal over a WebSocket, which nothing here asks it to.
     grants: [
         Grant { via: ["ui.terminal", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
