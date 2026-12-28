@@ -1571,8 +1571,7 @@ priv fn completed(mut s: State, path: str, at: Pos, move items: Vec<Item>) {
     if s.active >= s.docs.len() || s.docs[s.active].path != path || !(s.focus is .Editor) { return }
     let line = at.line
     if s.docs[s.active].buffer.cursor.line != line || items.is_empty() { return }
-    let col = at.col
-    while col > 0 && is_word(s.docs[s.active].buffer.lines[line].byte(col - 1)) { col -= 1 }
+    let (col, _) = word_around(s.docs[s.active].buffer.lines[line], at.col)
     s.completion = .Some(Completion { path: path.clone(), from: Pos { line, col }, all: move items })
     narrow(mut s)
 }

@@ -1405,18 +1405,13 @@ priv fn Driver.all_by_name(d: Driver, path: str, at: Pos) -> Vec<(str, Pos)> {
 priv fn Driver.all_named(d: Driver, path: str, lines: Vec<str>, at: Pos) -> Vec<(str, Pos)> {
     let out: Vec<(str, Pos)> = []
     let line = lines[at.line].clone()
-    let from = at
-    let to = at
-    while from.col > 0 && is_word(line.byte(from.col - 1)) { from.col -= 1 }
-    while to.col < line.len() && is_word(line.byte(to.col)) { to.col += 1 }
-    let word = line[from.col..to.col].clone()
+    let (from, to) = word_around(line, at.col)
+    let word = line[from..to].clone()
     if word.is_empty() { return out }
     let dotted = ".$word"
     // `errors.New` of an imported package isn't the project's own `New`.
-    if from.col > 1 && line.byte(from.col - 1) == '.' {
-        let start = from.col - 1
-        while start > 0 && is_word(line.byte(start - 1)) { start -= 1 }
-        let owner = line[start..from.col - 1].clone()
+    if from > 1 && line.byte(from - 1) == '.' {
+        let owner = line[word_around(line, from - 1).0..from - 1].clone()
         if !owner.is_empty() && imports(lines, owner) {
             let index = d.store.state.index
             if index.names.find(word) is .Some(name) {

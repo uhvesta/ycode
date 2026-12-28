@@ -865,16 +865,8 @@ pub fn State.visible_entry_count(s: State) -> u64 {
         }
         return n
     }
-    let closed: Option<u64> = .None
-    for i in 0..s.entries.len() {
-        let depth = s.entries[i].depth
-        if closed is .Some(at) {
-            if depth > at { continue }
-            closed = .None
-        }
-        n += 1
-        if s.entries[i].is_dir && !s.entries[i].open { closed = .Some(depth) }
-    }
+    let folds = Folds.new()
+    for i in 0..s.entries.len() { if folds.shows(s.entries[i].depth, s.entries[i].open || !s.entries[i].is_dir) { n += 1 } }
     n
 }
 
@@ -887,16 +879,8 @@ pub fn State.visible_entries(s: State) -> Vec<u64> {
         }
         return out
     }
-    let closed: Option<u64> = .None
-    for i in 0..s.entries.len() {
-        let depth = s.entries[i].depth
-        if closed is .Some(at) {
-            if depth > at { continue }
-            closed = .None
-        }
-        out.push(i)
-        if s.entries[i].is_dir && !s.entries[i].open { closed = .Some(depth) }
-    }
+    let folds = Folds.new()
+    for i in 0..s.entries.len() { if folds.shows(s.entries[i].depth, s.entries[i].open || !s.entries[i].is_dir) { out.push(i) } }
     out
 }
 
@@ -1014,11 +998,7 @@ pub fn folder_of(path: str) -> str { match (try path.rfind("/")).ok() { .Some(i)
 /// The rows of the variables that show: those with every one above them open.
 pub fn Session.visible(k: Session) -> Vec<u64> {
     let out: Vec<u64> = []
-    let closed: Option<u64> = .None
-    for i in 0..k.variables.len() {
-        if closed is .Some(at) { if k.variables[i].depth > at { continue }; closed = .None }
-        out.push(i)
-        if !k.variables[i].open { closed = .Some(k.variables[i].depth) }
-    }
+    let folds = Folds.new()
+    for i in 0..k.variables.len() { if folds.shows(k.variables[i].depth, k.variables[i].open) { out.push(i) } }
     out
 }

@@ -243,12 +243,7 @@ pub fn peek_card(s: State, c: Chrome, p: Peek, mut v: ui.View<Action>) {
                         let a = display_col(k.text, k.at.col)
                         fill(mut v, PEEK_CODE + a.to_f32() * cell - 2.0, y + 1.0, (display_col(k.text, k.to) - a).to_f32() * cell + 4.0, lh - 2.0, c.accent.with_alpha(0.28), 4.0)
                     }
-                    if p.lines[i].spans.is_empty() { run(mut v, PEEK_CODE, y, lh, cell, see, 0, p.lines[i].text, t.colors[T_PLAIN], ink(s.font_size, ui.FACE_MONO)) }
-                    for sp in p.lines[i].spans {
-                        let from = sp.start.to_u64()
-                        let tok = sp.tok.to_u64()
-                        run(mut v, PEEK_CODE, y, lh, cell, see, display_col(p.lines[i].text, from), p.lines[i].text[from..sp.end.to_u64()].clone(), t.colors[tok], ink(s.font_size, if t.bold[tok] { FACE_CODE_BOLD } else { ui.FACE_MONO }))
-                    }
+                    run_code(mut v, PEEK_CODE, y, lh, cell, see, p.lines[i].text, p.lines[i].spans, t, s.font_size)
                 }
                 v.spacer("fill", .Fill, .Fill)
             }
@@ -341,12 +336,7 @@ pub fn quick_help(s: State, c: Chrome, help: Help, mut v: ui.View<Action>) {
                 let cell = 12.0 * s.advance
                 let t = s.colors()
                 let shown = Window { from: 0, to: ((w - 28.0) / cell).to_u64() }
-                if rows[i].spans.is_empty() { run(mut v, 16.0, y, row, cell, shown, 0, rows[i].text, c.text, code) }
-                for sp in rows[i].spans {
-                    let from = sp.start.to_u64()
-                    let tok = sp.tok.to_u64()
-                    run(mut v, 16.0, y, row, cell, shown, display_col(rows[i].text, from), rows[i].text[from..sp.end.to_u64()].clone(), t.colors[tok], if t.bold[tok] { ink(12.0, FACE_CODE_BOLD) } else { code })
-                }
+                run_code(mut v, 16.0, y, row, cell, shown, rows[i].text, rows[i].spans, t, 12.0)
             }
             if foot > 0.0 {
                 rule(mut v, s, 0.0, h - foot, w, 0.5, c.popup_line)

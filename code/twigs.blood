@@ -1,6 +1,23 @@
 /// The tree of the files that a patch changes: folders, their files, and the changes in each.
 namespace ycode
 
+/// Goes down the rows of a tree, each below the one it is in and one deeper, and tells which show.
+@derive(Copy)
+pub struct Folds { priv closed: Option<u64> = .None }
+
+pub fn Folds.new() -> Folds { Folds {} }
+
+/// Whether the next row shows: all that it is in are open. `open` is false if it hides what is in it.
+@inline
+pub fn Folds.shows(mut f: Folds, depth: u64, open: bool) -> bool {
+    if f.closed is .Some(at) {
+        if depth > at { return false }
+        f.closed = .None
+    }
+    if !open { f.closed = .Some(depth) }
+    true
+}
+
 @derive(Copy, Eq, Show)
 pub enum Leaf {
     /// The pull requests' heading, one of them, and what shows the closed ones.

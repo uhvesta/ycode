@@ -572,8 +572,9 @@ pub fn press_page(mut s: State, press: Press, x: f32, y: f32, mut fx: tca.Effect
             s.dragging = true
             let (from, to) = (spot.1, spot.1)
             if clicks == 2 {
-                while from > 0 && is_word(text[from - 1]) { from -= 1 }
-                while to < text.len() && is_word(text[to]) { to += 1 }
+                let word = word_around(text, from)
+                from = word.0
+                to = word.1
             } else if clicks > 2 {
                 while from > 0 && !(code && text[from - 1] == '\n') { from -= 1 }
                 while to < text.len() && !(code && text[to] == '\n') { to += 1 }

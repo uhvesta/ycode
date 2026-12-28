@@ -126,18 +126,13 @@ priv fn project_tree(s: State, c: Chrome, mut v: ui.View<Action>) {
         }
         if s.filter.is_empty() {
             // Stream visible rows in `from..to` directly with zero Vec allocation.
-            let closed: Option<u64> = .None
+            let folds = Folds.new()
             let vis: u64 = 0
             for i in 0..s.entries.len() {
-                let depth = s.entries[i].depth
-                if closed is .Some(at) {
-                    if depth > at { continue }
-                    closed = .None
-                }
+                if !folds.shows(s.entries[i].depth, s.entries[i].open || !s.entries[i].is_dir) { continue }
                 if vis >= to { break }
                 if vis >= from { tree_entry_row(s, c, i, current, mut v) }
                 vis += 1
-                if s.entries[i].is_dir && !s.entries[i].open { closed = .Some(depth) }
             }
         } else {
             let want = std.text.ascii_lower_str(s.filter)
@@ -497,12 +492,8 @@ pub fn inspector(s: State, c: Chrome, mut v: ui.View<Action>) {
 /// The rows of a call tree that show: those with every one above them open.
 pub fn State.visible_calls(s: State, k: Calls) -> Vec<u64> {
     let out: Vec<u64> = []
-    let closed: Option<u64> = .None
-    for i in 0..k.nodes.len() {
-        if closed is .Some(at) { if k.nodes[i].depth > at { continue }; closed = .None }
-        out.push(i)
-        if !k.nodes[i].open { closed = .Some(k.nodes[i].depth) }
-    }
+    let folds = Folds.new()
+    for i in 0..k.nodes.len() { if folds.shows(k.nodes[i].depth, k.nodes[i].open) { out.push(i) } }
     out
 }
 

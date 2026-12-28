@@ -466,10 +466,7 @@ pub fn Buffer.place(mut b: Buffer, p: Pos, extend: bool) {
 }
 
 pub fn Buffer.word_at(b: Buffer, p: Pos) -> (Pos, Pos) {
-    let from = p.col
-    let to = p.col
-    while from > 0 && is_word(b.lines[p.line].byte(from - 1)) { from -= 1 }
-    while to < b.lines[p.line].len() && is_word(b.lines[p.line].byte(to)) { to += 1 }
+    let (from, to) = word_around(b.lines[p.line], p.col)
     (Pos { line: p.line, col: from }, Pos { line: p.line, col: to })
 }
 

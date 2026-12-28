@@ -35,6 +35,15 @@ pub fn display_from(line: str, at: u64, x: u64, col: u64) -> u64 {
     x
 }
 
+/// The bytes of the word at or right before byte `at`. Both are `at` if there is none.
+pub fn word_around(text: [u8], at: u64) -> (u64, u64) {
+    let from = at
+    let to = at
+    while from > 0 && is_word(text[from - 1]) { from -= 1 }
+    while to < text.len && is_word(text[to]) { to += 1 }
+    (from, to)
+}
+
 /// The byte column nearest to a display column.
 pub fn byte_col(line: str, want: u64) -> u64 {
     let x: u64 = 0

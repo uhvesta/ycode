@@ -128,7 +128,6 @@ priv fn side(s: State, c: Chrome, r: Review, tints: Tints, lit: Lit, rows: Vec<D
     if new && line.new > 0 { write(mut v, x + (if old { 42.0 } else { 0.0 }), y, 38.0, lh, "${line.new}", faint, small) }
     let from = x + gutter
     let code = ink(s.font_size, ui.FACE_MONO)
-    let bold = ink(s.font_size, FACE_CODE_BOLD)
     if line.kind is .Gone { write(mut v, from - 14.0, y, 12.0, lh, "−", c.error, code) } else if line.kind is .New { write(mut v, from - 14.0, y, 12.0, lh, "+", c.ok, code) }
     let cols = if w > gutter + cell { ((w - gutter) / cell).to_u64() } else { 1 }
     let shown = Window { from: r.across, to: r.across + cols }
@@ -140,16 +139,7 @@ priv fn side(s: State, c: Chrome, r: Review, tints: Tints, lit: Lit, rows: Vec<D
     for (k, before, a, b) in lit.marks { if k == i && (!r.split || before == old) { swathe(mut v, from, y, lh, cell, shown, line.text, a, b, 0.0, ui.Color.srgb(255, 214, 10, 0.26), 1.0) } }
     // A line that the selection goes on from shows its end as selected too.
     if !lines && taken is .Some((a, b, on)) { swathe(mut v, from, y, lh, cell, shown, line.text, a, b, if on { cell * 0.6 } else { 0.0 }, t.selection, 0.0) }
-    if line.spans.is_empty() || line.spans[line.spans.len() - 1].end.to_u64() != line.text.len() {
-        run(mut v, from, y, lh, cell, shown, 0, line.text, t.colors[T_PLAIN], code)
-    } else {
-        let at: u64 = 0
-        for sp in line.spans {
-            let tok = sp.tok.to_u64()
-            run(mut v, from, y, lh, cell, shown, at, line.text[sp.start.to_u64()..sp.end.to_u64()], t.colors[tok], if t.bold[tok] { bold } else { code })
-            at = display_col(line.text, sp.end.to_u64())
-        }
-    }
+    run_code(mut v, from, y, lh, cell, shown, line.text, line.spans, t, s.font_size)
     // The line that the keys act on.
     if on && lit.picked is .None { fill(mut v, x, y, 2.5, lh, c.accent, 0.0) }
 }
