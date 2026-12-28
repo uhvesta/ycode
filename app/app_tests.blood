@@ -245,140 +245,6 @@ test "git status is read with its commit" {
     ]
 }
 
-test "colours after random edits match colours from scratch" {
-    let wrong = provide { ts.Sys, std.sys.Host } { edit_at_random(false) }
-    assert wrong == ""
-}
-
-test "colours that a thread finds match colours from scratch" {
-    let wrong = provide { ts.Sys, std.sys.Host } { edit_at_random(true) }
-    assert wrong == ""
-}
-
-/// Makes the same edits every time, in every language, leaving the colours to a thread if `hurried`. Says where the two ways first differ.
-priv fn edit_at_random(hurried: bool) -> str needs { ts.Sys, std.sys.Fs, std.sys.Clock } {
-    let x = Syntax.new("resources")
-    if hurried { x.patience = 1_000; x.soon = 0 }
-    let langs = (try parse_languages((try std.sys.Fs.read_text("resources/languages.json")).ok() ?? "")).ok() ?? []
-    let bits = ["x", "\n", "{", "}", "\"", "/*", "*/", "// ", "func f() {\n", "(", " ", "`", "'", "#", ":", "\n\n"]
-    let seed: u64 = 7
-    for path in [
-        "samples/courier/internal/queue/queue.go", "samples/ember/src/cache.rs", "samples/tidepool/tidepool/predict.py", "samples/ledger/src/main/java/dev/ledger/Ledger.java",
-        "samples/Trailhead/Sources/Trailhead/RouteStore.swift", "samples/ripple/src/scheduler.ts", "samples/harbor/server/BUILD.bazel", "samples/harbor/tools/stamp.bzl", "code/fuzzy.blood",
-        "samples/beacon/values.yaml", "samples/beacon/beacon.json", "samples/beacon/beacon.toml", "samples/beacon/scripts/roll.sh", "samples/beacon/infra/main.tf",
-    ] {
-        let text = (try std.sys.Fs.read_text(path)).ok() ?? ""
-        if text.len() < 100 { return "can't read $path" }
-        let l = lang_for(langs, path) ?? 0
-        let b = Buffer.from_text(text)
-        let spans: Vec<Vec<Span>> = []
-        let symbols: Vec<Symbol> = []
-        for turn in 0..120 {
-            x.follow(langs[l], path, b.lines, spans.len(), Index.new()).lay(mut spans, mut symbols)
-            if x.is_late() {
-                // Till they come, the colours are a guess that fits the text. The next edit may come first.
-                if spans.len() != b.lines.len() { return "$path, edit $turn: a guess of ${spans.len()} rows for ${b.lines.len()}" }
-                for i in 0..spans.len() { if (if spans[i].is_empty() { 0 } else { spans[i][spans[i].len() - 1].end.to_u64() }) != b.lines[i].len() { return "$path, edit $turn: guess at line ${i + 1}" } }
-                if seed % 2 == 0 {
-                    while x.late() is .None { std.sys.Clock.sleep(std.time.millis(1)) }
-                    x.follow(langs[l], path, b.lines, spans.len(), Index.new()).lay(mut spans, mut symbols)
-                }
-            }
-            if !x.is_late() {
-            let (want, names) = x.read(langs[l], b.lines, Index.new())
-            for i in 0..want.len() { if i >= spans.len() || spans[i] != want[i] { return "$path, edit $turn, line ${i + 1}: ${b.lines[i]}" } }
-            if spans.len() != want.len() { return "$path, edit $turn: ${spans.len()} rows for ${want.len()}" }
-            if symbols != names { return "$path, edit $turn: symbols" }
-            }
-            seed = (seed * 1103515245 + 12345) % 2147483648
-            let line = (seed / 7) % b.lines.len()
-            let from = b.clamp(Pos { line, col: (seed / 1000) % 40 })
-            let to = if seed % 3 == 0 { b.clamp(Pos { line: line + seed % 4, col: (seed / 77) % 30 }) } else { from }
-            if to < from { to = from }
-            b.replace(from, to, bits[(seed / 65536) % bits.len()])
-            if seed % 11 == 0 { b.undo_last() }
-        }
-    }
-    x.keep([])
-    if x.problems.is_empty() { "" } else { x.problems[0].clone() }
-}
-
-/// What the first `word` on row `at` is coloured as.
-priv fn tok_at(lines: Vec<str>, spans: Vec<Vec<Span>>, at: u64, word: str) -> u8 {
-    let col = (try lines[at].find(word)).ok() ?? 0
-    for sp in spans[at] { if sp.start.to_u64() <= col && col < sp.end.to_u64() { return sp.tok } }
-    T_PLAIN
-}
-
-test "a name is coloured by what its file imports and declares" {
-    provide { ts.Sys, std.sys.Host } {
-        let x = Syntax.new("resources")
-        let langs = (try parse_languages((try std.sys.Fs.read_text("resources/languages.json")).ok() ?? "")).ok() ?? []
-        let check: Vec<(str, str, u64, str, u64, str, u8)> = [
-            // The file, where the name is defined, how it is put out of use, a row that uses it, and its colours before and after.
-            ("a.go", "package a\n\nimport \"x.dev/chi/v5\"\n\nfunc f() {\n\tchi.New()\n}\n", 2, "// ", 5, "chi", T_TYPE_SYSTEM),
-            ("a.py", "import os.path\nimport numpy as np\n\nnp.zeros(3)\n", 1, "# ", 3, "np", T_TYPE_SYSTEM),
-            ("A.java", "class A {\n  Api api;\n  void f() {\n    api.go();\n  }\n}\n", 1, "// ", 3, "api", T_VAR),
-        ]
-        for (path, text, row, mark, use_row, word, tok) in check {
-            let l = lang_for(langs, path) ?? 0
-            let b = Buffer.from_text(text)
-            let spans: Vec<Vec<Span>> = []
-            let symbols: Vec<Symbol> = []
-            x.follow(langs[l], path, b.lines, 0, Index.new()).lay(mut spans, mut symbols)
-            assert tok_at(b.lines, spans, use_row, word) == tok
-            // The use is on a row that the edit doesn't touch.
-            b.replace(Pos { line: row, col: 0 }, Pos { line: row, col: 0 }, mark)
-            x.follow(langs[l], path, b.lines, spans.len(), Index.new()).lay(mut spans, mut symbols)
-            assert tok_at(b.lines, spans, use_row, word) == T_PLAIN
-            b.replace(Pos { line: row, col: 0 }, Pos { line: row, col: mark.len() }, "\n")
-            x.follow(langs[l], path, b.lines, spans.len(), Index.new()).lay(mut spans, mut symbols)
-            assert tok_at(b.lines, spans, use_row + 1, word) == tok
-        }
-        // A local by a field's name could be either.
-        let b = Buffer.from_text("class A {\n  Api api;\n  void f(Api api) {\n    api.go();\n  }\n}\n")
-        let java = lang_for(langs, "A.java") ?? 0
-        assert tok_at(b.lines, x.read(langs[java], b.lines, Index.new()).0, 3, "api") == T_PLAIN
-        assert x.problems.is_empty()
-        x.keep([])
-    }
-}
-
-test "a class with a constructor is a type of the project, and access stands out" {
-    provide { ts.Sys, std.sys.Host } {
-        let x = Syntax.new("resources")
-        let langs = (try parse_languages((try std.sys.Fs.read_text("resources/languages.json")).ok() ?? "")).ok() ?? []
-        let java = lang_for(langs, "A.java") ?? 0
-        let index = Index.new()
-        let both = Batch.new()
-        both.open("Account.java")
-        both.push(std.bytes.of_str("Account"), .Class, 0, 6)
-        both.push(std.bytes.of_str("Account"), .Method, 1, 2)
-        index.take(both)
-        assert index.declares("Account", 4) == 3
-        let lines: Vec<str> = ["public final class Savings extends Account {", "  private static int n;", "}"]
-        let spans = x.read(langs[java], lines, index).0
-        assert tok_at(lines, spans, 0, "Account") == T_TYPE && tok_at(lines, spans, 0, "public") == T_KEYWORD && tok_at(lines, spans, 0, "final") == T_ATTRIBUTE
-        assert tok_at(lines, spans, 1, "private") == T_KEYWORD && tok_at(lines, spans, 1, "static") == T_ATTRIBUTE && tok_at(lines, spans, 1, "int") == T_TYPE_SYSTEM
-        assert x.problems.is_empty()
-    }
-}
-
-test "a Go import goes by the last part that isn't a version" {
-    assert module_of("\"fmt\"") == "fmt" && module_of("\"net/http\"") == "http" && module_of("\"x.dev/chi/v5\"") == "chi"
-    assert module_of("\"gopkg.in/yaml.v3\"") == "yaml" && module_of("\"x.dev/go-redis/v9\"") == "redis" && module_of("\"\"") == ""
-}
-
-test "colours that are shown already need no drawing" {
-    let one: Vec<Span> = [Span { start: 0, end: 3, tok: 2 }]
-    let two: Vec<Span> = [Span { start: 0, end: 3, tok: 5 }]
-    let at = Symbol { name: "f", kind: .Function, at: Pos { line: 1, col: 0 } }
-    let p = Paint { from: 1, to: 2, old_to: 2, spans: [one.clone()], symbols: [at.clone()] }
-    assert p.is_shown([two.clone(), one.clone()], [at.clone()])
-    assert !p.is_shown([two.clone(), two.clone()], [at.clone()]) && !p.is_shown([two.clone(), one.clone()], []) && !p.is_shown([one.clone()], [at.clone()])
-    assert !p.is_shown([two.clone(), one.clone()], [at.clone(), at.clone()])
-}
-
 priv fn put(path: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.write_atomic(path, std.bytes.of_str("x")) }
 
 test "a new file is noticed without reading every folder" {
@@ -409,50 +275,6 @@ test "a new file saved without an extension gets its language from its first lin
     st.state.docs[0].path = "/p/new"
     send(mut st, .Command(.Save))
     assert st.state.docs[0].lang == .Some(0)
-}
-
-test "a template's marks are blanked without moving anything" {
-    assert without_marks(["a: {{ .B }}-c", "  {{- if .X }}", "d: {{ f", "  g }} e"]) == ["a: xxxxxxxx-c", "              ", "d: xxxx", "xxxxxx e"]
-}
-
-test "TOML 1.1 and templates are coloured without a fault in them" {
-    let said = provide { ts.Sys, std.sys.Host } { kinds_in_beacon() }
-    assert said == "limits.connections number, 07:30 number, kind prop, include func, b"
-}
-
-test "every language's query fits its grammar" {
-    let said = provide { ts.Sys, std.sys.Host } { faults_in_queries() }
-    assert said == ""
-}
-
-priv fn faults_in_queries() -> str needs { ts.Sys, std.sys.Fs } {
-    let x = Syntax.new("resources")
-    for l in (try parse_languages((try std.sys.Fs.read_text("resources/languages.json")).ok() ?? "")).ok() ?? [] {
-        if l.id != "text" { let _ = x.read(l, ["x"], Index.new()) }
-    }
-    std.text.join(x.problems, "; ")
-}
-
-/// Colours of places that a grammar for TOML 1.0, or one for plain YAML, gets wrong.
-priv fn kinds_in_beacon() -> str needs { ts.Sys, std.sys.Fs } {
-    let x = Syntax.new("resources")
-    let langs = (try parse_languages((try std.sys.Fs.read_text("resources/languages.json")).ok() ?? "")).ok() ?? []
-    let toml: Vec<str> = ["t = {", "  connections = 1_000,", "}", "o = 07:30"]
-    let helm: Vec<str> = ["kind: A", "  {{- include \"b\" . }}"]
-    let out: Vec<str> = []
-    out.push(if colour_at(mut x, langs, "toml", toml, 1, 16) == T_NUMBER { "limits.connections number" } else { "limits" })
-    out.push(if colour_at(mut x, langs, "toml", toml, 3, 5) == T_NUMBER { "07:30 number" } else { "07:30" })
-    out.push(if colour_at(mut x, langs, "helm", helm, 0, 1) != T_PLAIN { "kind prop" } else { "kind" })
-    out.push(if colour_at(mut x, langs, "helm", helm, 1, 7) != T_PLAIN { "include func" } else { "include" })
-    let (_, names) = x.read(langs[langs.find_index({ l => l.id == "helm" }) ?? 0], ["{{ define \"b\" }}", "{{ end }}"], Index.new())
-    out.push(if names.is_empty() { "" } else { names[0].name.clone() })
-    std.text.join(out, ", ")
-}
-
-priv fn colour_at(mut x: Syntax, langs: Vec<Lang>, id: str, lines: Vec<str>, line: u64, col: u32) -> u8 needs { ts.Sys, std.sys.Fs } {
-    let l = langs.find_index({ l => l.id == id }) ?? 0
-    let (spans, _) = x.read(langs[l], lines, Index.new())
-    match spans[line].find_index({ s => s.start <= col && col < s.end }) { .Some(i) => spans[line][i].tok, .None => T_PLAIN }
 }
 
 priv const PATCH: str = "From 1234 Mon Sep 17 00:00:00 2001\nSubject: [PATCH] Two things\n---\n a.go | 2 +-\n\ndiff --git a/a.go b/a.go\nindex 1..2 100644\n--- a/a.go\n+++ b/a.go\n@@ -3,4 +3,5 @@ func a() {\n one\n-old := 1\n+new := 1\n+more()\n two\n \n@@ -20 +21,0 @@\n--- a comment that looks like a header\ndiff --git a/x y.txt b/x y.txt\nnew file mode 100644\n--- /dev/null\n+++ b/x y.txt\n@@ -0,0 +1 @@\n+hi\n\\ No newline at end of file\ndiff --git a/old.rs b/new.rs\nsimilarity index 100%\nrename from old.rs\nrename to new.rs\ndiff --git a/p.png b/p.png\nBinary files a/p.png and b/p.png differ\n-- \n2.43.0\n"
@@ -1723,32 +1545,6 @@ test "a right click offers what a command-click does and the clipboard, and keep
     assert st.state.menu is .None && st.state.docs[0].breakpoints.is_empty()
 }
 
-test "places to fill in, paths and directives have colours, and a name keeps to its own language" {
-    provide { ts.Sys, std.sys.Host } {
-        let x = Syntax.new("resources")
-        let langs = (try parse_languages((try std.sys.Fs.read_text("resources/languages.json")).ok() ?? "")).ok() ?? []
-        let index = Index.new()
-        let other = Batch.new()
-        other.open("a.go")
-        other.push(std.bytes.of_str("greet"), .Function, 0, 0)
-        index.take(other)
-        let rust: Vec<str> = ["fn main() {", "    println!(\"on {} {{x}} {:>4}\", std::env::consts::OS);", "}"]
-        let r = x.read(langs[lang_for(langs, "a.rs") ?? 0], rust, index).0
-        assert tok_at(rust, r, 1, "{}") == T_CHARACTER && tok_at(rust, r, 1, "{:>4}") == T_CHARACTER && tok_at(rust, r, 1, "{{x") == T_STRING
-        assert tok_at(rust, r, 1, "std") == T_TYPE_SYSTEM && tok_at(rust, r, 1, "consts") == T_TYPE_SYSTEM && tok_at(rust, r, 1, "OS") == T_CONST
-        let swift: Vec<str> = ["#if os(Linux)", "greet()", "#endif", "let s = String(format: \"at %@ %02d%%\", a)"]
-        let w = x.read(langs[lang_for(langs, "a.swift") ?? 0], swift, index).0
-        assert tok_at(swift, w, 0, "#if") == T_PREPROCESSOR && tok_at(swift, w, 0, "Linux") == T_PREPROCESSOR && tok_at(swift, w, 2, "#endif") == T_PREPROCESSOR
-        assert tok_at(swift, w, 1, "greet") == T_FUNC_SYSTEM && tok_at(swift, w, 3, "%@") == T_CHARACTER && tok_at(swift, w, 3, "%02d") == T_CHARACTER && tok_at(swift, w, 3, "%%") == T_STRING
-        let go: Vec<str> = ["package a", "func b() {", "  greet()", "  fmt.Printf(\"%s\", 1)", "}"]
-        let g = x.read(langs[lang_for(langs, "b.go") ?? 0], go, index).0
-        assert tok_at(go, g, 2, "greet") == T_FUNC && tok_at(go, g, 3, "%s") == T_CHARACTER
-        let page: Vec<str> = ["const a = <div id=\"b\"><Row n={1} /></div>;"]
-        let p = x.read(langs[lang_for(langs, "a.tsx") ?? 0], page, index).0
-        assert tok_at(page, p, 0, "div") == T_KEYWORD && tok_at(page, p, 0, "Row") == T_TYPE_SYSTEM && tok_at(page, p, 0, "const") == T_KEYWORD
-    }
-}
-
 test "text in a review is selected by dragging, copied and commented on" {
     let st = opened("one")
     // The rows: the header, one, old := 1, new := 1, more(), two, an empty line, and another hunk.
@@ -2141,46 +1937,6 @@ test "visible_entry_count matches visible_entries with folds and filters" {
     assert s.visible_entry_count() == s.visible_entries().len() && s.visible_entry_count() == 4
     s.filter = "GO"
     assert s.visible_entry_count() == s.visible_entries().len() && s.visible_entry_count() == 2
-}
-
-test "incremental Syntax.follow_doc (yc_ts_splice and row trim) matches Syntax.read across random edits" {
-    let wrong = provide { ts.Sys, std.sys.Host } { follow_doc_parity() }
-    assert wrong == ""
-}
-
-priv fn follow_doc_parity() -> str needs { ts.Sys, std.sys.Fs } {
-    let x = Syntax.new("resources")
-    let langs = (try parse_languages((try std.sys.Fs.read_text("resources/languages.json")).ok() ?? "")).ok() ?? []
-    x.langs = langs.clone()
-    let path = "code/fuzzy.blood"
-    let text = (try std.sys.Fs.read_text(path)).ok() ?? ""
-    if text.len() < 100 { return "can't read $path" }
-    let .Some(l) = lang_for(langs, path) else { return "no lang" }
-    let d = Doc { path: path.clone(), name: "fuzzy.blood", lang: .Some(l), buffer: Buffer.from_text(text) }
-    let idx = Index.new()
-    let rng = tca.Rng.new(31415)
-    let bits: Vec<str> = ["x", " ", "fn foo() {\n}\n", "\n", "/* ", " */", "// note", "\"str\"", "é😀"]
-    for turn in 0..80 {
-        let paint = x.follow_doc(langs[l], d, idx)
-        paint.lay(mut d.spans, mut d.symbols)
-        if !x.is_late() {
-            let (want_spans, want_syms) = x.read(langs[l], d.buffer.lines, idx)
-            if d.spans != want_spans { return "turn $turn: spans differ" }
-            if d.symbols != want_syms { return "turn $turn: symbols differ" }
-        }
-        let n = d.buffer.lines.len()
-        let line = rng.below(n)
-        let from = d.buffer.clamp(Pos { line, col: rng.below(d.buffer.lines[line].len() + 1) })
-        let to = if rng.below(3) == 0 {
-            let l2 = lesser(line + rng.below(3), n - 1)
-            d.buffer.clamp(Pos { line: l2, col: rng.below(d.buffer.lines[l2].len() + 1) })
-        } else { from }
-        if to < from { to = from }
-        d.buffer.replace(from, to, bits[rng.below(bits.len())])
-        if rng.below(9) == 0 { d.buffer.undo_last() }
-    }
-    x.keep([])
-    if x.problems.is_empty() { "" } else { x.problems[0].clone() }
 }
 
 test "incremental LSP dirty line tracking reproduces exact document across random edit bursts" {

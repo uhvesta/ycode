@@ -72,7 +72,7 @@ jobs:
       - run: resources/bin/langserve --version
       - run: blood pkg fetch
       - run: blood check
-      - run: blood test app/ code/
+      - run: blood test app/ code/ syntax/
       - run: scripts/there.sh
       - run: resources/there/linux-x64 hello
       - run: scripts/package-mac.sh "${{ steps.version.outputs.version }}"

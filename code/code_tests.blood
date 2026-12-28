@@ -42,11 +42,12 @@ test "Open Quickly's quick checks agree with the matcher" {
     }
 }
 
-test "the bundled themes are those of the files" {
+test "the bundled themes and languages are those of the files" {
     provide { std.sys.Host } {
         let list = (try std.sys.Fs.list("code/themes")).ok() ?? []
         assert list.len() == BUNDLED_THEMES.len() && bundled_themes().len() == BUNDLED_THEMES.len()
-        for (name, text) in BUNDLED_THEMES { assert (try std.sys.Fs.read_text("code/themes/$name.xccolortheme")).ok() == .Some(text.clone()) } // or else run scripts/themes.sh
+        assert (try std.sys.Fs.read_text("code/languages.json")).ok() == .Some(LANGUAGES.clone())
+        for (name, text) in BUNDLED_THEMES { assert (try std.sys.Fs.read_text("code/themes/$name.xccolortheme")).ok() == .Some(text.clone()) } // or else run scripts/bundle.sh
     }
 }
 
@@ -58,7 +59,7 @@ test "every theme has a quiet colour between plain text and its background" {
 }
 
 test "a chart's templates are Helm's, and other YAML is not" {
-    let langs = provide { std.sys.Host } { (try parse_languages((try std.sys.Fs.read_text("resources/languages.json")).ok() ?? "")).ok() ?? [] }
+    let langs = bundled_languages()
     find_roots(mut langs, ["/p/web/Chart.yaml", "/p/web/templates/a.yaml", "/p/other/templates/b.yaml"])
     assert id_of(langs, "/p/web/templates/a.yaml") == "helm" && id_of(langs, "/p/web/templates/sub/NOTES.txt") == "helm" && id_of(langs, "/p/x/_helpers.tpl") == "helm"
     assert id_of(langs, "/p/other/templates/b.yaml") == "yaml" && id_of(langs, "/p/web/values.yaml") == "yaml"
@@ -135,4 +136,14 @@ test "Markdown is coloured, with its headings as symbols and its fences apart" {
         let (rows, _, _) = read_prose([text.clone()])
         assert (if text.is_empty() { rows[0].is_empty() } else { rows[0][rows[0].len() - 1].end.to_u64() == text.len() })
     }
+}
+
+test "colours that are shown already need no drawing" {
+    let one: Vec<Span> = [Span { start: 0, end: 3, tok: 2 }]
+    let two: Vec<Span> = [Span { start: 0, end: 3, tok: 5 }]
+    let at = Symbol { name: "f", kind: .Function, at: Pos { line: 1, col: 0 } }
+    let p = Paint { from: 1, to: 2, old_to: 2, spans: [one.clone()], symbols: [at.clone()] }
+    assert p.is_shown([two.clone(), one.clone()], [at.clone()])
+    assert !p.is_shown([two.clone(), two.clone()], [at.clone()]) && !p.is_shown([two.clone(), one.clone()], []) && !p.is_shown([one.clone()], [at.clone()])
+    assert !p.is_shown([two.clone(), one.clone()], [at.clone(), at.clone()])
 }

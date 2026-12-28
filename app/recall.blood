@@ -87,11 +87,10 @@ pub fn Driver.recall_symbols(mut d: Driver) needs { std.sys.Fs, std.sys.Env } {
     let set = std.sys.Env.var("XDG_CACHE_HOME") ?? ""
     let cache = if set.starts_with("/") { set } else { "${std.sys.Env.var("HOME") ?? ""}/.cache" }
     let made = std.bytes.Bytes.new()
-    made.push_bytes(std.bytes.of_str("2 ${(try std.sys.Fs.read_text("${d.syntax.resources}/languages.json")).ok() ?? ""}").view_of())
+    made.push_str("3 $LANGUAGES")
     for l in d.store.state.langs {
-        for file in ["queries/${l.query}.scm", "grammars/${l.grammar}${library_suffix()}"] {
-            if stamp_of("${d.syntax.resources}/$file") is .Some(s) { made.push_bytes(std.bytes.of_str("${s.mtime} ${s.size}\n").view_of()) }
-        }
+        made.push_str(ycode.syntax.query_of(l.query) ?? "")
+        if stamp_of(d.syntax.library(l)) is .Some(s) { made.push_str("${s.mtime} ${s.size}\n") }
     }
     d.recall.key = "${std.hash.xxh64(made.view_of(), 0)}"
     d.recall.place = "$cache/ycode/symbols/${std.hash.xxh64(std.bytes.of_str(d.store.state.root).view_of(), 0)}"

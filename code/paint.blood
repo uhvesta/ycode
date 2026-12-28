@@ -1,0 +1,109 @@
+namespace ycode
+
+/// New colours and symbols for rows `from..to`, which stand where `from..old_to` did.
+@derive(Eq, Show)
+pub struct Paint { pub from: u64, pub to: u64, pub old_to: u64, pub spans: Vec<Vec<Span>>, pub symbols: Vec<Symbol>, pub guess: Option<Guess> = .None }
+
+/// What to go by while the real colours are on their way: how many bytes the first row keeps at its
+/// start and the last at its end, and how long the rows are.
+@derive(Eq, Show)
+pub struct Guess { pub head: u64, pub tail: u64, pub widths: Vec<u64> }
+
+/// Rows that keep the colours of `first` before an edit and those of `last` after it.
+priv fn guessed(g: Guess, first: Vec<Span>, last: Vec<Span>) -> Vec<Vec<Span>> {
+    let rows: Vec<Vec<Span>> = []
+    let old: u64 = if last.is_empty() { 0 } else { last[last.len() - 1].end.to_u64() }
+    for i in 0..g.widths.len() {
+        let n = g.widths[i]
+        let row: Vec<Span> = []
+        let at: u64 = 0
+        let tok = T_PLAIN
+        if i == 0 {
+            for s in first {
+                if s.start.to_u64() >= g.head || at >= n { break }
+                let end = lesser(lesser(s.end.to_u64(), g.head), n)
+                row.push(Span { start: at.to_u32(), end: end.to_u32(), tok: s.tok })
+                at = end
+                tok = s.tok
+            }
+        }
+        let tail = if i + 1 == g.widths.len() { greater(n.saturating_sub(lesser(g.tail, old)), at) } else { n }
+        if at < tail { row.push(Span { start: at.to_u32(), end: tail.to_u32(), tok }); at = tail }
+        if at < n {
+            for s in last {
+                // Counted from the end, which both have in common.
+                let end = n.saturating_sub(old - s.end.to_u64())
+                if end <= at { continue }
+                row.push(Span { start: at.to_u32(), end: end.to_u32(), tok: s.tok })
+                at = end
+            }
+        }
+        rows.push(move row)
+    }
+    rows
+}
+
+/// Whether the file shows all of this already, as when a guess was right.
+pub fn Paint.is_shown(p: Paint, spans: Vec<Vec<Span>>, symbols: Vec<Symbol>) -> bool {
+    if p.guess is .Some(_) || p.to != p.old_to || p.to > spans.len() { return false }
+    for i in p.from..p.to { if spans[i] != p.spans[i - p.from] { return false } }
+    let n: u64 = 0
+    for s in symbols {
+        if s.at.line < p.from || s.at.line >= p.to { continue }
+        if n >= p.symbols.len() || p.symbols[n] != s { return false }
+        n += 1
+    }
+    n == p.symbols.len()
+}
+
+/// Puts a file's new colours and symbols where the old ones stood.
+pub fn Paint.lay(move p: Paint, mut spans: Vec<Vec<Span>>, mut symbols: Vec<Symbol>) {
+    let Paint { from, to, old_to, spans: rows, symbols: fresh, guess } = move p
+    if guess is .Some(g) {
+        // A row added after the last stands where none did.
+        let bare: Vec<Span> = []
+        rows = if old_to == from { guessed(g, bare, bare) } else { guessed(g, spans[from], spans[old_to - 1]) }
+        // What was declared there still is, as far as anyone knows.
+        for x in symbols { if x.at.line >= from && x.at.line < lesser(to, old_to) { fresh.push(x.clone()) } }
+    }
+    if to == old_to {
+        let i = from
+        for row in move rows { spans[i] = move row; i += 1 }
+        // Fast path: when line count didn't change and symbols in `from..to` are identical, avoid
+        // cloning the entire file's symbol list on every keystroke.
+        let same = true
+        let fi: u64 = 0
+        for s in symbols {
+            if s.at.line < from { continue }
+            if s.at.line >= to { break }
+            if fi >= fresh.len() || s != fresh[fi] { same = false; break }
+            fi += 1
+        }
+        if same && fi == fresh.len() { return }
+    } else {
+        let old = std.mem.replace(mut spans, [])
+        let out = Vec.with_capacity<Vec<Span>>(old.len() - (old_to - from) + rows.len())
+        let waiting: Option<Vec<Vec<Span>>> = .Some(move rows)
+        let i: u64 = 0
+        for row in move old {
+            if i == from && std.mem.replace(mut waiting, .None) is .Some(list) { for r in move list { out.push(move r) } }
+            if i < from || i >= old_to { out.push(move row) }
+            i += 1
+        }
+        if move waiting is .Some(list) { for r in move list { out.push(move r) } }
+        spans = move out
+    }
+    let old_syms = std.mem.replace(mut symbols, [])
+    let kept = Vec.with_capacity<Symbol>(old_syms.len() + fresh.len())
+    let pending: Option<Vec<Symbol>> = .Some(move fresh)
+    for s in move old_syms {
+        if s.at.line >= from && std.mem.replace(mut pending, .None) is .Some(list) { for f in move list { kept.push(move f) } }
+        if s.at.line < from { kept.push(move s) } else if s.at.line >= old_to {
+            let moved = move s
+            moved.at.line = moved.at.line + to - old_to
+            kept.push(move moved)
+        }
+    }
+    if move pending is .Some(list) { for f in move list { kept.push(move f) } }
+    symbols = move kept
+}

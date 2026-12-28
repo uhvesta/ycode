@@ -1,0 +1,461 @@
+/// Written by scripts/bundle.sh from the files in syntax/queries.
+namespace ycode.syntax
+
+/// What to colour and list in each language, by the name of its query.
+pub const QUERIES: [(str, str); 16] = [
+    ("bash", r##"(comment) @comment
+[(string) (raw_string) (heredoc_body)] @string
+(number) @number
+["case" "do" "done" "elif" "else" "esac" "export" "fi" "for" "function" "if" "in" "local" "then" "while" "readonly" "unset" "until" "select"] @keyword
+(command_name) @func
+((command_name) @func.builtin (#any-of? @func.builtin "cd" "echo" "exit" "set" "test" "printf" "source" "trap" "return" "read" "shift" "eval" "exec"))
+(variable_name) @const
+(simple_expansion) @const
+(function_definition name: (word) @decl.func)
+((command name: (command_name) @_f argument: [(string) (raw_string)] @holes.percent) (#eq? @_f "printf"))
+"##),
+    ("bazel", r##"(comment) @comment
+(string) @string
+[(integer) (float)] @number
+["and" "break" "continue" "def" "elif" "else" "for" "if" "in" "lambda" "not" "or" "pass" "return"] @keyword
+[(true) (false) (none)] @keyword
+(escape_sequence) @character
+((identifier) @const (#match? @const "^_?[A-Z][A-Z0-9_]+$"))
+(attribute attribute: (identifier) @prop)
+(dictionary (pair key: (string) @prop))
+((call function: (identifier) @_l arguments: (argument_list . (string) @url)) (#eq? @_l "load"))
+((call function: (identifier) @_l arguments: (argument_list (string) (string) @func.builtin)) (#eq? @_l "load"))
+(call function: (identifier) @func)
+(call function: (attribute attribute: (identifier) @func))
+((call function: (identifier) @func.builtin) (#any-of? @func.builtin "load" "glob" "select" "package" "exports_files" "rule" "attr" "provider" "aspect" "depset" "struct" "module" "bazel_dep" "use_extension" "use_repo" "register_toolchains" "len" "range" "enumerate" "zip" "fail" "print" "dict" "list" "str" "sorted" "archive_override" "git_override" "workspace"))
+((identifier) @type.builtin (#any-of? @type.builtin "attr" "ctx" "native" "DefaultInfo" "OutputGroupInfo" "RunEnvironmentInfo" "PyInfo" "CcInfo" "JavaInfo"))
+((identifier) @type (#match? @type "^[A-Z][A-Za-z0-9]*Info$"))
+((identifier) @type.builtin (#any-of? @type.builtin "DefaultInfo" "OutputGroupInfo" "RunEnvironmentInfo" "PyInfo" "CcInfo" "JavaInfo"))
+(parameters (identifier) @prop)
+(keyword_argument name: (identifier) @prop)
+((string) @url (#match? @url "^\"(@[A-Za-z0-9_.-]*)?//"))
+((string) @url (#match? @url "^\":[A-Za-z0-9_./-]+\"$"))
+(expression_statement (string) @doc)
+(function_definition name: (identifier) @decl.func)
+(module (expression_statement (assignment left: (identifier) @decl.const)))
+(call arguments: (argument_list (keyword_argument name: (identifier) @_n value: (string (string_content) @decl.target))) (#eq? @_n "name"))
+"##),
+    ("blood", r##"[(line_comment) (shebang)] @comment
+(doc_comment) @doc
+[(string) (raw_string) (block_string) (bytes_string) (c_string)] @string
+[(string_dollar) (interpolation_name)] @plain
+(char) @character
+(number) @number
+[(boolean) (visibility) (self) (self_type)] @keyword
+["namespace" "struct" "enum" "const" "test" "prop" "trait" "impl" "type" "service" "shareable" "extern" "default" "layer" "bundle" "linear" "dyn" "requires" "ensures" "needs" "fails" "where" "let" "mut" "move" "view" "is" "in" "from" "catch" "provide" "defer" "errdefer" "fn" "if" "else" "match" "loop" "while" "for" "continue" "return" "break" "try" "assert" "fail" "scope" "fork" "all" "race" "race_ok" "with_timeout"] @keyword
+(type_path) @type
+(type_parameter name: (identifier) @type)
+(scalar_type) @type.builtin
+((type_path) @type.builtin (#any-of? @type.builtin "str" "Vec" "Option" "Result" "Map" "Set" "Box" "Copy" "Eq" "Shared" "Mutex" "Atomic"))
+(member_expr property: (identifier) @prop)
+; What follows a dot is a field, a module, a type or a case. A capital tells the last two from the rest.
+((member_expr property: (identifier) @const) (#match? @const "^[A-Z]"))
+((member_expr object: (member_expr property: (identifier) @type)) (#match? @type "^[A-Z]"))
+((member_expr object: (primary (path (path_segment (identifier) @type)))) (#match? @type "^[A-Z]([A-Za-z0-9]*[a-z][A-Za-z0-9]*)?$"))
+(field_initializer name: (identifier) @prop)
+(call_expr function: (primary (path (path_segment (identifier) @func))))
+(call_expr function: (member_expr property: (identifier) @func))
+(generic_call_expr function: (member_expr property: (identifier) @func))
+(construct_expr (path (path_segment (identifier) @type)))
+(construct_expr (member_expr property: (identifier) @type))
+(implicit_variant) @const
+(manifest_item ["Package" "Workspace"] @type.builtin)
+(attribute) @attribute
+(fn_item name: (_) @decl.func)
+(struct_item name: (_) @decl.struct)
+(enum_item name: (_) @decl.enum)
+(trait_item name: (_) @decl.protocol)
+(type_item name: (_) @decl.type)
+(const_item name: (_) @decl.const)
+(service_item name: (_) @decl.protocol)
+(layer_item name: (_) @decl.class)
+(bundle_item name: (_) @decl.type)
+(field name: (_) @decl.prop)
+(variant name: (_) @decl.case)
+"##),
+    ("c", r##"(comment) @comment
+[(string_literal) (system_lib_string)] @string
+(char_literal) @character
+(number_literal) @number
+["break" "case" "const" "continue" "default" "do" "else" "enum" "extern" "for" "goto" "if" "inline" "register" "return" "sizeof" "static" "struct" "switch" "typedef" "union" "volatile" "while"] @keyword
+["#define" "#include" "#if" "#ifdef" "#ifndef" "#else" "#elif" "#endif"] @preprocessor
+[(true) (false) (null)] @keyword
+(primitive_type) @keyword
+(type_identifier) @type
+(field_identifier) @prop
+(call_expression function: (identifier) @func)
+((identifier) @macro (#match? @macro "^[A-Z][A-Z0-9_]+$"))
+(function_declarator declarator: (identifier) @decl.func)
+(struct_specifier name: (type_identifier) @decl.struct body: (_))
+(enum_specifier name: (type_identifier) @decl.enum body: (_))
+(type_definition declarator: (type_identifier) @decl.type)
+(preproc_def name: (identifier) @decl.const)
+((call_expression function: (identifier) @_f arguments: (argument_list (string_literal) @holes.percent)) (#match? @_f "(printf|scanf)$"))
+"##),
+    ("go", r##"; Captures are Xcode's token classes; when two match the same text, the later pattern wins.
+(comment) @comment
+((comment) @doc (#match? @doc "^// ?[A-Z][A-Za-z]+ (is|are|returns|holds|runs|serves|adds|makes|keeps|reports|[a-z]+s) "))
+[(interpreted_string_literal) (raw_string_literal)] @string
+(rune_literal) @character
+[(int_literal) (float_literal) (imaginary_literal)] @number
+["break" "case" "chan" "const" "continue" "default" "defer" "else" "fallthrough" "for" "func" "go" "goto" "if" "import" "interface" "map" "package" "range" "return" "select" "struct" "switch" "type" "var"] @keyword
+[(true) (false) (nil) (iota)] @keyword
+(type_identifier) @type
+((type_identifier) @type.builtin (#any-of? @type.builtin "any" "bool" "byte" "comparable" "complex128" "complex64" "error" "float32" "float64" "int" "int16" "int32" "int64" "int8" "rune" "string" "uint" "uint16" "uint32" "uint64" "uint8" "uintptr"))
+(field_identifier) @prop
+(escape_sequence) @character
+(field_declaration tag: (_) @attribute)
+(keyed_element . (literal_element (identifier) @prop))
+((identifier) @const (#match? @const "^(Err|err)[A-Z]"))
+; A package is coloured where the file uses one that it imports.
+(import_spec path: (interpreted_string_literal) @module.path)
+(import_spec name: (package_identifier) @module.name)
+(selector_expression operand: (identifier) @module)
+(call_expression function: (identifier) @func)
+((call_expression function: (identifier) @func.builtin) (#any-of? @func.builtin "append" "cap" "clear" "close" "copy" "delete" "len" "make" "max" "min" "new" "panic" "print" "println" "recover"))
+(call_expression function: (selector_expression field: (field_identifier) @func))
+(package_identifier) @type.builtin
+(function_declaration name: (identifier) @decl.func)
+(method_declaration name: (field_identifier) @decl.method)
+(method_elem name: (field_identifier) @decl.method)
+(type_spec name: (type_identifier) @decl.type)
+(type_spec name: (type_identifier) @decl.struct type: (struct_type))
+(type_spec name: (type_identifier) @decl.protocol type: (interface_type))
+(field_declaration name: (field_identifier) @decl.prop)
+(const_spec name: (identifier) @decl.const)
+(source_file (var_declaration (var_spec name: (identifier) @decl.const)))
+; What a program does later or elsewhere stands out, and passing an error on steps back.
+["go" "defer" "chan" "select" "<-"] @macro
+(method_declaration receiver: (parameter_list (parameter_declaration name: (identifier) @quiet)))
+((identifier) @quiet (#eq? @quiet "err"))
+(if_statement "if" @quiet condition: (binary_expression left: (identifier) @_e "!=" @quiet right: (nil) @quiet) (#eq? @_e "err"))
+((call_expression function: [(identifier) @_f (selector_expression field: (field_identifier) @_f)] arguments: (argument_list [(interpreted_string_literal) (raw_string_literal)] @holes.percent)) (#match? @_f "f$"))
+"##),
+    ("hcl", r##"(comment) @comment
+[(string_lit) (quoted_template) (heredoc_template)] @string
+(template_interpolation) @plain
+[(template_interpolation_start) (template_interpolation_end) (template_directive_start) (template_directive_end)] @keyword
+(numeric_lit) @number
+[(bool_lit) (null_lit)] @keyword
+["for" "in" "if" "endif" "else" "endfor"] @keyword
+(block . (identifier) @keyword)
+(attribute . (identifier) @prop)
+(object_elem key: (expression (variable_expr (identifier) @prop)))
+(function_call (identifier) @func.builtin)
+(get_attr (identifier) @prop)
+((variable_expr (identifier) @keyword) (#any-of? @keyword "var" "local" "module" "data" "each" "count" "self" "path" "terraform"))
+(block . (identifier) . (string_lit (template_literal) @decl.prop) . (block_start))
+(block . (identifier) . (string_lit) . (string_lit (template_literal) @decl.struct) . (block_start))
+"##),
+    ("helm", r##"(comment) @comment
+[(interpreted_string_literal) (raw_string_literal) (rune_literal)] @string
+[(int_literal) (float_literal) (imaginary_literal)] @number
+[(true) (false) (nil)] @keyword
+["else" "if" "range" "with" "end" "template" "define" "block" "break" "continue"] @keyword
+["{{" "}}" "{{-" "-}}" "|" ":="] @attribute
+(variable) @const
+[(field) (field_identifier)] @prop
+(function_call function: (identifier) @func.builtin)
+(define_action name: (_) @decl.func)
+"##),
+    ("java", r##"[(line_comment) (block_comment)] @comment
+((block_comment) @doc (#match? @doc "^/[*][*]"))
+(string_literal) @string
+(character_literal) @character
+[(decimal_integer_literal) (hex_integer_literal) (octal_integer_literal) (binary_integer_literal) (decimal_floating_point_literal) (hex_floating_point_literal)] @number
+["abstract" "assert" "break" "case" "catch" "class" "continue" "default" "do" "else" "enum" "extends" "final" "finally" "for" "if" "implements" "import" "instanceof" "interface" "@interface" "native" "new" "non-sealed" "package" "permits" "private" "protected" "public" "record" "return" "sealed" "static" "strictfp" "switch" "synchronized" "throw" "throws" "transient" "try" "volatile" "when" "while" "yield"] @keyword
+[(this) (super) (true) (false) (null_literal)] @keyword
+[(void_type) (boolean_type) (integral_type) (floating_point_type)] @type.builtin
+((type_identifier) @keyword (#eq? @keyword "var"))
+(type_identifier) @type
+((type_identifier) @type.builtin (#any-of? @type.builtin "String" "Object" "Integer" "Long" "Double" "Boolean" "List" "Map" "Set" "HashMap" "ArrayList" "Optional" "Override" "Duration" "Instant" "Clock" "Exception" "Runnable" "Function" "Supplier" "Predicate" "Comparator" "ConcurrentHashMap" "ConcurrentMap" "AtomicLong" "ExecutorService" "Executors" "Objects" "Stream" "Collectors"))
+((type_identifier) @keyword (#eq? @keyword "var"))
+(field_access field: (identifier) @prop)
+((field_access object: (identifier) @type) (#match? @type "^[A-Z][a-z]"))
+(method_invocation name: (identifier) @func)
+((method_invocation object: (identifier) @type) (#match? @type "^[A-Z][a-z]"))
+(escape_sequence) @character
+(annotation "@" @attribute name: (_) @type.builtin)
+(marker_annotation "@" @attribute name: (_) @type.builtin)
+(element_value_pair key: (identifier) @func.builtin)
+(package_declaration (_) @type.builtin)
+(import_declaration (_) @type.builtin)
+((import_declaration (scoped_identifier name: (identifier) @type)) (#match? @type "^[A-Z]"))
+; Who can reach a thing stands out from the rest of what is said about it.
+(modifiers ["abstract" "default" "final" "native" "non-sealed" "sealed" "static" "strictfp" "synchronized" "transient" "volatile"] @attribute)
+((switch_label (identifier) @keyword) (#eq? @keyword "default"))
+((method_reference . (identifier) @type) (#match? @type "^[A-Z]"))
+(method_reference (identifier) @func .)
+; A field is coloured where the file uses one that it declares, unless a local has its name too.
+(field_declaration declarator: (variable_declarator name: (identifier) @field.name))
+(record_declaration parameters: (formal_parameters (formal_parameter name: (identifier) @field.name)))
+(local_variable_declaration declarator: (variable_declarator name: (identifier) @local.name))
+(method_declaration parameters: (formal_parameters (formal_parameter name: (identifier) @local.name)))
+(enhanced_for_statement name: (identifier) @local.name)
+(catch_formal_parameter name: (identifier) @local.name)
+(lambda_expression parameters: (identifier) @local.name)
+(inferred_parameters (identifier) @local.name)
+(resource name: (identifier) @local.name)
+(method_invocation object: (identifier) @field)
+(field_access object: (identifier) @field)
+(array_access array: (identifier) @field)
+(argument_list (identifier) @field)
+(assignment_expression left: (identifier) @field)
+(binary_expression (identifier) @field)
+(parenthesized_expression (identifier) @field)
+(return_statement (identifier) @field)
+(unary_expression (identifier) @field)
+(update_expression (identifier) @field)
+((identifier) @const (#match? @const "^[A-Z][A-Z0-9_]+$"))
+(class_declaration name: (identifier) @decl.class)
+(record_declaration name: (identifier) @decl.struct)
+(interface_declaration name: (identifier) @decl.protocol)
+(enum_declaration name: (identifier) @decl.enum)
+(enum_constant name: (identifier) @decl.case)
+(constructor_declaration name: (identifier) @decl.method)
+(method_declaration name: (identifier) @decl.method)
+(field_declaration declarator: (variable_declarator name: (identifier) @decl.prop))
+((method_invocation name: (identifier) @_f arguments: (argument_list . (string_literal) @holes.percent)) (#any-of? @_f "format" "printf"))
+((method_invocation object: (string_literal) @holes.percent name: (identifier) @_f) (#eq? @_f "formatted"))
+"##),
+    ("json", r##"(comment) @comment
+(string) @string
+(number) @number
+[(true) (false) (null)] @keyword
+(pair key: (string) @prop)
+(document (object (pair key: (string (string_content) @decl.prop))))
+"##),
+    ("python", r##"(comment) @comment
+(string) @string
+(interpolation) @plain
+(interpolation ["{" "}"] @character)
+[(integer) (float)] @number
+["and" "as" "assert" "async" "await" "break" "class" "continue" "def" "del" "elif" "else" "except" "finally" "for" "from" "global" "if" "import" "in" "is" "lambda" "nonlocal" "not" "or" "pass" "raise" "return" "try" "while" "with" "yield" "match" "case"] @keyword
+[(true) (false) (none)] @keyword
+((identifier) @keyword (#any-of? @keyword "self" "cls"))
+(attribute attribute: (identifier) @prop)
+(escape_sequence) @character
+; A module is coloured where the file imports it, and where it uses one that it imports.
+(import_statement name: (dotted_name (identifier) @type.builtin))
+(import_statement name: (dotted_name . (identifier) @module.name))
+(import_statement name: (aliased_import name: (dotted_name (identifier) @type.builtin) alias: (identifier) @type.builtin))
+(import_statement name: (aliased_import alias: (identifier) @module.name))
+(import_from_statement module_name: (dotted_name (identifier) @type.builtin))
+(attribute object: (identifier) @module)
+((identifier) @const (#match? @const "^_?[A-Z][A-Z0-9_]+$"))
+((identifier) @type (#match? @type "^[A-Z][A-Za-z0-9]*[a-z]"))
+(type (identifier) @type)
+((identifier) @type.builtin (#any-of? @type.builtin "int" "str" "float" "bool" "bytes" "list" "dict" "set" "tuple" "object" "type" "Exception" "ValueError" "KeyError" "TypeError" "RuntimeError" "TimeoutError" "Path" "Iterator" "Iterable" "Callable" "Any" "Optional" "Sequence" "Mapping"))
+(call function: (identifier) @func)
+(call function: (attribute attribute: (identifier) @func))
+((call function: (identifier) @type) (#match? @type "^[A-Z]"))
+((call function: (identifier) @func.builtin) (#any-of? @func.builtin "print" "len" "range" "open" "enumerate" "zip" "map" "filter" "sorted" "sum" "min" "max" "any" "all" "isinstance" "getattr" "setattr" "hasattr" "super" "iter" "next" "repr" "round" "abs"))
+(keyword_argument name: (identifier) @func.builtin)
+(decorator) @attribute
+(decorator (call function: (identifier) @attribute))
+(expression_statement (string) @doc)
+(function_definition name: (identifier) @decl.func)
+(class_definition body: (block (function_definition name: (identifier) @decl.method)))
+(class_definition body: (block (decorated_definition (function_definition name: (identifier) @decl.method))))
+(class_definition name: (identifier) @decl.class)
+(class_definition body: (block (expression_statement (assignment left: (identifier) @decl.prop))))
+(module (expression_statement (assignment left: (identifier) @decl.const)))
+((call function: (attribute object: (string) @holes.braces attribute: (identifier) @_f)) (#eq? @_f "format"))
+(binary_operator left: (string) @holes.percent "%")
+"##),
+    ("rust", r##"[(line_comment) (block_comment)] @comment
+((line_comment) @doc (#match? @doc "^//[/!]"))
+[(string_literal) (raw_string_literal)] @string
+(char_literal) @character
+[(integer_literal) (float_literal)] @number
+["as" "async" "await" "break" "const" "continue" "dyn" "else" "enum" "extern" "fn" "for" "if" "impl" "in" "let" "loop" "match" "mod" "move" "pub" "ref" "return" "static" "struct" "trait" "type" "union" "unsafe" "use" "where" "while" "yield"] @keyword
+[(mutable_specifier) (super) (crate) (self) (boolean_literal)] @keyword
+; What borrows is tan.
+(lifetime) @attribute
+(reference_type "&" @attribute)
+(reference_type (mutable_specifier) @attribute)
+(reference_expression "&" @attribute)
+(reference_expression (mutable_specifier) @attribute)
+(self_parameter "&" @attribute)
+(self_parameter (mutable_specifier) @attribute)
+(self) @quiet
+; Where a function can leave or wait is orange.
+["return" "await" "unsafe"] @macro
+(try_expression "?" @macro)
+(escape_sequence) @character
+((identifier) @const (#match? @const "^[A-Z][A-Z0-9_]+$"))
+(use_declaration argument: (identifier) @type.builtin)
+(use_declaration argument: (scoped_identifier path: (_) @type.builtin))
+(use_as_clause path: (scoped_identifier path: (_) @type.builtin))
+(use_wildcard (_) @type.builtin)
+(scoped_use_list path: (_) @type.builtin)
+((use_list (identifier) @type) (#match? @type "^[A-Z]"))
+(type_identifier) @type
+(primitive_type) @type.builtin
+((type_identifier) @type.builtin (#any-of? @type.builtin "Self" "String" "Vec" "Option" "Result" "Box" "Arc" "Rc" "HashMap" "HashSet" "Duration" "Instant" "PathBuf" "Path" "Iterator" "Default" "Clone" "Copy" "Debug" "Send" "Sync" "Mutex" "RwLock" "From" "Into"))
+((scoped_identifier path: (identifier) @type) (#match? @type "^[A-Z]"))
+((scoped_identifier name: (identifier) @type) (#match? @type "^[A-Z]"))
+; The modules on the way to a name, as where they are brought in.
+((scoped_type_identifier path: (identifier) @type.builtin) (#match? @type.builtin "^[a-z_]"))
+((scoped_type_identifier path: (scoped_identifier name: (identifier) @type.builtin)) (#match? @type.builtin "^[a-z_]"))
+((scoped_identifier path: (identifier) @type.builtin) (#match? @type.builtin "^[a-z_]"))
+((scoped_identifier path: (scoped_identifier name: (identifier) @type.builtin)) (#match? @type.builtin "^[a-z_]"))
+; A case of an enum, after the enum.
+((scoped_identifier path: [(identifier) (scoped_identifier)] @_p name: (identifier) @prop) (#match? @_p "(^|::)[A-Z][A-Za-z0-9]*$") (#match? @prop "^[A-Z]"))
+(field_identifier) @prop
+(shorthand_field_identifier) @prop
+(call_expression function: (identifier) @func)
+(call_expression function: (field_expression field: (field_identifier) @func))
+(call_expression function: (scoped_identifier name: (identifier) @func))
+((call_expression function: (identifier) @type) (#match? @type "^[A-Z][A-Za-z]*$"))
+((call_expression function: (scoped_identifier path: (_) @_p name: (identifier) @prop)) (#match? @_p "(^|::)[A-Z][A-Za-z0-9]*$") (#match? @prop "^[A-Z]"))
+; What a macro is given is only a row of names and signs.
+((token_tree (identifier) @type) (#match? @type "^[A-Z][A-Za-z0-9]*[a-z]"))
+(token_tree "." . (identifier) @prop)
+(token_tree (identifier) @func . (token_tree . "("))
+((token_tree (identifier) @type.builtin . "::") (#match? @type.builtin "^[a-z_]"))
+((token_tree (identifier) @_p . "::" . (identifier) @prop) (#match? @_p "^[A-Z]") (#match? @prop "^[A-Z]"))
+(token_tree (identifier) @macro . "!" @macro . (token_tree))
+((identifier) @type.builtin (#any-of? @type.builtin "Some" "None" "Ok" "Err"))
+(macro_invocation macro: (identifier) @macro "!" @macro)
+(attribute_item) @attribute
+(inner_attribute_item) @attribute
+(attribute_item (attribute arguments: (token_tree (identifier) @attribute)))
+(function_item name: (identifier) @decl.func)
+(declaration_list (function_item name: (identifier) @decl.method))
+(function_signature_item name: (identifier) @decl.method)
+(struct_item name: (type_identifier) @decl.struct)
+(enum_item name: (type_identifier) @decl.enum)
+(trait_item name: (type_identifier) @decl.protocol)
+(type_item name: (type_identifier) @decl.type)
+(impl_item type: (type_identifier) @decl.ext)
+(enum_variant name: (identifier) @decl.case)
+(field_declaration name: (field_identifier) @decl.prop)
+(const_item name: (identifier) @decl.const)
+(static_item name: (identifier) @decl.const)
+(mod_item name: (identifier) @decl.type)
+; The places that a message fills in.
+((macro_invocation macro: (identifier) @_m (token_tree (string_literal) @holes.braces)) (#match? @_m "^(e?print(ln)?|format(_args)?|write(ln)?|panic|(debug_)?assert(_eq|_ne)?|todo|unreachable|unimplemented|trace|debug|info|warn|error|bail|ensure|anyhow)$"))
+((macro_invocation macro: (scoped_identifier name: (identifier) @_m) (token_tree (string_literal) @holes.braces)) (#match? @_m "^(e?print(ln)?|format(_args)?|write(ln)?|panic|(debug_)?assert(_eq|_ne)?|todo|unreachable|unimplemented|trace|debug|info|warn|error|bail|ensure|anyhow)$"))
+((token_tree (identifier) @_m . "!" . (token_tree (string_literal) @holes.braces)) (#match? @_m "^(e?print(ln)?|format(_args)?|write(ln)?|panic|(debug_)?assert(_eq|_ne)?|todo|unreachable|unimplemented|trace|debug|info|warn|error|bail|ensure|anyhow)$"))
+; The same for a case with fields, which reads as a type to the grammar. `Self::Item` elsewhere is one.
+((struct_pattern type: (scoped_type_identifier path: (_) @_p name: (type_identifier) @prop)) (#match? @_p "(^|::)[A-Z][A-Za-z0-9]*$"))
+((struct_expression name: (scoped_type_identifier path: (_) @_p name: (type_identifier) @prop)) (#match? @_p "(^|::)[A-Z][A-Za-z0-9]*$"))
+((scoped_type_identifier path: (identifier) @type) (#match? @type "^[A-Z]"))
+((scoped_type_identifier path: (identifier) @type.builtin) (#eq? @type.builtin "Self"))
+"##),
+    ("swift", r##"[(comment) (multiline_comment)] @comment
+((comment) @doc (#match? @doc "^///"))
+((comment) @mark (#match? @mark "^// (MARK|TODO|FIXME):"))
+[(line_string_literal) (multi_line_string_literal) (raw_string_literal)] @string
+(interpolated_expression) @plain
+[(integer_literal) (hex_literal) (oct_literal) (bin_literal) (real_literal)] @number
+["func" "deinit" "protocol" "extension" "indirect" "some" "any" "didSet" "willSet" "subscript" "let" "var" "enum" "struct" "class" "actor" "typealias" "async" "await" "import" "init" "if" "switch" "case" "guard" "for" "while" "repeat" "continue" "break" "in" "return" "do" "get" "set"] @keyword
+((simple_identifier) @keyword (#eq? @keyword "defer"))
+[(throws) (where_keyword) (else) (as_operator) (catch_keyword) (default_keyword) (self_expression) (super_expression) (visibility_modifier) (member_modifier) (function_modifier) (property_modifier) (parameter_modifier) (inheritance_modifier) (mutation_modifier) (boolean_literal)] @keyword
+[(try_operator) (nil_literal) (throw_keyword)] @keyword
+(type_identifier) @type
+((type_identifier) @type.builtin (#any-of? @type.builtin "String" "Int" "Double" "Float" "Bool" "Array" "Dictionary" "Set" "Optional" "Error" "URL" "Data" "Date" "UUID" "Void" "Any" "Sendable" "Codable" "Equatable" "Hashable" "Identifiable" "Duration" "ContinuousClock" "Task" "View" "AsyncStream" "Result" "Never" "Self"))
+((simple_identifier) @type (#match? @type "^[A-Z][a-zA-Z]+$"))
+((simple_identifier) @type.builtin (#any-of? @type.builtin "Task" "URLSession" "JSONDecoder" "Date" "UUID" "ContinuousClock" "Foundation" "Set" "Array"))
+(navigation_expression (navigation_suffix (simple_identifier) @prop))
+(call_expression (simple_identifier) @func (call_suffix [(value_arguments "(") (lambda_literal)]))
+(call_expression (navigation_expression (navigation_suffix (simple_identifier) @func)))
+((call_expression (simple_identifier) @type) (#match? @type "^[A-Z]"))
+((call_expression (simple_identifier) @type.builtin) (#any-of? @type.builtin "Task" "URLSession" "JSONDecoder" "Date" "UUID" "ContinuousClock" "Set" "Array"))
+((call_expression (simple_identifier) @func.builtin) (#any-of? @func.builtin "print" "debugPrint" "dump" "fatalError" "precondition" "preconditionFailure" "assert" "assertionFailure" "min" "max" "abs" "zip" "stride" "type" "swap" "sequence" "withCheckedContinuation" "withCheckedThrowingContinuation" "withTaskGroup" "withThrowingTaskGroup" "exit" "sleep"))
+(value_argument name: (value_argument_label (simple_identifier) @func))
+(attribute) @attribute
+(_ "func" . (simple_identifier) @decl.func)
+(class_body (_ name: (simple_identifier) @decl.method))
+(protocol_function_declaration name: (simple_identifier) @decl.method)
+(class_declaration name: (type_identifier) @decl.class)
+(class_declaration "struct" name: (type_identifier) @decl.struct)
+(class_declaration "enum" name: (type_identifier) @decl.enum)
+(class_declaration "extension" name: (user_type (type_identifier) @decl.ext))
+(protocol_declaration name: (type_identifier) @decl.protocol)
+(typealias_declaration name: (type_identifier) @decl.type)
+(class_body (property_declaration (pattern (simple_identifier) @decl.prop)))
+(enum_entry name: (simple_identifier) @decl.case)
+
+((call_expression (simple_identifier) @keyword) (#eq? @keyword "defer"))
+(prefix_expression operation: "." target: (simple_identifier) @prop)
+(availability_condition ["#" "available"] @keyword)
+(special_literal) @preprocessor
+(directive) @preprocessor
+(directive (simple_identifier) @preprocessor)
+((call_expression (call_suffix (value_arguments (value_argument name: (value_argument_label (simple_identifier) @_l) value: (line_string_literal) @holes.percent)))) (#eq? @_l "format"))
+; What it throws, when it says so, has no word of its own in the tree.
+(throws_clause) @keyword
+(throws_clause ["(" ")"] @plain)
+"##),
+    ("toml", r##"(comment) @comment
+(string) @string
+(escape_sequence) @character
+[(integer) (float) (offset_date_time) (local_date) (local_date_time) (local_time)] @number
+(boolean) @keyword
+(bare_key) @prop
+(table (bare_key) @decl.type)
+(table (dotted_key) @decl.type)
+(table_array_element (bare_key) @decl.type)
+"##),
+    ("tsx", r##";+ typescript
+; Markup: an element of the page is a keyword, and one made here is a type.
+(jsx_opening_element name: (identifier) @keyword)
+(jsx_closing_element name: (identifier) @keyword)
+(jsx_self_closing_element name: (identifier) @keyword)
+((jsx_opening_element name: (identifier) @type) (#match? @type "^[A-Z]"))
+((jsx_closing_element name: (identifier) @type) (#match? @type "^[A-Z]"))
+((jsx_self_closing_element name: (identifier) @type) (#match? @type "^[A-Z]"))
+(jsx_attribute (property_identifier) @attribute)
+(jsx_expression ["{" "}"] @character)
+"##),
+    ("typescript", r##"(comment) @comment
+((comment) @doc (#match? @doc "^/[*][*]"))
+[(string) (template_string)] @string
+(template_substitution) @plain
+(template_substitution ["${" "}"] @character)
+(regex) @string
+(number) @number
+["abstract" "as" "async" "await" "break" "case" "catch" "class" "const" "continue" "debugger" "declare" "default" "delete" "do" "else" "enum" "export" "extends" "finally" "for" "from" "function" "get" "if" "implements" "import" "in" "infer" "instanceof" "interface" "is" "keyof" "let" "namespace" "new" "of" "override" "private" "protected" "public" "readonly" "return" "satisfies" "set" "static" "switch" "throw" "try" "type" "typeof" "var" "void" "while" "yield"] @keyword
+[(this) (super) (true) (false) (null) (undefined)] @keyword
+(predefined_type) @type.builtin
+(type_identifier) @type
+((type_identifier) @type.builtin (#any-of? @type.builtin "Array" "Map" "Set" "Promise" "Record" "Partial" "Readonly" "ReadonlyMap" "ReadonlyArray" "Error" "Date" "RegExp" "AbortSignal" "AbortController" "Response" "Request" "AsyncIterable" "AsyncGenerator" "Iterable" "Pick" "Omit"))
+(property_identifier) @prop
+((identifier) @type (#match? @type "^[A-Z][A-Za-z0-9]*[a-z]"))
+((identifier) @type.builtin (#any-of? @type.builtin "Array" "Map" "Set" "Promise" "Error" "Date" "Math" "JSON" "Object" "Number" "String" "AbortController" "Response" "console" "process"))
+(call_expression function: (identifier) @func)
+(call_expression function: (member_expression property: (property_identifier) @func))
+((call_expression function: (identifier) @func.builtin) (#any-of? @func.builtin "fetch" "setTimeout" "clearTimeout" "setInterval" "parseInt" "parseFloat" "structuredClone" "queueMicrotask"))
+(decorator) @attribute
+(function_declaration name: (identifier) @decl.func)
+(generator_function_declaration name: (identifier) @decl.func)
+(method_definition name: (property_identifier) @decl.method)
+(method_signature name: (property_identifier) @decl.method)
+(class_declaration name: (type_identifier) @decl.class)
+(abstract_class_declaration name: (type_identifier) @decl.class)
+(interface_declaration name: (type_identifier) @decl.protocol)
+(type_alias_declaration name: (type_identifier) @decl.type)
+(enum_declaration name: (identifier) @decl.enum)
+(property_signature name: (property_identifier) @decl.prop)
+(public_field_definition name: (property_identifier) @decl.prop)
+(program (export_statement (lexical_declaration (variable_declarator name: (identifier) @decl.const))))
+(program (lexical_declaration (variable_declarator name: (identifier) @decl.const)))
+(lexical_declaration (variable_declarator name: (identifier) @decl.func value: (arrow_function)))
+"##),
+    ("yaml", r##"(comment) @comment
+[(single_quote_scalar) (double_quote_scalar) (block_scalar)] @string
+[(integer_scalar) (float_scalar)] @number
+[(boolean_scalar) (null_scalar)] @keyword
+(block_mapping_pair key: (_) @prop)
+[(anchor) (alias) (tag)] @attribute
+(stream (document (block_node (block_mapping (block_mapping_pair key: (_) @decl.prop)))))
+["---" "..."] @keyword
+"##),
+]

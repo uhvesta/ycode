@@ -1,10 +1,10 @@
 /// Turns tree-sitter captures into coloured runs and symbols.
-namespace ycode
+namespace ycode.syntax
 
 /// What one capture name means.
 @derive(Copy)
 priv struct Meaning {
-    symbol: Option<Kind> = .None
+    symbol: Option<ycode.Kind> = .None
     tok: u8
     /// A type or function the project may define: 1 a type, 2 a function. A name the file itself may
     /// define: 3 a module, 4 a field.
@@ -40,32 +40,32 @@ priv fn fill_holes(text: [u8], how: Holes, at: u64, mut toks: Vec<u8>, from: u64
             end = if end < n && (text[end] | 32 >= 'a' && text[end] | 32 <= 'z' || text[end] == '@') { end + 1 } else { i }
         }
         if end == i { i += 1; continue }
-        for k in i..end { if at + k >= from && at + k - from < toks.len() { toks[at + k - from] = T_CHARACTER } }
+        for k in i..end { if at + k >= from && at + k - from < toks.len() { toks[at + k - from] = ycode.T_CHARACTER } }
         i = end
     }
 }
 
 priv fn meaning_of(name: str) -> Meaning {
     let table: Vec<(str, Meaning)> = [
-        ("plain", Meaning { tok: T_PLAIN }), ("comment", Meaning { tok: T_COMMENT }), ("doc", Meaning { tok: T_DOC }), ("mark", Meaning { tok: T_MARK }),
-        ("string", Meaning { tok: T_STRING }), ("character", Meaning { tok: T_CHARACTER }), ("number", Meaning { tok: T_NUMBER }),
-        ("keyword", Meaning { tok: T_KEYWORD }), ("preprocessor", Meaning { tok: T_PREPROCESSOR }), ("url", Meaning { tok: T_URL }),
-        ("attribute", Meaning { tok: T_ATTRIBUTE }), ("macro", Meaning { tok: T_MACRO }), ("quiet", Meaning { tok: T_QUIET }), ("const", Meaning { tok: T_CONST }), ("prop", Meaning { tok: T_VAR }),
-        ("type", Meaning { tok: T_TYPE, lookup: 1 }), ("type.builtin", Meaning { tok: T_TYPE_SYSTEM }),
-        ("func", Meaning { tok: T_FUNC, lookup: 2 }), ("func.builtin", Meaning { tok: T_FUNC_SYSTEM }),
-        ("decl.struct", Meaning { tok: T_DECL_TYPE, symbol: .Some(.Struct) }), ("decl.class", Meaning { tok: T_DECL_TYPE, symbol: .Some(.Class) }),
-        ("decl.enum", Meaning { tok: T_DECL_TYPE, symbol: .Some(.Enum) }), ("decl.protocol", Meaning { tok: T_DECL_TYPE, symbol: .Some(.Protocol) }),
-        ("decl.type", Meaning { tok: T_DECL_TYPE, symbol: .Some(.Type) }), ("decl.ext", Meaning { tok: T_TYPE, symbol: .Some(.Extension) }),
-        ("decl.func", Meaning { tok: T_DECL_OTHER, symbol: .Some(.Function) }), ("decl.method", Meaning { tok: T_DECL_OTHER, symbol: .Some(.Method) }),
-        ("decl.prop", Meaning { tok: T_DECL_OTHER, symbol: .Some(.Property) }), ("decl.case", Meaning { tok: T_DECL_OTHER, symbol: .Some(.Case) }),
-        ("decl.const", Meaning { tok: T_DECL_OTHER, symbol: .Some(.Constant) }), ("decl.target", Meaning { tok: T_STRING, symbol: .Some(.Target) }),
-        ("holes.braces", Meaning { tok: T_STRING, holes: .Braces }), ("holes.percent", Meaning { tok: T_STRING, holes: .Percent }),
-        ("module", Meaning { tok: T_TYPE_SYSTEM, lookup: 3 }), ("field", Meaning { tok: T_VAR, lookup: 4 }),
-        ("module.name", Meaning { tok: T_PLAIN, defines: MODULE }), ("module.path", Meaning { tok: T_PLAIN, defines: MODULE, path: true }),
-        ("field.name", Meaning { tok: T_PLAIN, defines: FIELD }), ("local.name", Meaning { tok: T_PLAIN, defines: LOCAL }),
+        ("plain", Meaning { tok: ycode.T_PLAIN }), ("comment", Meaning { tok: ycode.T_COMMENT }), ("doc", Meaning { tok: ycode.T_DOC }), ("mark", Meaning { tok: ycode.T_MARK }),
+        ("string", Meaning { tok: ycode.T_STRING }), ("character", Meaning { tok: ycode.T_CHARACTER }), ("number", Meaning { tok: ycode.T_NUMBER }),
+        ("keyword", Meaning { tok: ycode.T_KEYWORD }), ("preprocessor", Meaning { tok: ycode.T_PREPROCESSOR }), ("url", Meaning { tok: ycode.T_URL }),
+        ("attribute", Meaning { tok: ycode.T_ATTRIBUTE }), ("macro", Meaning { tok: ycode.T_MACRO }), ("quiet", Meaning { tok: ycode.T_QUIET }), ("const", Meaning { tok: ycode.T_CONST }), ("prop", Meaning { tok: ycode.T_VAR }),
+        ("type", Meaning { tok: ycode.T_TYPE, lookup: 1 }), ("type.builtin", Meaning { tok: ycode.T_TYPE_SYSTEM }),
+        ("func", Meaning { tok: ycode.T_FUNC, lookup: 2 }), ("func.builtin", Meaning { tok: ycode.T_FUNC_SYSTEM }),
+        ("decl.struct", Meaning { tok: ycode.T_DECL_TYPE, symbol: .Some(.Struct) }), ("decl.class", Meaning { tok: ycode.T_DECL_TYPE, symbol: .Some(.Class) }),
+        ("decl.enum", Meaning { tok: ycode.T_DECL_TYPE, symbol: .Some(.Enum) }), ("decl.protocol", Meaning { tok: ycode.T_DECL_TYPE, symbol: .Some(.Protocol) }),
+        ("decl.type", Meaning { tok: ycode.T_DECL_TYPE, symbol: .Some(.Type) }), ("decl.ext", Meaning { tok: ycode.T_TYPE, symbol: .Some(.Extension) }),
+        ("decl.func", Meaning { tok: ycode.T_DECL_OTHER, symbol: .Some(.Function) }), ("decl.method", Meaning { tok: ycode.T_DECL_OTHER, symbol: .Some(.Method) }),
+        ("decl.prop", Meaning { tok: ycode.T_DECL_OTHER, symbol: .Some(.Property) }), ("decl.case", Meaning { tok: ycode.T_DECL_OTHER, symbol: .Some(.Case) }),
+        ("decl.const", Meaning { tok: ycode.T_DECL_OTHER, symbol: .Some(.Constant) }), ("decl.target", Meaning { tok: ycode.T_STRING, symbol: .Some(.Target) }),
+        ("holes.braces", Meaning { tok: ycode.T_STRING, holes: .Braces }), ("holes.percent", Meaning { tok: ycode.T_STRING, holes: .Percent }),
+        ("module", Meaning { tok: ycode.T_TYPE_SYSTEM, lookup: 3 }), ("field", Meaning { tok: ycode.T_VAR, lookup: 4 }),
+        ("module.name", Meaning { tok: ycode.T_PLAIN, defines: MODULE }), ("module.path", Meaning { tok: ycode.T_PLAIN, defines: MODULE, path: true }),
+        ("field.name", Meaning { tok: ycode.T_PLAIN, defines: FIELD }), ("local.name", Meaning { tok: ycode.T_PLAIN, defines: LOCAL }),
     ]
     for (n, m) in table { if n == name { return m } }
-    Meaning { tok: T_PLAIN, skip: true }
+    Meaning { tok: ycode.T_PLAIN, skip: true }
 }
 
 /// Below every row.
@@ -82,12 +82,12 @@ priv struct Defined { name: str, line: u64, what: u8 }
 /// What the modules, fields and locals of one file are, by which it colours their uses.
 priv struct Meant {
     rows: Vec<Defined> = []
-    names: Names
+    names: ycode.Names
     /// For each name, every way the file defines it: [[MODULE]], [[FIELD]] and [[LOCAL]], added.
     marks: Vec<u8> = []
 }
 
-priv fn Meant.new() -> Meant { Meant { names: Names.new() } }
+priv fn Meant.new() -> Meant { Meant { names: ycode.Names.new() } }
 
 priv fn Meant.mark(h: Meant, name: [u8]) -> u8 { match h.names.find(name) { .Some(i) => h.marks[i.to_u64()], .None => 0 } }
 
@@ -130,7 +130,7 @@ priv fn Meant.take(mut h: Meant, from: u64, to: u64, old_to: u64, move fresh: Ve
     for r in move fresh { come.push(r.name.clone()); h.rows.push(move r) }
     for r in move after { h.rows.push(move r) }
     if same && n == come.len() { return [] }
-    let before = std.mem.replace(mut h.names, Names.new())
+    let before = std.mem.replace(mut h.names, ycode.Names.new())
     let marks = std.mem.replace(mut h.marks, [])
     for r in h.rows {
         let i = h.names.take(std.bytes.of_str(r.name)).to_u64()
@@ -164,7 +164,7 @@ priv fn has_word(bytes: [u8], word: [u8]) -> bool {
     if n == 0 || n > bytes.len() { return false }
     let i: u64 = 0
     while i + n <= bytes.len() {
-        if bytes[i] == word[0] && (i == 0 || !is_word(bytes[i - 1])) && bytes[i..i + n] == word && (i + n == bytes.len() || !is_word(bytes[i + n])) { return true }
+        if bytes[i] == word[0] && (i == 0 || !ycode.is_word(bytes[i - 1])) && bytes[i..i + n] == word && (i + n == bytes.len() || !ycode.is_word(bytes[i + n])) { return true }
         i += 1
     }
     false
@@ -175,6 +175,11 @@ priv fn lines_have_word(lines: Vec<str>, from: u64, to: u64, word: [u8]) -> bool
     for i in from..to { if has_word(std.bytes.of_str(lines[i]), word) { return true } }
     false
 }
+
+/// What the latest edit of a text did: it made `rev` of it, and put lines `from..new_to` where
+/// `from..old_to` were.
+@derive(Copy)
+priv struct Edit { rev: u64 = 0, from: u64 = 0, old_to: u64 = 0, new_to: u64 = 0 }
 
 /// Per-open-file tree-sitter state and cached line byte offsets for O(edit) incremental updates.
 priv struct HeldDoc {
@@ -191,8 +196,8 @@ priv struct Loaded { grammar_of: str, query: str, name: str, grammar: Option<ts.
 
 /// The grammars loaded so far, and the names the project defines.
 pub struct Syntax {
-    /// Where `queries/` and `grammars/` are.
-    pub resources: str
+    /// The folder of the grammars' libraries.
+    pub grammars: str
     priv loaded: Vec<Loaded> = []
     pub problems: Vec<str> = []
     /// How long to hold up the caller for a language met for the first time. After that its text is
@@ -206,9 +211,9 @@ pub struct Syntax {
     /// Something was left plain for want of a grammar.
     priv missed: bool = false
     /// The languages that a fence in Markdown can name.
-    pub langs: Vec<Lang> = []
+    pub langs: Vec<ycode.Lang> = []
     /// The fences seen last, and their colours, so that only one that changed is read again.
-    priv fenced: Vec<(str, Vec<str>, Vec<Vec<Span>>)> = []
+    priv fenced: Vec<(str, Vec<str>, Vec<Vec<ycode.Span>>)> = []
     /// The open files' trees, cached line offsets, and the names that each defines.
     priv held: Vec<HeldDoc> = []
     /// Reusable scratch buffers for [[Syntax.paint]] so keystrokes avoid large reallocations.
@@ -232,35 +237,30 @@ pub fn Syntax.trim(mut x: Syntax) {
     x.raw_syms = []
 }
 
-/// New colours and symbols for rows `from..to`, which stand where `from..old_to` did.
-@derive(Eq, Show)
-pub struct Paint { pub from: u64, pub to: u64, pub old_to: u64, pub spans: Vec<Vec<Span>>, pub symbols: Vec<Symbol>, pub guess: Option<Guess> = .None }
+pub fn Syntax.new(grammars: str) -> Syntax { Syntax { grammars: grammars.clone() } }
 
-/// What to go by while the real colours are on their way: how many bytes the first row keeps at its
-/// start and the last at its end, and how long the rows are.
-@derive(Eq, Show)
-pub struct Guess { pub head: u64, pub tail: u64, pub widths: Vec<u64> }
+/// Where a language's grammar is.
+pub fn Syntax.library(x: Syntax, lang: ycode.Lang) -> str { "${x.grammars}/${lang.grammar}${if std.os.macos() { ".dylib" } else { ".so" }}" }
 
-pub fn Syntax.new(resources: str) -> Syntax { Syntax { resources: resources.clone() } }
-
-priv fn library_suffix() -> str { if std.os.macos() { ".dylib" } else { ".so" } }
+/// The query by a name. One that starts with `;+ NAME` adds to another.
+pub fn query_of(name: str) -> Option<str> {
+    for (own, text) in QUERIES {
+        if own != name { continue }
+        if !text.starts_with(";+ ") { return .Some(text.clone()) }
+        return .Some("${query_of(text.split("\n")[0][3..].trim()) ?? ""}\n$text")
+    }
+    .None
+}
 
 /// Loads a language's grammar once. A grammar that can't load is a problem to show, not an
 /// error: the file still opens, uncoloured.
-priv fn Syntax.need(mut x: Syntax, lang: Lang, ms: u32) -> u64 needs { ts.Sys, std.sys.Fs } {
+priv fn Syntax.need(mut x: Syntax, lang: ycode.Lang, ms: u32) -> u64 needs { ts.Sys, std.sys.Fs } {
     let at = x.loaded.find_index({ l => l.grammar_of == lang.grammar && l.query == lang.query })
     if at is .Some(i) { return i }
     let coming: Option<ts.Grammar> = .None
-    let query = (try std.sys.Fs.read_text("${x.resources}/queries/${lang.query}.scm")).ok()
-    // One that starts with `;+ NAME` adds to another.
-    if query is .Some(q) && q.starts_with(";+ ") {
-        let first = q.split("\n")[0].clone()
-        if (try std.sys.Fs.read_text("${x.resources}/queries/${first[3..].trim()}.scm")).ok() is .Some(under) { query = .Some("$under\n$q") }
-    }
-    match query {
+    match query_of(lang.query) {
         .Some(q) => {
-            let path = "${x.resources}/grammars/${lang.grammar}${library_suffix()}"
-            let opened = try ts.Grammar.open(path, "tree_sitter_${lang.grammar}", q)
+            let opened = try ts.Grammar.open(x.library(lang), "tree_sitter_${lang.grammar}", q)
             match move opened {
                 .Ok(g) => coming = .Some(move g)
                 .Err(e) => x.problems.push("${lang.name}: $e")
@@ -301,7 +301,7 @@ pub fn Syntax.arrived(mut x: Syntax) -> bool needs { ts.Sys } {
 }
 
 /// Whether a language's files can be read yet. Doesn't wait.
-pub fn Syntax.has(mut x: Syntax, lang: Lang) -> bool needs { ts.Sys, std.sys.Fs } {
+pub fn Syntax.has(mut x: Syntax, lang: ycode.Lang) -> bool needs { ts.Sys, std.sys.Fs } {
     let at = x.need(lang, 0)
     x.loaded[at].coming is .None
 }
@@ -315,25 +315,23 @@ pub fn Syntax.late(x: Syntax) -> Option<str> needs { ts.Sys } {
 pub fn Syntax.is_late(x: Syntax) -> bool needs { ts.Sys } { x.held.any({ h => h.held.is_late() }) }
 
 /// Colours `lines` and finds their symbols.
-pub fn Syntax.read(mut x: Syntax, lang: Lang, lines: Vec<str>, index: Index) -> (Vec<Vec<Span>>, Vec<Symbol>) needs { ts.Sys, std.sys.Fs } {
+pub fn Syntax.read(mut x: Syntax, lang: ycode.Lang, lines: Vec<str>, index: ycode.Index) -> (Vec<Vec<ycode.Span>>, Vec<ycode.Symbol>) needs { ts.Sys, std.sys.Fs } {
     if lang.prose { return x.read_page(lines, index) }
     let doc = HeldDoc { path: "", held: ts.Held.new(), meant: Meant.new() }
-    let empty_spans: Vec<Vec<Span>> = []
-    let empty_syms: Vec<Symbol> = []
-    let p = x.paint(lang, mut doc, lines, 0, 0, 0, 0, 0, empty_spans, empty_syms, false, index)
+    let p = x.paint(lang, mut doc, lines, [], [], Edit {}, index)
     doc.held.drop()
     if !lang.under.is_empty() { x.lay_under(lang, lines, mut p.spans, index) }
     (p.spans, p.symbols)
 }
 
 /// Asks the crew for a file's symbols. False if its language has none.
-pub fn Syntax.ask(mut x: Syntax, crew: ts.Crew, lang: Lang, id: u32, path: str) -> bool needs { ts.Sys, std.sys.Fs } {
+pub fn Syntax.ask(mut x: Syntax, crew: ts.Crew, lang: ycode.Lang, id: u32, path: str) -> bool needs { ts.Sys, std.sys.Fs } {
     let at = x.need(lang, x.patience)
     if x.loaded[at].grammar is .Some(g) { crew.ask(g, id, path) } else { false }
 }
 
 /// Puts what the crew found in the file at `path`, which is of `lang`, into `into`.
-pub fn Syntax.sort_out(mut x: Syntax, lang: Lang, crew: ts.Crew, move found: ts.Answer, path: str, mut into: Batch) needs { ts.Sys, std.sys.Fs } {
+pub fn Syntax.sort_out(mut x: Syntax, lang: ycode.Lang, crew: ts.Crew, move found: ts.Answer, path: str, mut into: ycode.Batch) needs { ts.Sys, std.sys.Fs } {
     let at = x.need(lang, x.patience)
     into.open(path)
     while crew.next(mut found) is .Some(f) {
@@ -351,42 +349,26 @@ priv fn Syntax.held_index(mut x: Syntax, path: str) -> u64 needs { ts.Sys } {
     }
 }
 
-/// Colours the rows of an open file that changed since the last call for it. `had` is how many
-/// rows it has colours for; with none, every row is done.
-pub fn Syntax.follow(mut x: Syntax, lang: Lang, path: str, lines: Vec<str>, had: u64, index: Index) -> Paint needs { ts.Sys, std.sys.Fs } {
+/// Colours the rows of an open file that changed since the last call for it: with tree-sitter told
+/// only of the lines that the latest edit touched, when it can be, and without the rows at either end
+/// that keep the `spans` and `symbols` they have. With no `spans`, every row is done.
+pub fn Syntax.follow(mut x: Syntax, lang: ycode.Lang, path: str, b: ycode.Buffer, spans: Vec<Vec<ycode.Span>>, symbols: Vec<ycode.Symbol>, index: ycode.Index) -> ycode.Paint needs { ts.Sys, std.sys.Fs } {
     if lang.prose || !lang.under.is_empty() {
         // Two languages, and short files: done afresh.
-        let (spans, symbols) = x.read(lang, lines, index)
-        return Paint { from: 0, to: lines.len(), old_to: had, spans, symbols }
+        let (rows, found) = x.read(lang, b.lines, index)
+        return ycode.Paint { from: 0, to: b.lines.len(), old_to: spans.len(), spans: rows, symbols: found }
     }
     let i = x.held_index(path)
     let doc = std.mem.replace(mut x.held[i], HeldDoc { path: "", held: ts.Held { handle: 0 }, meant: Meant.new() })
-    let empty_spans: Vec<Vec<Span>> = []
-    let empty_syms: Vec<Symbol> = []
-    let p = x.paint(lang, mut doc, lines, had, 0, 0, 0, 0, empty_spans, empty_syms, false, index)
-    x.held[i] = move doc
-    p
-}
-
-/// Fast incremental path for an open [[Doc]]: splices only the edited lines into tree-sitter
-/// when possible and trims unchanged leading/trailing rows before allocating `Vec<Span>`.
-pub fn Syntax.follow_doc(mut x: Syntax, lang: Lang, d: Doc, index: Index) -> Paint needs { ts.Sys, std.sys.Fs } {
-    let had = d.spans.len()
-    if lang.prose || !lang.under.is_empty() {
-        let (spans, symbols) = x.read(lang, d.buffer.lines, index)
-        return Paint { from: 0, to: d.buffer.lines.len(), old_to: had, spans, symbols }
-    }
-    let i = x.held_index(d.path)
-    let doc = std.mem.replace(mut x.held[i], HeldDoc { path: "", held: ts.Held { handle: 0 }, meant: Meant.new() })
-    let p = x.paint(lang, mut doc, d.buffer.lines, had, d.buffer.rev, d.buffer.edit_from, d.buffer.edit_old_to, d.buffer.edit_new_to, d.spans, d.symbols, had > 0, index)
+    let p = x.paint(lang, mut doc, b.lines, spans, symbols, Edit { rev: b.rev, from: b.edit_from, old_to: b.edit_old_to, new_to: b.edit_new_to }, index)
     x.held[i] = move doc
     p
 }
 
 /// Colours Markdown, and each fence as the language it names.
-priv fn Syntax.read_page(mut x: Syntax, lines: Vec<str>, index: Index) -> (Vec<Vec<Span>>, Vec<Symbol>) needs { ts.Sys, std.sys.Fs } {
-    let (spans, symbols, fences) = read_prose(lines)
-    let seen: Vec<(str, Vec<str>, Vec<Vec<Span>>)> = []
+priv fn Syntax.read_page(mut x: Syntax, lines: Vec<str>, index: ycode.Index) -> (Vec<Vec<ycode.Span>>, Vec<ycode.Symbol>) needs { ts.Sys, std.sys.Fs } {
+    let (spans, symbols, fences) = ycode.read_prose(lines)
+    let seen: Vec<(str, Vec<str>, Vec<Vec<ycode.Span>>)> = []
     for f in fences {
         let .Some(l) = x.langs.find_index({ l => l.id == f.lang || l.extensions.contains(f.lang) || std.text.lower(l.name) == f.lang }) else { continue }
         if x.langs[l].prose || f.from >= f.to { continue }
@@ -404,17 +386,15 @@ priv fn Syntax.read_page(mut x: Syntax, lines: Vec<str>, index: Index) -> (Vec<V
 }
 
 /// Colours what is between a template's `{{ }}` as the language it writes.
-priv fn Syntax.lay_under(mut x: Syntax, lang: Lang, lines: Vec<str>, mut spans: Vec<Vec<Span>>, index: Index) needs { ts.Sys, std.sys.Fs } {
+priv fn Syntax.lay_under(mut x: Syntax, lang: ycode.Lang, lines: Vec<str>, mut spans: Vec<Vec<ycode.Span>>, index: ycode.Index) needs { ts.Sys, std.sys.Fs } {
     let doc = HeldDoc { path: "", held: ts.Held.new(), meant: Meant.new() }
-    let empty_spans: Vec<Vec<Span>> = []
-    let empty_syms: Vec<Symbol> = []
-    let p = x.paint(Lang { id: lang.under.clone(), grammar: lang.under.clone(), query: lang.under.clone(), under: "", ..lang.clone() }, mut doc, without_marks(lines), 0, 0, 0, 0, 0, empty_spans, empty_syms, false, index)
+    let p = x.paint(ycode.Lang { id: lang.under.clone(), grammar: lang.under.clone(), query: lang.under.clone(), under: "", ..lang.clone() }, mut doc, without_marks(lines), [], [], Edit {}, index)
     doc.held.drop()
     for i in 0..lines.len() {
-        let over = Vec.filled<u8>(lines[i].len(), T_PLAIN)
+        let over = Vec.filled<u8>(lines[i].len(), ycode.T_PLAIN)
         for sp in p.spans[i] { for k in sp.start.to_u64()..sp.end.to_u64() { over[k] = sp.tok } }
-        for sp in spans[i] { if sp.tok != T_PLAIN { for k in sp.start.to_u64()..sp.end.to_u64() { over[k] = sp.tok } } }
-        spans[i] = spans_of(over)
+        for sp in spans[i] { if sp.tok != ycode.T_PLAIN { for k in sp.start.to_u64()..sp.end.to_u64() { over[k] = sp.tok } } }
+        spans[i] = ycode.spans_of(over)
     }
 }
 
@@ -453,7 +433,7 @@ pub fn Syntax.keep(mut x: Syntax, open: Vec<str>) needs { ts.Sys } {
     x.held.retain { h => open.contains(h.path) }
 }
 
-priv fn row_matches_toks(row: Vec<Span>, toks: Vec<u8>, start: u64, n: u64) -> bool {
+priv fn row_matches_toks(row: Vec<ycode.Span>, toks: Vec<u8>, start: u64, n: u64) -> bool {
     if n == 0 { return row.is_empty() }
     let a: u64 = 0
     let si: u64 = 0
@@ -469,7 +449,7 @@ priv fn row_matches_toks(row: Vec<Span>, toks: Vec<u8>, start: u64, n: u64) -> b
     si == rn
 }
 
-priv fn first_sym_at(syms: Vec<Symbol>, line: u64) -> u64 {
+priv fn first_sym_at(syms: Vec<ycode.Symbol>, line: u64) -> u64 {
     let lo: u64 = 0
     let hi = syms.len()
     while lo < hi {
@@ -480,7 +460,7 @@ priv fn first_sym_at(syms: Vec<Symbol>, line: u64) -> u64 {
 }
 
 @derive(Copy)
-priv struct RawSym { line: u64, col: u64, kind: Kind, a: u64, b: u64 }
+priv struct RawSym { line: u64, col: u64, kind: ycode.Kind, a: u64, b: u64 }
 
 priv fn first_raw_sym_at(syms: Vec<RawSym>, line: u64) -> u64 {
     let lo: u64 = 0
@@ -492,7 +472,7 @@ priv fn first_raw_sym_at(syms: Vec<RawSym>, line: u64) -> u64 {
     lo
 }
 
-priv fn line_raw_syms_match(old_syms: Vec<Symbol>, old_line: u64, new_syms: Vec<RawSym>, new_line: u64, bytes: [u8], buf_base: u64) -> bool {
+priv fn line_raw_syms_match(old_syms: Vec<ycode.Symbol>, old_line: u64, new_syms: Vec<RawSym>, new_line: u64, bytes: [u8], buf_base: u64) -> bool {
     let oi = first_sym_at(old_syms, old_line)
     let ni = first_raw_sym_at(new_syms, new_line)
     while oi < old_syms.len() && old_syms[oi].at.line == old_line {
@@ -561,7 +541,8 @@ priv fn patch_starts(mut starts: Vec<u64>, mut total_len: u64, lines: Vec<str>, 
     total_len = pos
 }
 
-priv fn Syntax.paint(mut x: Syntax, lang: Lang, mut doc: HeldDoc, lines: Vec<str>, had: u64, rev: u64, edit_from: u64, edit_old_to: u64, edit_new_to: u64, old_spans: Vec<Vec<Span>>, old_syms: Vec<Symbol>, can_trim: bool, index: Index) -> Paint needs { ts.Sys, std.sys.Fs } {
+priv fn Syntax.paint(mut x: Syntax, lang: ycode.Lang, mut doc: HeldDoc, lines: Vec<str>, old_spans: Vec<Vec<ycode.Span>>, old_syms: Vec<ycode.Symbol>, edit: Edit, index: ycode.Index) -> ycode.Paint needs { ts.Sys, std.sys.Fs } {
+    let had = old_spans.len()
     let at = x.need(lang, x.patience)
     let buf = std.mem.replace(mut x.buf, std.bytes.Bytes.new())
     let toks = std.mem.replace(mut x.toks, [])
@@ -579,18 +560,18 @@ priv fn Syntax.paint(mut x: Syntax, lang: Lang, mut doc: HeldDoc, lines: Vec<str
     let limit = if x.patience > 1_000 || had == 0 { ts.NO_LIMIT } else if x.soon == 0 { 0 } else { x.soon_us }
     if x.loaded[at].grammar is .Some(g) {
         let touched_opt: Option<ts.Touched> = .None
-        if had > 0 && rev > 0 && doc.rev > 0 && doc.rev + 1 == rev && doc.starts.len() == had && edit_from < edit_old_to && edit_old_to <= had && edit_new_to <= lines.len() && !doc.held.is_late() {
-            let old_start = doc.starts[edit_from]
-            let old_end = if edit_old_to < doc.starts.len() { doc.starts[edit_old_to] } else { doc.total_len }
+        if had > 0 && edit.rev > 0 && doc.rev > 0 && doc.rev + 1 == edit.rev && doc.starts.len() == had && edit.from < edit.old_to && edit.old_to <= had && edit.new_to <= lines.len() && !doc.held.is_late() {
+            let old_start = doc.starts[edit.from]
+            let old_end = if edit.old_to < doc.starts.len() { doc.starts[edit.old_to] } else { doc.total_len }
             buf.clear()
-            for i in edit_from..edit_new_to {
+            for i in edit.from..edit.new_to {
                 buf.push_str(lines[i])
                 buf.push_byte(10)
             }
             let new_span = buf.len()
-            if g.splice_us_with(doc.held, old_start.to_u32(), old_end.to_u32(), edit_from.to_u32(), buf.view_of(), limit, mut ts_out) is .Some(t) {
-                patch_starts(mut doc.starts, mut doc.total_len, lines, edit_from, edit_old_to, edit_new_to, old_end - old_start, new_span)
-                doc.rev = if t.late { 0 } else { rev }
+            if g.splice_us_with(doc.held, old_start.to_u32(), old_end.to_u32(), edit.from.to_u32(), buf.view_of(), limit, mut ts_out) is .Some(t) {
+                patch_starts(mut doc.starts, mut doc.total_len, lines, edit.from, edit.old_to, edit.new_to, old_end - old_start, new_span)
+                doc.rev = if t.late { 0 } else { edit.rev }
                 spliced = true
                 touched_opt = .Some(t)
             }
@@ -606,18 +587,18 @@ priv fn Syntax.paint(mut x: Syntax, lang: Lang, mut doc: HeldDoc, lines: Vec<str
             doc.total_len = buf.len()
             buf_base = 0
             touched_opt = g.update_us_with(doc.held, buf.view_of(), limit, mut ts_out)
-            doc.rev = match touched_opt { .Some(t) if !t.late => rev, _ => 0 }
+            doc.rev = match touched_opt { .Some(t) if !t.late => edit.rev, _ => 0 }
         }
         if touched_opt is .Some(touched) {
             if !touched.whole && had > 0 {
-                from = line_of(doc.starts, touched.from.to_u64())
-                to = lesser(line_of(doc.starts, touched.to.to_u64()) + 1, lines.len())
+                from = ycode.line_of(doc.starts, touched.from.to_u64())
+                to = std.num.min(ycode.line_of(doc.starts, touched.to.to_u64()) + 1, lines.len())
             }
             if touched.late {
                 let old_to = (to + had).saturating_sub(lines.len())
                 if old_to < from {
                     x.buf = move buf; x.toks = move toks; x.ts_out = move ts_out; x.cap_raw = move cap_raw; x.caps = move caps; x.raw_syms = move raw_syms
-                    return Paint { from: 0, to: 0, old_to: 0, spans: [], symbols: [] }
+                    return ycode.Paint { from: 0, to: 0, old_to: 0, spans: [], symbols: [] }
                 }
                 doc.meant.shift(from, to, old_to)
                 let widths = Vec.with_capacity<u64>(to - from)
@@ -625,7 +606,7 @@ priv fn Syntax.paint(mut x: Syntax, lang: Lang, mut doc: HeldDoc, lines: Vec<str
                 let tail = (doc.starts[to - 1] + lines[to - 1].len()).saturating_sub(touched.to.to_u64())
                 let head = touched.from.to_u64() - doc.starts[from]
                 x.buf = move buf; x.toks = move toks; x.ts_out = move ts_out; x.cap_raw = move cap_raw; x.caps = move caps; x.raw_syms = move raw_syms
-                return Paint { from, to, old_to, spans: [], symbols: [], guess: .Some(Guess { head, tail, widths }) }
+                return ycode.Paint { from, to, old_to, spans: [], symbols: [], guess: .Some(ycode.Guess { head, tail, widths }) }
             }
             if spliced {
                 // Only materialize bytes for the changed line window `from..to`.
@@ -645,9 +626,9 @@ priv fn Syntax.paint(mut x: Syntax, lang: Lang, mut doc: HeldDoc, lines: Vec<str
                     let m = x.loaded[at].meanings[c.name.to_u64()]
                     let cs = c.start.to_u64()
                     if m.defines == 0 || cs < doc.starts[from] || cs >= end { continue }
-                    let ce = lesser(c.end.to_u64(), buf_base + bytes.len())
+                    let ce = std.num.min(c.end.to_u64(), buf_base + bytes.len())
                     let name = std.text.from_utf8_lossy(bytes[cs - buf_base..ce - buf_base])
-                    fresh.push(Defined { name: if m.path { module_of(name) } else { name }, line: line_of(doc.starts, cs), what: m.defines })
+                    fresh.push(Defined { name: if m.path { module_of(name) } else { name }, line: ycode.line_of(doc.starts, cs), what: m.defines })
                 }
                 let whole = from == 0 && to == lines.len()
                 let old_to: u64 = if whole { NO_ROW } else { to + had - lines.len() }
@@ -686,39 +667,39 @@ priv fn Syntax.paint(mut x: Syntax, lang: Lang, mut doc: HeldDoc, lines: Vec<str
     let end = if to < doc.starts.len() { doc.starts[to] } else { doc.total_len }
     let need_toks = end - base
     if toks.len() < need_toks {
-        for _ in toks.len()..need_toks { toks.push(T_PLAIN) }
+        for _ in toks.len()..need_toks { toks.push(ycode.T_PLAIN) }
     }
-    for i in 0..need_toks { toks[i] = T_PLAIN }
-    let kin = family(lang.query)
+    for i in 0..need_toks { toks[i] = ycode.T_PLAIN }
+    let kin = ycode.family(lang.query)
     for c in caps {
         let m = x.loaded[at].meanings[c.name.to_u64()]
         if m.skip || m.defines > 0 { continue }
         let a = c.start.to_u64()
-        let b = lesser(c.end.to_u64(), doc.total_len)
+        let b = std.num.min(c.end.to_u64(), doc.total_len)
         let tok = m.tok
         if m.lookup > 2 {
             if a < buf_base || b > bytes_end || !doc.meant.has(bytes[a - buf_base..b - buf_base], m.lookup) { continue }
         } else if m.lookup > 0 {
-            if a < buf_base || b > bytes_end || index.declares(bytes[a - buf_base..b - buf_base], kin) & m.lookup == 0 { tok = if m.lookup == 1 { T_TYPE_SYSTEM } else { T_FUNC_SYSTEM } }
+            if a < buf_base || b > bytes_end || index.declares(bytes[a - buf_base..b - buf_base], kin) & m.lookup == 0 { tok = if m.lookup == 1 { ycode.T_TYPE_SYSTEM } else { ycode.T_FUNC_SYSTEM } }
         }
         if m.holes != .None {
-            let ca = greater(a, buf_base)
-            let cb = lesser(b, bytes_end)
+            let ca = std.num.max(a, buf_base)
+            let cb = std.num.min(b, bytes_end)
             if ca < cb { fill_holes(bytes[ca - buf_base..cb - buf_base], m.holes, ca, mut toks, base) }
             continue
         }
         // A long comment can start above these rows and end below them.
         // `fn Queue.push` declares all of `Queue.push`; its first word alone is captured.
         if m.symbol is .Some(.Function) && b >= buf_base {
-            while b + 1 < bytes_end && bytes[b - buf_base] == '.' && is_word(bytes[b + 1 - buf_base]) {
+            while b + 1 < bytes_end && bytes[b - buf_base] == '.' && ycode.is_word(bytes[b + 1 - buf_base]) {
                 b += 1
-                while b < bytes_end && is_word(bytes[b - buf_base]) { b += 1 }
+                while b < bytes_end && ycode.is_word(bytes[b - buf_base]) { b += 1 }
             }
         }
-        for i in greater(a, base)..lesser(b, end) { toks[i - base] = tok }
+        for i in std.num.max(a, base)..std.num.min(b, end) { toks[i - base] = tok }
         if m.symbol is .Some(kind) && a >= base && a >= buf_base {
-            let line = line_of(doc.starts, a)
-            let be = lesser(b, bytes_end)
+            let line = ycode.line_of(doc.starts, a)
+            let be = std.num.min(b, bytes_end)
             let quoted = be > a + 2 && bytes[a - buf_base] == '"' && bytes[be - 1 - buf_base] == '"'
             let sa = if quoted { a + 1 } else { a }
             let sb = if quoted { be - 1 } else { be }
@@ -735,7 +716,7 @@ priv fn Syntax.paint(mut x: Syntax, lang: Lang, mut doc: HeldDoc, lines: Vec<str
     let trim_from = from
     let trim_to = to
     let trim_old_to = if had == 0 { 0 } else { to + had - lines.len() }
-    if can_trim && had == old_spans.len() && trim_old_to <= had {
+    if had > 0 && trim_old_to <= had {
         while trim_from < trim_to && trim_from < trim_old_to {
             if !row_matches_toks(old_spans[trim_from], toks, doc.starts[trim_from] - base, lines[trim_from].len()) { break }
             if !line_raw_syms_match(old_syms, trim_from, raw_syms, trim_from, bytes, buf_base) { break }
@@ -749,12 +730,12 @@ priv fn Syntax.paint(mut x: Syntax, lang: Lang, mut doc: HeldDoc, lines: Vec<str
         }
     }
     // Materialize `Symbol` strings only for the trimmed changed line range.
-    let unique: Vec<Symbol> = []
+    let unique: Vec<ycode.Symbol> = []
     for rs in raw_syms {
         if rs.line < trim_from || rs.line >= trim_to { continue }
-        unique.push(Symbol { name: std.text.from_utf8_lossy(bytes[rs.a - buf_base..rs.b - buf_base]), kind: rs.kind, at: Pos { line: rs.line, col: rs.col } })
+        unique.push(ycode.Symbol { name: std.text.from_utf8_lossy(bytes[rs.a - buf_base..rs.b - buf_base]), kind: rs.kind, at: ycode.Pos { line: rs.line, col: rs.col } })
     }
-    let spans = Vec.with_capacity<Vec<Span>>(trim_to - trim_from)
+    let spans = Vec.with_capacity<Vec<ycode.Span>>(trim_to - trim_from)
     for i in trim_from..trim_to {
         let start = doc.starts[i] - base
         let n = lines[i].len()
@@ -766,13 +747,13 @@ priv fn Syntax.paint(mut x: Syntax, lang: Lang, mut doc: HeldDoc, lines: Vec<str
             let cur = toks[start + k]
             if cur != prev { count += 1; prev = cur }
         }
-        let row = Vec.with_capacity<Span>(count)
+        let row = Vec.with_capacity<ycode.Span>(count)
         let a: u64 = 0
         while a < n {
             let tok = toks[start + a]
             let b = a + 1
             while b < n && toks[start + b] == tok { b += 1 }
-            row.push(Span { start: a.to_u32(), end: b.to_u32(), tok })
+            row.push(ycode.Span { start: a.to_u32(), end: b.to_u32(), tok })
             a = b
         }
         spans.push(move row)
@@ -783,114 +764,5 @@ priv fn Syntax.paint(mut x: Syntax, lang: Lang, mut doc: HeldDoc, lines: Vec<str
     x.cap_raw = move cap_raw
     x.caps = move caps
     x.raw_syms = move raw_syms
-    Paint { from: trim_from, to: trim_to, old_to: trim_old_to, spans, symbols: unique }
-}
-
-/// Rows that keep the colours of `first` before an edit and those of `last` after it.
-priv fn guessed(g: Guess, first: Vec<Span>, last: Vec<Span>) -> Vec<Vec<Span>> {
-    let rows: Vec<Vec<Span>> = []
-    let old: u64 = if last.is_empty() { 0 } else { last[last.len() - 1].end.to_u64() }
-    for i in 0..g.widths.len() {
-        let n = g.widths[i]
-        let row: Vec<Span> = []
-        let at: u64 = 0
-        let tok = T_PLAIN
-        if i == 0 {
-            for s in first {
-                if s.start.to_u64() >= g.head || at >= n { break }
-                let end = lesser(lesser(s.end.to_u64(), g.head), n)
-                row.push(Span { start: at.to_u32(), end: end.to_u32(), tok: s.tok })
-                at = end
-                tok = s.tok
-            }
-        }
-        let tail = if i + 1 == g.widths.len() { greater(n.saturating_sub(lesser(g.tail, old)), at) } else { n }
-        if at < tail { row.push(Span { start: at.to_u32(), end: tail.to_u32(), tok }); at = tail }
-        if at < n {
-            for s in last {
-                // Counted from the end, which both have in common.
-                let end = n.saturating_sub(old - s.end.to_u64())
-                if end <= at { continue }
-                row.push(Span { start: at.to_u32(), end: end.to_u32(), tok: s.tok })
-                at = end
-            }
-        }
-        rows.push(move row)
-    }
-    rows
-}
-
-/// Whether the file shows all of this already, as when a guess was right.
-pub fn Paint.is_shown(p: Paint, spans: Vec<Vec<Span>>, symbols: Vec<Symbol>) -> bool {
-    if p.guess is .Some(_) || p.to != p.old_to || p.to > spans.len() { return false }
-    for i in p.from..p.to { if spans[i] != p.spans[i - p.from] { return false } }
-    let n: u64 = 0
-    for s in symbols {
-        if s.at.line < p.from || s.at.line >= p.to { continue }
-        if n >= p.symbols.len() || p.symbols[n] != s { return false }
-        n += 1
-    }
-    n == p.symbols.len()
-}
-
-/// Puts a file's new colours and symbols where the old ones stood.
-pub fn Paint.lay(move p: Paint, mut spans: Vec<Vec<Span>>, mut symbols: Vec<Symbol>) {
-    let Paint { from, to, old_to, spans: rows, symbols: fresh, guess } = move p
-    if guess is .Some(g) {
-        // A row added after the last stands where none did.
-        let bare: Vec<Span> = []
-        rows = if old_to == from { guessed(g, bare, bare) } else { guessed(g, spans[from], spans[old_to - 1]) }
-        // What was declared there still is, as far as anyone knows.
-        for x in symbols { if x.at.line >= from && x.at.line < lesser(to, old_to) { fresh.push(x.clone()) } }
-    }
-    if to == old_to {
-        let i = from
-        for row in move rows { spans[i] = move row; i += 1 }
-        // Fast path: when line count didn't change and symbols in `from..to` are identical, avoid
-        // cloning the entire file's symbol list on every keystroke.
-        let same = true
-        let fi: u64 = 0
-        for s in symbols {
-            if s.at.line < from { continue }
-            if s.at.line >= to { break }
-            if fi >= fresh.len() || s != fresh[fi] { same = false; break }
-            fi += 1
-        }
-        if same && fi == fresh.len() { return }
-    } else {
-        let old = std.mem.replace(mut spans, [])
-        let out = Vec.with_capacity<Vec<Span>>(old.len() - (old_to - from) + rows.len())
-        let waiting: Option<Vec<Vec<Span>>> = .Some(move rows)
-        let i: u64 = 0
-        for row in move old {
-            if i == from && std.mem.replace(mut waiting, .None) is .Some(list) { for r in move list { out.push(move r) } }
-            if i < from || i >= old_to { out.push(move row) }
-            i += 1
-        }
-        if move waiting is .Some(list) { for r in move list { out.push(move r) } }
-        spans = move out
-    }
-    let old_syms = std.mem.replace(mut symbols, [])
-    let kept = Vec.with_capacity<Symbol>(old_syms.len() + fresh.len())
-    let pending: Option<Vec<Symbol>> = .Some(move fresh)
-    for s in move old_syms {
-        if s.at.line >= from && std.mem.replace(mut pending, .None) is .Some(list) { for f in move list { kept.push(move f) } }
-        if s.at.line < from { kept.push(move s) } else if s.at.line >= old_to {
-            let moved = move s
-            moved.at.line = moved.at.line + to - old_to
-            kept.push(move moved)
-        }
-    }
-    if move pending is .Some(list) { for f in move list { kept.push(move f) } }
-    symbols = move kept
-}
-
-pub fn line_of(starts: Vec<u64>, at: u64) -> u64 {
-    let lo: u64 = 0
-    let hi = starts.len()
-    while lo + 1 < hi {
-        let mid = (lo + hi) / 2
-        if starts[mid] <= at { lo = mid } else { hi = mid }
-    }
-    lo
+    ycode.Paint { from: trim_from, to: trim_to, old_to: trim_old_to, spans, symbols: unique }
 }

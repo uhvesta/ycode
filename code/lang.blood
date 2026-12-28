@@ -1,5 +1,5 @@
-/// The languages table (`resources/languages.json`). Adding a language needs an entry there, a
-/// grammar library and a highlight query; nothing in the app knows a language by name.
+/// The languages table (`languages.json`). Adding a language needs an entry there, a grammar library
+/// and a query in `syntax/queries`; nothing in the app knows a language by name.
 namespace ycode
 
 pub struct Lang {
@@ -128,6 +128,9 @@ pub fn parse_languages(text: str) -> Vec<Lang> fails { std.json.Bad } {
     for i in 0..root.len() { if root.at_view(i) is .Some(v) && lang_at(v) is .Some(l) { out.push(move l) } }
     out
 }
+
+/// Those of [[LANGUAGES]].
+pub fn bundled_languages() -> Vec<Lang> { (try parse_languages(LANGUAGES)).ok() ?? [] }
 
 /// Applies user overrides from a second `languages.json`: matching `id`s replace the fields given,
 /// and new `id`s are appended.

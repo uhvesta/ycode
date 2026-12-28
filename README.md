@@ -202,10 +202,10 @@ are menus: a folder lists what is in it, and typing narrows the list.
 
 Nothing about a language is in the code.
 
-- **Languages:** `resources/languages.json` names each one's extensions, the programs in a script's
+- **Languages:** `code/languages.json` names each one's extensions, the programs in a script's
   `#!` line, grammar, query, server, and build, run and test commands. A new language is an entry
-  there, a grammar library in `resources/grammars/` and a query in `resources/queries/`. Put entries
-  in `~/.config/ycode/languages.json` to override a language's server or commands (for example,
+  there, a grammar library in `resources/grammars/` and a query in `syntax/queries/`, and then
+  `scripts/bundle.sh`. Put entries in `~/.config/ycode/languages.json` to override a language's server or commands (for example,
   `[{"id": "go", "lsp": ["gopls"]}]`).
 - **Colours:** a query's captures are Xcode's token classes, plus `@quiet` for what every file has to
   say, such as Go's `if err != nil`. `@module` and `@field` colour a
@@ -247,11 +247,12 @@ The editor is also a C library with a Rust crate around it: see [`embed/`](embed
 - [`ts-blood`](https://github.com/uhvesta/ts-blood) binds the tree-sitter runtime (MIT) and loads grammars at run time.
 - `code/` is code as text and what is known of it: lines and places, words, colours, themes, languages and
   symbols. It has no window, no files and no C, so other apps use it too, as the package `ycode`.
+- `syntax/` finds the colours and symbols of code by tree-sitter, for other apps too, as `ycode.syntax`.
 - `app/` is the editor. `reduce.blood` holds all behaviour and does no I/O; it queues `Request`s that the
   driver in `main.blood` performs. Views only read `State`.
 
 ```bash
-blood test app/ code/
+blood test app/ code/ syntax/
 ```
 
 A snapshot runs steps, then writes one frame with no window:

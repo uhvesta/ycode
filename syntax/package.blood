@@ -1,0 +1,12 @@
+/// The colours and symbols of code, by tree-sitter: what each language's grammar and query find in it,
+/// again only where an edit was. Grammars are libraries that are loaded when a language is first met.
+Package {
+    name: "ycode.syntax"
+    version: "0.1.0"
+    caps: [.Fs]
+    test_caps: [.Clock, .Env, .Fs]
+    deps: [
+        Dep { name: "ycode", source: .Workspace }
+        Dep { name: "ts", source: .Git { url: "https://github.com/uhvesta/ts-blood.git", rev: "e688e04d44e9d5aaf478402b2e8b5df3b5d29b75" }, allow_ffi: true }
+    ]
+}

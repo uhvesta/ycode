@@ -249,7 +249,7 @@ pub fn find_resources() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.
     let by = folder_of((try std.sys.Process.self_path()).ok() ?? "/")
     for dir in [std.sys.Env.var("YCODE_RESOURCES") ?? "", "$by/../resources", "$by/../share/ycode/resources", "$home/.local/share/ycode/resources", "resources"] {
         if dir.is_empty() { continue }
-        if (try std.sys.Fs.exists("$dir/languages.json")).ok() ?? false { return .Some(dir.clone()) }
+        if (try std.sys.Fs.exists("$dir/keymap.json")).ok() ?? false { return .Some(dir.clone()) }
     }
     .None
 }
