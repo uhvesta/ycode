@@ -1,0 +1,140 @@
+/// The tree of the files that a patch changes: folders, their files, and the changes in each.
+namespace ycode
+
+@derive(Copy, Eq, Show)
+pub enum Leaf {
+    /// The pull requests' heading, one of them, and what shows the closed ones.
+    Pulls
+    Pull(u64)
+    OldPulls
+    /// Goes back from another review to the working tree's.
+    Mine
+    /// What the files below are of.
+    Title
+    /// The conversation about a pull request, and its commits.
+    Talk
+    Commits
+    Folder
+    /// A file of the review, or of the changes when no review is open.
+    File(u64)
+    Hunk { file: u64, row: u64 }
+}
+
+/// A row of the tree. `path` is what opens and closes it.
+@derive(Eq, Show)
+pub struct Twig { pub what: Leaf, pub depth: u64, pub name: str, pub path: str = "", pub open: bool = false }
+
+/// Sorts paths as a tree shows them: in each folder, its folders before its files.
+pub fn tree_key(path: str) -> str {
+    let out = std.text.Builder.new()
+    let parts = path.split("/")
+    for i in 0..parts.len() { out.push_str(if i + 1 < parts.len() { "0${parts[i]}/" } else { "1${parts[i]}" }) }
+    out.finish()
+}
+
+pub fn sort_tree(mut files: Vec<FileDiff>) { files.sort_by { a, b => tree_key(a.path).cmp(tree_key(b.path)) } }
+
+/// Whether something in the tree is open: as it was last left, or else as `usual`.
+pub fn is_turned(turned: Vec<(str, bool)>, path: str, usual: bool) -> bool {
+    match turned.find_index({ t => t.0 == path }) { .Some(i) => turned[i].1, .None => usual }
+}
+
+/// Adds the files `from..to`, which are all in one folder whose path is `skip` bytes long.
+pub fn grow(mut out: Vec<Twig>, turned: Vec<(str, bool)>, paths: Vec<str>, hunks: Vec<Vec<Twig>>, from: u64, to: u64, skip: u64, depth: u64) {
+    let i = from
+    while i < to {
+        let rest = paths[i][skip..].clone()
+        let .Some(cut) = (try rest.find("/")).ok() else {
+            out.push(Twig { what: .File(i), depth, name: rest, path: paths[i].clone(), open: !hunks[i].is_empty() })
+            for k in hunks[i] { out.push(Twig { depth: depth + 1, ..k.clone() }) }
+            i += 1
+            continue
+        }
+        let end = skip + cut + 1
+        let n = i
+        while n < to && paths[n].starts_with(paths[i][0..end]) { n += 1 }
+        // A folder that holds one folder and nothing else is one row with it.
+        loop {
+            let .Some(more) = (try paths[i][end..].find("/")).ok() else { break }
+            if !paths[n - 1].starts_with(paths[i][0..end + more + 1]) { break }
+            end += more + 1
+        }
+        let path = paths[i][0..end].clone()
+        let open = is_turned(turned, path, true)
+        out.push(Twig { what: .Folder, depth, name: paths[i][skip..end - 1].clone(), path, open })
+        if open { grow(mut out, turned, paths, hunks, i, n, end, depth + 1) }
+        i = n
+    }
+}
+
+/// Every run of changed lines, as the arrows step through them: its first row, and the lines it
+/// starts at on the old side and the new. Git puts runs that are close together in one hunk.
+pub fn changes_of(rows: Vec<DiffRow>) -> Vec<(u64, u64, u64)> {
+    let out: Vec<(u64, u64, u64)> = []
+    let old: u64 = 1
+    let new: u64 = 1
+    let inside = false
+    for i in 0..rows.len() {
+        let changed = rows[i].kind is .Gone | .New
+        if changed && !inside { out.push((i, old, new)) }
+        inside = changed
+        if rows[i].kind is .Hunk { if rows[i].old > 0 { old = rows[i].old }; if rows[i].new > 0 { new = rows[i].new }; continue }
+        if rows[i].old > 0 { old = rows[i].old + 1 }
+        if rows[i].new > 0 { new = rows[i].new + 1 }
+    }
+    out
+}
+
+/// What to call a run of changes: the first line it changes that says something.
+pub fn hunk_name(rows: Vec<DiffRow>, at: u64) -> str {
+    let best = ""
+    let most: u64 = 0
+    let i = at
+    while i < rows.len() && rows[i].kind is .Gone | .New {
+        let t = rows[i].text.trim()
+        if !t.is_empty() {
+            let says = t.len() > 2 && !(t.starts_with("//") || t.starts_with("#") || t.starts_with("/*") || t.starts_with("*") || t.starts_with("--"))
+            // What came is better than what went.
+            let worth: u64 = (if says { 3 } else { 1 }) + (if rows[i].kind is .New { 1 } else { 0 })
+            if worth > most { most = worth; best = t.clone() }
+            if most == 4 { break }
+        }
+        i += 1
+    }
+    if best.is_empty() { "Blank lines" } else { best }
+}
+
+/// The first line of a run of changes: which side it is on, its number there, and what kinds the run has.
+pub fn hunk_start(rows: Vec<DiffRow>, at: u64) -> (bool, u64, bool, bool) {
+    let first: Option<(bool, u64)> = .None
+    let gone = false
+    let new = false
+    let i = at
+    while i < rows.len() && rows[i].kind is .Gone | .New {
+        if rows[i].kind is .Gone { gone = true; if first is .None { first = .Some((true, rows[i].old)) } }
+        if rows[i].kind is .New { new = true; if first is .None || first is .Some((true, _)) { first = .Some((false, rows[i].new)) } }
+        i += 1
+    }
+    let (old, line) = first ?? (false, 1)
+    (old, line, gone, new)
+}
+
+/// The run of changes that a band is in, or the last before it, or else the first.
+pub fn Review.hunk_at(r: Review, at: u64) -> Option<(u64, u64)> {
+    if at >= r.placed.len() || r.file >= r.files.len() { return .None }
+    let f = r.file
+    // A comment is where its line is.
+    let k = at
+    while k > 0 && !(r.placed[k].what is .Line { .. }) { k -= 1 }
+    let (left, n): (bool, u64) = match r.placed[k].what {
+        .Line { right: .Some(i), .. } => (false, r.rows(f)[i].new)
+        .Line { left: .Some(i), .. } => (true, r.rows(f)[i].old)
+        _ => (false, 0)
+    }
+    let best: Option<u64> = .None
+    for (row, old, new) in changes_of(r.files[f].rows) {
+        if best is .Some(_) && (if left { old } else { new }) > n { break }
+        best = .Some(row)
+    }
+    match best { .Some(k) => .Some((f, k)), .None => .None }
+}

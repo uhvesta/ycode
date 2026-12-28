@@ -1,0 +1,206 @@
+/// Patches, as `git diff`, `git format-patch` or `diff -u` writes them: their files, their lines, and
+/// whole files with the change in them.
+namespace ycode
+
+@derive(Copy, Eq, Show)
+pub enum RowKind { Same, Gone, New, Hunk }
+
+/// One line of a patch. `old` and `new` are its line numbers on each side, from 1, or 0 where it
+/// isn't. `from..to` are the bytes that differ from the line it replaced.
+@derive(Eq, Show)
+pub struct DiffRow {
+    pub kind: RowKind
+    pub old: u64 = 0
+    pub new: u64 = 0
+    pub text: str
+    pub spans: Vec<Span> = []
+    pub from: u64 = 0
+    pub to: u64 = 0
+}
+
+/// What a patch does to one file. `status` is M, A, D or R, as git writes them.
+@derive(Eq, Show)
+pub struct FileDiff {
+    pub path: str
+    pub old_path: str = ""
+    pub status: str = "M"
+    pub rows: Vec<DiffRow> = []
+    pub added: u64 = 0
+    pub removed: u64 = 0
+    /// The whole file with its changes, once it was asked for.
+    pub full: Vec<DiffRow> = []
+    pub binary: bool = false
+    /// Collapsed, because it has been read.
+    pub viewed: bool = false
+}
+
+/// A path from a `---`, `+++` or `rename` line: without its quotes, date and `a/` or `b/`.
+priv fn patch_path(raw: str, prefixed: bool) -> str {
+    let t = raw.clone()
+    if (try t.find("\t")).ok() is .Some(i) { t = t[0..i].clone() }
+    if t.len() > 1 && t.starts_with("\"") && t.ends_with("\"") {
+        let inner = t[1..t.len() - 1].clone()
+        t = inner.replace("\\\"", "\"").replace("\\\\", "\\")
+    }
+    if t == "/dev/null" { return "" }
+    if prefixed && t.len() > 2 && (t.starts_with("a/") || t.starts_with("b/")) { t[2..].clone() } else { t }
+}
+
+priv fn part(text: str, at: diff.Span) -> str { text[at.start..at.end].clone() }
+
+/// The files that a patch changes. Text around the patch, such as an e-mail's, is skipped.
+pub fn parse_diff(text: str) -> Vec<FileDiff> {
+    let out: Vec<FileDiff> = []
+    // Whether the last file came from a `diff --git` line and has no `---` yet.
+    let headed = false
+    let before = ""
+    let rows = diff.patch_rows(text)
+    while rows.next() is .Some(row) {
+        let f = out.len().saturating_sub(1)
+        match row {
+            .Context { old_line, new_line, text: t, .. } => if !out.is_empty() { out[f].rows.push(DiffRow { kind: .Same, old: old_line, new: new_line, text: part(text, t) }) }
+            .Delete { old_line, text: t, .. } => if !out.is_empty() {
+                out[f].rows.push(DiffRow { kind: .Gone, old: old_line, text: part(text, t) })
+                out[f].removed += 1
+            }
+            .Add { new_line, text: t, .. } => if !out.is_empty() {
+                out[f].rows.push(DiffRow { kind: .New, new: new_line, text: part(text, t) })
+                out[f].added += 1
+            }
+            .HunkHeader { header, raw, .. } => if !out.is_empty() {
+                headed = false
+                out[f].rows.push(DiffRow { kind: .Hunk, old: header.a_start, new: header.b_start, text: part(text, raw).trim_end().clone() })
+            }
+            .OldFile { label, .. } => before = patch_path(part(text, label), true)
+            .NewFile { label, .. } => {
+                let after = patch_path(part(text, label), true)
+                if !headed { out.push(FileDiff { path: "" }) }
+                headed = false
+                f = out.len() - 1
+                if after.is_empty() { out[f].status = "D" } else if before.is_empty() { out[f].status = "A" }
+                out[f].path = if after.is_empty() { before.clone() } else { move after }
+            }
+            .NoNewline { .. } => ()
+            .Meta { text: t, .. } => {
+                let line = part(text, t)
+                if line.starts_with("diff --git ") {
+                    // Both names are the same unless `rename` or `---` lines say otherwise.
+                    let rest = line[11..].clone()
+                    let half = rest.len() / 2
+                    let name = if rest.starts_with("a/") && half + 1 < rest.len() { patch_path(rest[half + 1..].clone(), true) } else { patch_path(rest, true) }
+                    out.push(FileDiff { path: move name })
+                    headed = true
+                } else if headed {
+                    if line.starts_with("new file") { out[f].status = "A" } else if line.starts_with("deleted file") { out[f].status = "D" } else if line.starts_with("rename from ") {
+                        out[f].status = "R"
+                        out[f].old_path = patch_path(line[12..].clone(), false)
+                    } else if line.starts_with("rename to ") { out[f].path = patch_path(line[10..].clone(), false) } else if line.starts_with("Binary files ") || line.starts_with("GIT binary patch") { out[f].binary = true }
+                }
+            }
+        }
+    }
+    for f in mut out { mark_words(mut f.rows) }
+    out
+}
+
+/// A file that git doesn't know yet, as a patch that adds it.
+pub fn added_file(path: str, text: str) -> FileDiff {
+    let lines = Buffer.from_text(text).lines
+    if lines.len() > 1 && lines[lines.len() - 1].is_empty() { lines.truncate(lines.len() - 1) }
+    let rows: Vec<DiffRow> = [DiffRow { kind: .Hunk, new: 1, text: "@@ -0,0 +1,${lines.len()} @@" }]
+    for i in 0..lines.len() { rows.push(DiffRow { kind: .New, new: i + 1, text: lines[i].clone() }) }
+    FileDiff { path: path.clone(), status: "A", added: lines.len(), rows }
+}
+
+/// Pairs each removed line with the line that took its place, and finds the part that differs.
+priv fn mark_words(mut rows: Vec<DiffRow>) {
+    let i: u64 = 0
+    while i < rows.len() {
+        if !(rows[i].kind is .Gone) { i += 1; continue }
+        let gone = i
+        while i < rows.len() && rows[i].kind is .Gone { i += 1 }
+        let new = i
+        while i < rows.len() && rows[i].kind is .New { i += 1 }
+        for k in 0..lesser(new - gone, i - new) {
+            let (from, a, b) = differing(rows[gone + k].text, rows[new + k].text)
+            // Lines with little in common are better read whole.
+            if from == 0 && a == rows[gone + k].text.len() && b == rows[new + k].text.len() { continue }
+            rows[gone + k].from = from
+            rows[gone + k].to = a
+            rows[new + k].from = from
+            rows[new + k].to = b
+        }
+    }
+}
+
+/// Where two lines start to differ, and where that part ends in each. Leading blanks that are the
+/// only thing shared don't count.
+pub fn differing(a: str, b: str) -> (u64, u64, u64) {
+    let least = lesser(a.len(), b.len())
+    let from: u64 = 0
+    while from < least && a.byte(from) == b.byte(from) { from += 1 }
+    let end: u64 = 0
+    while end < least - from && a.byte(a.len() - 1 - end) == b.byte(b.len() - 1 - end) { end += 1 }
+    // Neither end may cut a character in two.
+    while from > 0 && ((from < a.len() && (a.byte(from) & 0xC0) == 0x80) || (from < b.len() && (b.byte(from) & 0xC0) == 0x80)) { from -= 1 }
+    while end > 0 && (a.byte(a.len() - end) & 0xC0) == 0x80 { end -= 1 }
+    if end == 0 && a[0..from].trim().is_empty() { return (0, a.len(), b.len()) }
+    (from, a.len() - end, b.len() - end)
+}
+
+/// A patch's rows with every line between its hunks, from the file `lines` that it leads to. None
+/// if the file isn't that one.
+pub fn whole_rows(rows: Vec<DiffRow>, lines: Vec<str>) -> Option<Vec<DiffRow>> {
+    let out: Vec<DiffRow> = []
+    let old: u64 = 1
+    let new: u64 = 1
+    let last = if lines.len() > 1 && lines[lines.len() - 1].is_empty() { lines.len() - 1 } else { lines.len() }
+    for row in rows {
+        if row.kind is .Hunk {
+            // A side with no lines names the line before it.
+            let to = if row.new > 0 && row.text.contains(" +${row.new},0 @@") { row.new + 1 } else { row.new }
+            while new < to && new <= last {
+                out.push(DiffRow { kind: .Same, old, new, text: lines[new - 1].clone() })
+                old += 1
+                new += 1
+            }
+            continue
+        }
+        if !(row.kind is .Gone) {
+            if row.new != new || new > lines.len() || lines[new - 1] != row.text { return .None }
+            new += 1
+        }
+        if !(row.kind is .New) {
+            if row.old != old { return .None }
+            old += 1
+        }
+        out.push(row.clone())
+    }
+    while new <= last {
+        out.push(DiffRow { kind: .Same, old, new, text: lines[new - 1].clone() })
+        old += 1
+        new += 1
+    }
+    .Some(out)
+}
+
+/// The same, from the lines of the file as it was before the patch.
+pub fn whole_before(rows: Vec<DiffRow>, lines: Vec<str>) -> Option<Vec<DiffRow>> {
+    let turned: Vec<DiffRow> = []
+    for r in rows { turned.push(DiffRow { kind: match r.kind { .Gone => .New, .New => .Gone, k => k }, old: r.new, new: r.old, text: if r.kind is .Hunk { swapped(r.text) } else { r.text.clone() }, from: r.from, to: r.to }) }
+    let .Some(out) = whole_rows(turned, lines) else { return .None }
+    for r in mut out {
+        let old = r.new
+        r.new = r.old
+        r.old = old
+        r.kind = match r.kind { .Gone => .New, .New => .Gone, k => k }
+    }
+    .Some(out)
+}
+
+/// A hunk's header with its sides changed over.
+priv fn swapped(text: str) -> str {
+    let words = text.split(" ")
+    if words.len() < 4 { return text.clone() }
+    "@@ -${words[2][1..].clone()} +${words[1][1..].clone()} @@"
+}

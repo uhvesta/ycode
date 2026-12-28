@@ -18,22 +18,6 @@ pub struct Card { pub line: u64, pub below: u64, pub rows: u64, pub which: Optio
 
 priv const CARD_LINE: f32 = 17.0
 
-/// Cuts text into lines of at most `most` characters, between words where it can.
-pub fn folded(text: str, most: u64) -> Vec<str> {
-    let out: Vec<str> = []
-    for line in text.split("\n") {
-        let rest = line.clone()
-        while display_col(rest, rest.len()) > most {
-            let end = byte_col(rest, most)
-            let cut = match (try rest[0..end].rfind(" ")).ok() { .Some(at) if at > 0 => at, _ => greater(end, 1) }
-            out.push(rest[0..cut].clone())
-            rest = rest[cut..].trim_start().clone()
-        }
-        out.push(rest)
-    }
-    out
-}
-
 priv fn card_letters(w: f32) -> u64 { greater(((w - 28.0) / 6.9).to_u64(), 12) }
 
 pub fn card_height(text: str, w: f32, draft: bool) -> f32 {

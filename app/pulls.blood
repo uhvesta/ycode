@@ -9,11 +9,6 @@ pub fn PullState.word(p: PullState) -> str { match p { .Open => "open", .Draft =
 /// Whether there is still something to decide.
 pub fn PullState.is_live(p: PullState) -> bool { p is .Open | .Draft }
 
-/// `by` is empty for the person at the window, here and wherever someone is named. Times are in
-/// milliseconds since 1970.
-@derive(Eq, Show)
-pub struct Answer { pub id: u64, pub by: str, pub at: u64, pub text: str }
-
 @derive(Eq, Show)
 pub struct Pull {
     pub number: u64 = 0

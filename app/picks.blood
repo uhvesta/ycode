@@ -1,91 +1,5 @@
-/// Text selected in a review: where the pointer is in it, what is selected, and writing about that.
+/// Selecting text in a review with the pointer and the keys, and writing about it.
 namespace ycode
-
-/// A place in the file on show. Its line goes by its number, before the change if it is `gone`,
-/// so that it stays the same line when more of the file is shown.
-@derive(Copy, Eq, Show)
-pub struct PickEnd { pub gone: bool, pub line: u64, pub col: u64 }
-
-/// What the pointer selected, from where it was pressed to where it is, in the left column or not.
-@derive(Copy, Eq, Show)
-pub struct Swept { pub left: bool, pub whole: bool = false, pub a: PickEnd, pub b: PickEnd }
-
-/// The same in rows of the file and bytes of their text, from the first to the last.
-@derive(Copy, Eq, Show)
-pub struct Picked { pub left: bool, pub whole: bool, pub from: (u64, u64), pub to: (u64, u64) }
-
-/// Whether a row's text is in a column. With one column it all is.
-priv fn Review.in_column(r: Review, row: DiffRow, left: bool) -> bool {
-    !(row.kind is .Hunk) && (!r.split || !(if left { row.kind is .New } else { row.kind is .Gone }))
-}
-
-priv fn pick_end(row: DiffRow, col: u64) -> PickEnd { if row.kind is .Gone { PickEnd { gone: true, line: row.old, col } } else { PickEnd { gone: false, line: row.new, col } } }
-
-priv fn Review.pick_row(r: Review, e: PickEnd) -> Option<(u64, u64)> {
-    let .Some(i) = r.rows(r.file).find_index({ x => !(x.kind is .Hunk) && (x.kind is .Gone) == e.gone && (if e.gone { x.old } else { x.new }) == e.line }) else { return .None }
-    // The line may have become another one since.
-    let text = r.rows(r.file)[i].text
-    let col = lesser(e.col, text.len())
-    while col > 0 && !text.is_char_boundary(col) { col -= 1 }
-    .Some((i, col))
-}
-
-/// What is selected, if anything is.
-pub fn Review.picked(r: Review) -> Option<Picked> {
-    let .Some(p) = r.pick else { return .None }
-    if r.file >= r.files.len() { return .None }
-    let .Some(a) = r.pick_row(p.a) else { return .None }
-    let .Some(b) = r.pick_row(p.b) else { return .None }
-    let turned = b.0 < a.0 || b.0 == a.0 && b.1 < a.1
-    let from = if turned { b } else { a }
-    let to = if turned { a } else { b }
-    if p.whole { from = (from.0, 0); to = (to.0, r.rows(r.file)[to.0].text.len()) }
-    if from == to && !p.whole { .None } else { .Some(Picked { left: p.left, whole: p.whole, from, to }) }
-}
-
-/// The part of a row that is selected in a column, and whether the selection goes on below it.
-pub fn Review.picked_in(r: Review, p: Picked, i: u64, left: bool) -> Option<(u64, u64, bool)> {
-    if i < p.from.0 || i > p.to.0 || r.split && left != p.left { return .None }
-    let n = r.rows(r.file)[i].text.len()
-    .Some((if i == p.from.0 { p.from.1 } else { 0 }, if i == p.to.0 { p.to.1 } else { n }, i < p.to.0))
-}
-
-/// The selected text. Of two columns it is only the one that was selected in.
-pub fn Review.picked_text(r: Review) -> str {
-    let .Some(p) = r.picked() else { return "" }
-    let lines: Vec<str> = []
-    for i in p.from.0..p.to.0 + 1 {
-        let row = r.rows(r.file)[i]
-        if !r.in_column(row, p.left) { continue }
-        let from = if i == p.from.0 { p.from.1 } else { 0 }
-        let to = if i == p.to.0 { p.to.1 } else { row.text.len() }
-        lines.push(row.text[from..to].clone())
-    }
-    std.text.join(lines, "\n")
-}
-
-/// The band that shows a row in a column.
-priv fn Review.band_of(r: Review, i: u64, left: bool) -> Option<u64> {
-    r.placed.find_index({ p => match p.what { .Line { left: a, right: b, .. } => if r.split { if left { a == .Some(i) } else { b == .Some(i) } } else { a == .Some(i) || b == .Some(i) }, _ => false } })
-}
-
-/// Starts a comment on what is selected, under its last line, or else on the selected line.
-pub fn Review.write(mut r: Review) {
-    r.about = ""
-    if r.picked() is .Some(p) {
-        let text = r.picked_text()
-        let last = p.to.0
-        // One that ends before a line's first letter isn't about that line.
-        while last > p.from.0 && (last == p.to.0 && p.to.1 == 0 || !r.in_column(r.rows(r.file)[last], p.left)) { last -= 1 }
-        if r.band_of(last, p.left) is .Some(k) {
-            r.at = k
-            r.left = p.left
-            r.settle_side()
-            r.about = text.trim_end().clone()
-        }
-    }
-    if r.selected() is .Some(_) { r.reply = .None; r.draft = .Some("") }
-}
 
 /// The row, and the byte in it, at a point of a column. Between lines it is the end of the one above.
 pub fn State.pick_at(s: State, x: f32, y: f32, left: bool) -> Option<(u64, u64)> {
@@ -186,32 +100,6 @@ pub fn State.pick_place(s: State) -> Option<(f32, f32, f32)> {
     let x = (if r.split && !p.left { ((s.editor_width() - STRIP) * 0.5).round() } else { 0.0 }) + s.review_gutter() + col * s.cell()
     let y = s.toolbar() + TABS + JUMP + r.placed[k].y - r.scroll
     .Some(((if s.show_navigator { s.nav_width } else { 0.0 }) + x, y, y + r.placed[k].h))
-}
-
-/// The parts of the rows on show that comments were written about: the row, its column, and from
-/// where to where in it.
-pub fn Review.marked(r: Review) -> Vec<(u64, bool, u64, u64)> {
-    let out: Vec<(u64, bool, u64, u64)> = []
-    if r.file >= r.files.len() { return out }
-    let about: Vec<(bool, u64, str)> = []
-    for n in r.notes { if !n.about.is_empty() && !n.done && n.path == r.files[r.file].path { about.push((n.old_side, n.line, n.about.clone())) } }
-    if r.draft is .Some(_) && r.reply is .None && !r.about.is_empty() && r.selected() is .Some((f, i, old)) { about.push((old, if old { r.rows(f)[i].old } else { r.rows(f)[i].new }, r.about.clone())) }
-    for (old, line, text) in about {
-        let .Some(last) = r.rows(r.file).find_index({ x => !(x.kind is .Hunk) && (if old { x.old } else { x.new }) == line }) else { continue }
-        let parts = text.split("\n")
-        let k = parts.len()
-        let i = last + 1
-        // Upwards from its last line, for as long as the lines are the ones it was about.
-        while k > 0 && i > 0 {
-            i -= 1
-            let row = r.rows(r.file)[i]
-            if !r.in_column(row, old) { continue }
-            k -= 1
-            let .Some(at) = (try row.text.find(parts[k])).ok() else { break }
-            if !parts[k].is_empty() { out.push((i, old, at, at + parts[k].len())) }
-        }
-    }
-    out
 }
 
 /// Whether a point of the review is on its code, where text can be selected.
