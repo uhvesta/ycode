@@ -155,5 +155,7 @@ test "a patch's names are read as git writes them" {
     ]
     for (line, name) in names { assert patched_name(line) == name }
     let files = parse_diff("diff --git \"a/\\303\\251\" \"b/\\303\\251\"\n--- \"a/\\303\\251\"\n+++ \"b/\\303\\251\"\n@@ -1 +1 @@\n-a\n+b\ndiff --git \"a/\\303\\251 1\" \"b/\\303\\251 2\"\nsimilarity index 100%\nrename from \"\\303\\251 1\"\nrename to \"\\303\\251 2\"\n")
+    let bare = patched_files("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,2 +1 @@\n-a\n-b\n+c\n")
+    assert bare.len() == 1 && bare[0].path == "x" && bare[0].added == 1 && bare[0].removed == 2 && bare[0].rows.is_empty()
     assert files.len() == 2 && files[0].path == "é" && files[1].path == "é 2" && files[1].old_path == "é 1" && files[1].status == "R"
 }

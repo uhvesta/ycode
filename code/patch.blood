@@ -80,6 +80,15 @@ priv fn part(text: str, at: diff.Span) -> str { text[at.start..at.end].clone() }
 
 /// The files that a patch changes. Text around the patch, such as an e-mail's, is skipped.
 pub fn parse_diff(text: str) -> Vec<FileDiff> {
+    let out = read_patch(text, true)
+    for f in mut out { mark_words(mut f.rows) }
+    out
+}
+
+/// The same without their lines, for who only counts them.
+pub fn patched_files(text: str) -> Vec<FileDiff> { read_patch(text, false) }
+
+priv fn read_patch(text: str, lines: bool) -> Vec<FileDiff> {
     let out: Vec<FileDiff> = []
     // Whether the last file came from a `diff --git` line and has no `---` yet.
     let headed = false
@@ -88,18 +97,18 @@ pub fn parse_diff(text: str) -> Vec<FileDiff> {
     while rows.next() is .Some(row) {
         let f = out.len().saturating_sub(1)
         match row {
-            .Context { old_line, new_line, text: t, .. } => if !out.is_empty() { out[f].rows.push(DiffRow { kind: .Same, old: old_line, new: new_line, text: part(text, t) }) }
+            .Context { old_line, new_line, text: t, .. } => if lines && !out.is_empty() { out[f].rows.push(DiffRow { kind: .Same, old: old_line, new: new_line, text: part(text, t) }) }
             .Delete { old_line, text: t, .. } => if !out.is_empty() {
-                out[f].rows.push(DiffRow { kind: .Gone, old: old_line, text: part(text, t) })
+                if lines { out[f].rows.push(DiffRow { kind: .Gone, old: old_line, text: part(text, t) }) }
                 out[f].removed += 1
             }
             .Add { new_line, text: t, .. } => if !out.is_empty() {
-                out[f].rows.push(DiffRow { kind: .New, new: new_line, text: part(text, t) })
+                if lines { out[f].rows.push(DiffRow { kind: .New, new: new_line, text: part(text, t) }) }
                 out[f].added += 1
             }
             .HunkHeader { header, raw, .. } => if !out.is_empty() {
                 headed = false
-                out[f].rows.push(DiffRow { kind: .Hunk, old: header.a_start, new: header.b_start, text: part(text, raw).trim_end().clone() })
+                if lines { out[f].rows.push(DiffRow { kind: .Hunk, old: header.a_start, new: header.b_start, text: part(text, raw).trim_end().clone() }) }
             }
             .OldFile { label, .. } => before = patch_path(part(text, label), true)
             .NewFile { label, .. } => {
@@ -126,7 +135,6 @@ pub fn parse_diff(text: str) -> Vec<FileDiff> {
             }
         }
     }
-    for f in mut out { mark_words(mut f.rows) }
     out
 }
 
