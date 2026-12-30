@@ -538,6 +538,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             s.servers.retain { x => x.0 != lang }
             s.servers.push((move lang, move name))
             request_hints(s, mut fx, true, false)
+            if s.active < s.docs.len() { fx.run(.CodeLenses(s.docs[s.active].path.clone())) }
         }
         .ServerDown(lang) => {
             s.servers.retain { x => x.0 != lang }
@@ -552,6 +553,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         .RefreshInlayHints => {
             for d in mut s.docs { d.hints_from = 0; d.hints_to = 0 }
             request_hints(s, mut fx, true, false)
+            if s.active < s.docs.len() { fx.run(.CodeLenses(s.docs[s.active].path.clone())) }
         }
         .ProgressBegin { token, title, message, percentage, now_ms } => {
             s.progress.retain { p => p.token != token }
@@ -571,6 +573,24 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             s.workspace_symbol_query = move query
             s.workspace_symbols = move items
             if s.palette is .Some(p) && (p.mode is .WorkspaceSymbols || (p.mode is .Files && !p.query.is_empty())) { refill(mut s) }
+        }
+        .CodeLenses { path, lenses } => {
+            if s.find_doc(path) is .Some(i) {
+                s.docs[i].test_lenses = test_lenses_from_raw(lenses, s.docs[i].test_lenses)
+            }
+        }
+        .CommandExecuted { command, result } => {
+            if command == "langserve.runTest" || command == "langserve.runBench" || command == "langserve.debugTest" {
+                let failed = result.contains("\"passed\":false") || result.contains("\"ok\":false") || result.contains("\"failed\":true") || result.contains("\"status\":\"failed\"")
+                let next: TestRunState = if failed { .Failed } else { .Passed }
+                for d in mut s.docs {
+                    for t in mut d.test_lenses {
+                        if t.state is .Running && (t.command == command || t.debug_command == command) {
+                            t.state = next
+                        }
+                    }
+                }
+            }
         }
         .SetDiffBase(base) => {
             let trimmed = base.trim().clone()
@@ -1170,7 +1190,17 @@ priv fn pointer(mut s: State, press: Press, x: f32, y: f32, mut fx: tca.Effect<A
         scroll_by(mut s, at - s.docs[i].scroll)
         return
     }
-    if press is .Down { .. } && x < gutter - 8.0 {
+    if press is .Down { how, .. } && x < gutter - 8.0 {
+        if s.docs[i].test_lens_at(line) is .Some(ti) {
+            let lens = s.docs[i].test_lenses[ti].clone()
+            s.docs[i].test_lenses[ti].state = .Running
+            if how is .Help && !lens.debug_command.is_empty() {
+                fx.run(.ExecuteCommand { command: lens.debug_command, arguments_json: lens.debug_arguments_json })
+            } else {
+                fx.run(.ExecuteCommand { command: lens.command, arguments_json: lens.arguments_json })
+            }
+            return
+        }
         s.docs[i].breakpoints = toggled(s.docs[i].breakpoints, line)
         s.docs[i].placed.retain { p => p.0 != line }
         return
@@ -1336,7 +1366,7 @@ priv fn fill_workspace_symbols(s: State, sym_query: str, limit: u64, mut picks: 
     let root_prefix = "${s.root}/"
     for sym in s.workspace_symbols {
         let rel = if sym.path.starts_with(root_prefix) { sym.path[root_prefix.len()..].clone() } else { sym.path.clone() }
-        let detail = if rel.is_empty() { "" } else { "$rel:${sym.at.line + 1}" }
+        let detail = if !sym.fqn.is_empty() { sym.fqn.clone() } else if rel.is_empty() { "" } else { "$rel:${sym.at.line + 1}" }
         rank(mut picks, sym_query, limit, mut more, Pick {
             title: sym.name.clone(), detail, kind: sym.kind, matched: [], score: 0,
             does: .Open { path: sym.path.clone(), at: .Some(sym.at) }, pill: sym.container.clone(),

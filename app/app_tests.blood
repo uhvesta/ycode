@@ -2230,7 +2230,7 @@ test "headless render of langserve progress and symbol picker views" {
     st1.state.project = "ledger"
     st1.state.branch = "work/langserve-v2"
     st1.state.servers = [("java", "langserve")]
-    st1.state.langs = [Lang { id: "java", name: "Java", badge: "J", extensions: ["java"], filenames: [], grammar: "", query: "", comment: "//", indent: 4, lsp: [["langserve"]], lsp_id: "java", build: "gradle build", run: "", check: "gradle test", debug: .None, tint: ui.Color.srgb(230, 120, 60, 1.0), tabs: false }]
+    st1.state.langs = [Lang { id: "java", name: "Java", badge: "J", extensions: ["java"], filenames: [], grammar: "", query: "", comment: "//", indent: 4, lsp: [["langserve"]], lsp_id: "java", build: "gradle build", run: "", check: "gradle test", debug: .None, tint: 0xE6783C, tabs: false }]
     st1.state.docs[0].name = "LedgerService.java"
     st1.state.docs[0].path = "/demo/src/LedgerService.java"
     st1.state.docs[0].lang = .Some(0)
@@ -2264,14 +2264,59 @@ test "headless render of langserve progress and symbol picker views" {
     send(mut st3, .WorkspaceSymbols {
         query: "ImmutableList",
         items: [
-            WorkspaceSymbol { name: "ImmutableList", container: "guava@33.0.0-jre", kind: .Class, path: "/deps/guava/ImmutableList.java", at: Pos { line: 42, col: 0 } },
-            WorkspaceSymbol { name: "ImmutableList.Builder", container: "guava@33.0.0-jre", kind: .Class, path: "/deps/guava/ImmutableList.java", at: Pos { line: 612, col: 0 } },
-            WorkspaceSymbol { name: "ImmutableListMultimap", container: "guava@33.0.0-jre", kind: .Class, path: "/deps/guava/ImmutableListMultimap.java", at: Pos { line: 30, col: 0 } },
-            WorkspaceSymbol { name: "HashMap", container: "std", kind: .Class, path: "/deps/jdk/HashMap.java", at: Pos { line: 10, col: 0 } },
+            WorkspaceSymbol { name: "ImmutableList", container: "guava@33.0.0-jre", fqn: "com.google.common.collect.ImmutableList", kind: .Class, path: "/deps/guava/ImmutableList.java", at: Pos { line: 42, col: 0 } },
+            WorkspaceSymbol { name: "ImmutableList.Builder", container: "guava@33.0.0-jre", fqn: "com.google.common.collect.ImmutableList.Builder", kind: .Class, path: "/deps/guava/ImmutableList.java", at: Pos { line: 612, col: 0 } },
+            WorkspaceSymbol { name: "ImmutableListMultimap", container: "guava@33.0.0-jre", fqn: "com.google.common.collect.ImmutableListMultimap", kind: .Class, path: "/deps/guava/ImmutableListMultimap.java", at: Pos { line: 30, col: 0 } },
+            WorkspaceSymbol { name: "HashMap", container: "std", fqn: "java.util.HashMap", kind: .Class, path: "/deps/jdk/HashMap.java", at: Pos { line: 10, col: 0 } },
         ],
     })
     send(mut st3, .Command(.OpenQuickly))
     send(mut st3, .Text("ImmutableList"))
     assert render_png(st3.state, "$dir/ycode-render-symbol-picker.png")
     }
+}
+
+test "gutter test and benchmark diamonds run, debug on Option-click, and update pass/fail state" {
+    assert test_diamond_glyph(.Idle) == "◇"
+    assert test_diamond_glyph(.Running) == "◆"
+    assert test_diamond_glyph(.Passed) == "✓"
+    assert test_diamond_glyph(.Failed) == "✗"
+
+    let st = opened("package main\n\nfunc TestAdd(t *testing.T) {}\nfunc BenchmarkAdd(b *testing.B) {}\n")
+    let path = st.state.docs[0].path.clone()
+    send(mut st, .CodeLenses {
+        path: path.clone(),
+        lenses: [
+            RawCodeLens { line: 2, title: "Run Test", command: "langserve.runTest", arguments_json: r#"["TestAdd"]"# },
+            RawCodeLens { line: 2, title: "Debug Test", command: "langserve.debugTest", arguments_json: r#"["TestAdd"]"# },
+            RawCodeLens { line: 3, title: "Run Benchmark", command: "langserve.runBench", arguments_json: r#"["BenchmarkAdd"]"# },
+        ],
+    })
+    assert st.state.docs[0].test_lenses.len() == 2
+    assert st.state.docs[0].test_lenses[0].state == .Idle
+    assert st.state.docs[0].test_lenses[0].debug_command == "langserve.debugTest"
+
+    let lh = st.state.line_height()
+    // Plain click on line 2 gutter runs the test
+    send(mut st, .Editor { press: .Down { clicks: 1, how: .Plain }, x: 8.0, y: 2.0 * lh + 2.0 })
+    assert st.state.docs[0].test_lenses[0].state == .Running
+    assert st.next_request(0xFFFF_FFFF_FFFF) == .Some(.ExecuteCommand { command: "langserve.runTest", arguments_json: r#"["TestAdd"]"# })
+
+    // CommandExecuted transitions Running -> Passed
+    send(mut st, .CommandExecuted { command: "langserve.runTest", result: r#"{"passed":true}"# })
+    assert st.state.docs[0].test_lenses[0].state == .Passed
+
+    // Option/Alt-click (.Help) on line 2 gutter debugs the test
+    send(mut st, .Editor { press: .Down { clicks: 1, how: .Help }, x: 8.0, y: 2.0 * lh + 2.0 })
+    assert st.state.docs[0].test_lenses[0].state == .Running
+    assert st.next_request(0xFFFF_FFFF_FFFF) == .Some(.ExecuteCommand { command: "langserve.debugTest", arguments_json: r#"["TestAdd"]"# })
+
+    // Failed result transitions Running -> Failed
+    send(mut st, .CommandExecuted { command: "langserve.debugTest", result: r#"{"passed":false}"# })
+    assert st.state.docs[0].test_lenses[0].state == .Failed
+
+    // Plain click on line 3 gutter runs the benchmark
+    send(mut st, .Editor { press: .Down { clicks: 1, how: .Plain }, x: 8.0, y: 3.0 * lh + 2.0 })
+    assert st.state.docs[0].test_lenses[1].state == .Running
+    assert st.next_request(0xFFFF_FFFF_FFFF) == .Some(.ExecuteCommand { command: "langserve.runBench", arguments_json: r#"["BenchmarkAdd"]"# })
 }

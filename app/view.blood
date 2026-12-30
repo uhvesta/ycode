@@ -631,6 +631,11 @@ priv fn paint_code(s: State, c: Chrome, d: Doc, w: f32, h: f32, mut v: ui.View<A
         if b.kind is .Removed { fill(mut v, 0.0, y - 2.0, 7.0, 4.0, c.error, 1.0) } else { fill(mut v, 0.0, y, 3.0, top(d, b.line + b.count, lh) - y, if b.kind is .Added { c.ok } else { c.accent }, 0.0) }
     }
     for line in d.bookmarks { if d.hidden_by(line) is .None { fill(mut v, gutter - 11.0, top(d, line, lh) + 4.0, 3.0, lh - 8.0, c.warning, 1.5) } }
+    for lens in d.test_lenses {
+        if d.hidden_by(lens.line) is .Some(_) { continue }
+        let color = match lens.state { .Idle => c.dim, .Running => c.accent, .Passed => c.ok, .Failed => c.error }
+        write(mut v, 4.0, top(d, lens.line, lh), 14.0, lh, test_diamond_glyph(lens.state), color, small)
+    }
     for i in pills { pill(s, c, issues[i], d, code_w, mut v) }
     if s.focus is .Editor {
         for k in 0..d.buffer.more.len() + 1 {

@@ -19,6 +19,7 @@ pub struct Progress {
 pub struct WorkspaceSymbol {
     pub name: str
     pub container: str = ""
+    pub fqn: str = ""
     pub kind: Kind = .Function
     pub path: str = ""
     pub at: ycode.Pos = Pos {}
@@ -39,6 +40,58 @@ pub fn format_progress(p: Progress, now_ms: u64) -> str {
         "$spin ${p.title}…"
     }
 }
+
+@derive(Copy, Eq, Show)
+pub enum TestRunState { Idle, Running, Passed, Failed }
+
+/// One test or benchmark CodeLens anchored to a 0-based line in an open document.
+@derive(Eq, Show)
+pub struct TestLens {
+    pub line: u64
+    pub title: str
+    pub command: str
+    pub arguments_json: str = ""
+    pub debug_command: str = ""
+    pub debug_arguments_json: str = ""
+    pub state: TestRunState = .Idle
+}
+
+/// Gutter glyph for a test/benchmark diamond state.
+pub fn test_diamond_glyph(state: TestRunState) -> str {
+    match state {
+        .Idle => "◇"
+        .Running => "◆"
+        .Passed => "✓"
+        .Failed => "✗"
+    }
+}
+
+/// Builds per-line `TestLens` entries from raw LSP CodeLenses, pairing `langserve.debugTest`
+/// onto the same line and preserving prior run states.
+pub fn test_lenses_from_raw(raw: Vec<RawCodeLens>, prev: Vec<TestLens>) -> Vec<TestLens> {
+    let out: Vec<TestLens> = []
+    for lens in raw {
+        if lens.command == "langserve.runTest" || lens.command == "langserve.runBench" {
+            let state: TestRunState = .Idle
+            for p in prev {
+                if p.line == lens.line && p.command == lens.command { state = p.state; break }
+            }
+            out.push(TestLens { line: lens.line, title: lens.title.clone(), command: lens.command.clone(), arguments_json: lens.arguments_json.clone(), state })
+        }
+    }
+    for lens in raw {
+        if lens.command == "langserve.debugTest" {
+            for t in mut out {
+                if t.line == lens.line {
+                    t.debug_command = lens.command.clone()
+                    t.debug_arguments_json = lens.arguments_json.clone()
+                }
+            }
+        }
+    }
+    out
+}
+
 pub struct Doc {
     pub path: str
     pub name: str
@@ -69,12 +122,22 @@ pub struct Doc {
     /// Line range `[hints_from, hints_to)` covered by `hints`.
     pub hints_from: u64 = 0
     pub hints_to: u64 = 0
+    /// Test and benchmark CodeLenses for clickable gutter diamonds.
+    pub test_lenses: Vec<TestLens> = []
     /// Points scrolled down.
     pub scroll: f32 = 0.0
     /// The tab only shows the file in passing, until it is edited or kept.
     pub passing: bool = false
     /// Set when the file changed on disk under unsaved edits.
     pub conflict: bool = false
+}
+
+/// Index of the test/benchmark gutter lens on `line`, if any.
+pub fn Doc.test_lens_at(d: Doc, line: u64) -> Option<u64> {
+    for i in 0..d.test_lenses.len() {
+        if d.test_lenses[i].line == line { return .Some(i) }
+    }
+    .None
 }
 
 /// What Build, Run or Test starts for a language: the project's own command if it names one.
@@ -675,6 +738,8 @@ pub enum Action {
     ProgressReport { token: str, message: Option<str>, percentage: Option<u8> }
     ProgressEnd(str)
     WorkspaceSymbols { query: str, items: Vec<WorkspaceSymbol> }
+    CodeLenses { path: str, lenses: Vec<RawCodeLens> }
+    CommandExecuted { command: str, result: str }
     SetDiffBase(str)
     SetLspMode(str)
 }
@@ -741,6 +806,10 @@ pub enum Request {
     LspConfig(str)
     /// Asks running language servers for `workspace/symbol` matches.
     WorkspaceSymbols(str)
+    /// Asks the language server for `textDocument/codeLens` items for `path`.
+    CodeLenses(str)
+    /// Executes an LSP `workspace/executeCommand` request.
+    ExecuteCommand { command: str, arguments_json: str }
     Complete { path: str, at: ycode.Pos }
     Define { path: str, at: ycode.Pos }
     Hover { path: str, at: ycode.Pos }

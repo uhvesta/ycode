@@ -3,7 +3,7 @@ namespace ycode
 
 /// What a request asked, kept until its answer comes.
 @derive(Eq, Show)
-pub enum Asked { Initialize, Complete { path: str, at: Pos }, Define, Peek, CallRoot { path: str, at: Pos }, Calls { id: u64, incoming: bool }, Hover { path: str, at: Pos }, Declared { path: str, at: Pos }, Refer(str), Rename, InlayHints { path: str, start_line: u64, end_line: u64 }, WorkspaceSymbols(str) }
+pub enum Asked { Initialize, Complete { path: str, at: Pos }, Define, Peek, CallRoot { path: str, at: Pos }, Calls { id: u64, incoming: bool }, Hover { path: str, at: Pos }, Declared { path: str, at: Pos }, Refer(str), Rename, InlayHints { path: str, start_line: u64, end_line: u64 }, WorkspaceSymbols(str), CodeLenses(str), ExecuteCommand(str) }
 
 pub struct Server {
     /// Canonical key of the logical server command (shared by languages that use the same server).
@@ -35,7 +35,11 @@ pub fn resolve_lsp_cmd(args: Vec<str>, root: str, folder: str, resources: str) -
 
 /// What a message from a server means to the editor.
 @derive(Eq, Show)
-pub enum Heard { Ready { by_range: bool, inlay_hints: bool }, Unfit(str), Diagnosed { path: str, list: Vec<Raw> }, Completed { path: str, at: Pos, items: Vec<Item> }, Defined(Vec<Place>), Declared { path: str, at: Pos, places: Vec<Place> }, Peeked { path: str, line: u64, unit: u64 }, CallRoot(Box<CallItem>), NoCalls, Called { id: u64, items: Vec<CallItem> }, Hovered { path: str, at: Pos, text: str }, Listed { name: str, places: Vec<Place> }, Edits(Vec<FileEdit>), InlayHints { path: str, start_line: u64, end_line: u64, hints: Vec<RawHint> }, RefreshInlayHints, ProgressBegin { token: str, title: str, message: str, percentage: Option<u8> }, ProgressReport { token: str, message: Option<str>, percentage: Option<u8> }, ProgressEnd(str), WorkspaceSymbols { query: str, items: Vec<WorkspaceSymbol> }, Refused(str), Reply(str) }
+pub enum Heard { Ready { by_range: bool, inlay_hints: bool }, Unfit(str), Diagnosed { path: str, list: Vec<Raw> }, Completed { path: str, at: Pos, items: Vec<Item> }, Defined(Vec<Place>), Declared { path: str, at: Pos, places: Vec<Place> }, Peeked { path: str, line: u64, unit: u64 }, CallRoot(Box<CallItem>), NoCalls, Called { id: u64, items: Vec<CallItem> }, Hovered { path: str, at: Pos, text: str }, Listed { name: str, places: Vec<Place> }, Edits(Vec<FileEdit>), InlayHints { path: str, start_line: u64, end_line: u64, hints: Vec<RawHint> }, RefreshInlayHints, ProgressBegin { token: str, title: str, message: str, percentage: Option<u8> }, ProgressReport { token: str, message: Option<str>, percentage: Option<u8> }, ProgressEnd(str), WorkspaceSymbols { query: str, items: Vec<WorkspaceSymbol> }, CodeLenses { path: str, lenses: Vec<RawCodeLens> }, CommandExecuted { command: str, result: str }, Refused(str), Reply(str) }
+
+/// One code lens as sent by a language server.
+@derive(Eq, Show)
+pub struct RawCodeLens { pub line: u64, pub title: str, pub command: str, pub arguments_json: str = "" }
 
 /// One inlay hint as sent by a server, with UTF-16 character column.
 @derive(Eq, Show)
@@ -159,6 +163,8 @@ priv fn to_lsp_asked(a: Asked) -> lsp.Asked {
         .Rename => .Rename
         .InlayHints { path, start_line, end_line } => .InlayHints { path: path.clone(), start_line, end_line }
         .WorkspaceSymbols(_) => .Initialize
+        .CodeLenses(_) => .Initialize
+        .ExecuteCommand(_) => .Initialize
     }
 }
 
@@ -214,6 +220,12 @@ pub fn Server.did_change_config(mut s: Server, settings_json: str) { s.client.di
 
 /// Adapter hook for LSP `workspace/symbol` (connects to `lsp-client-blood` `work/progress-and-symbols`).
 pub fn Server.workspace_symbols(mut s: Server, query: str) { let _ = (s.alive, query.len()) }
+
+/// Adapter hook for LSP `textDocument/codeLens` (connects to `lsp-client-blood` `work/progress-and-symbols`).
+pub fn Server.code_lenses(mut s: Server, path: str) { let _ = (s.alive, path.len()) }
+
+/// Adapter hook for LSP `workspace/executeCommand` (connects to `lsp-client-blood` `work/progress-and-symbols`).
+pub fn Server.execute_command(mut s: Server, command: str, arguments_json: str) { let _ = (s.alive, command.len(), arguments_json.len()) }
 
 pub fn Server.poll(mut s: Server, mut heard: Vec<Heard>) -> bool {
     let raw: Vec<lsp.Event> = []

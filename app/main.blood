@@ -841,6 +841,15 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
                 if d.servers[i].alive { d.servers[i].workspace_symbols(query) }
             }
         }
+        .CodeLenses(path) => {
+            let .Some(i) = d.server_of(path) else { return }
+            d.servers[i].code_lenses(path)
+        }
+        .ExecuteCommand { command, arguments_json } => {
+            for i in 0..d.servers.len_linear() {
+                if d.servers[i].alive { d.servers[i].execute_command(command, arguments_json) }
+            }
+        }
         .Complete { path, at } => {
             let .Some(i) = d.server_of(path) else { return }
             let .Some(k) = d.store.state.find_doc(path) else { return }
@@ -1347,6 +1356,8 @@ pub fn Driver.listen(mut d: Driver) -> bool needs { ts.Sys, std.sys.Fs, std.sys.
                 .ProgressReport { token, message, percentage } => d.send(.ProgressReport { token: token.clone(), message: message.clone(), percentage })
                 .ProgressEnd(token) => d.send(.ProgressEnd(token.clone()))
                 .WorkspaceSymbols { query, items } => d.send(.WorkspaceSymbols { query: query.clone(), items: items.clone() })
+                .CodeLenses { path, lenses } => d.send(.CodeLenses { path: path.clone(), lenses: lenses.clone() })
+                .CommandExecuted { command, result } => d.send(.CommandExecuted { command: command.clone(), result: result.clone() })
                 .Refused(why) => d.send(.Printed("can't rename: $why"))
                 .Reply(_) => ()
             }
