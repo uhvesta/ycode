@@ -2240,10 +2240,21 @@ test "langserve config toggles emit workspace/didChangeConfiguration payloads" {
     assert st.next_request(0) == .Some(.LspConfig("{\"langserve\":{\"comprehensive\":false}}"))
     send(mut st, .Command(.CycleLspMode))
     assert st.state.lsp_mode == "diff"
-    assert st.next_request(0) == .Some(.LspConfig("{\"langserve\":{\"mode\":\"diff\",\"comprehensive\":false}}"))
+    assert st.next_request(0) == .Some(.LspConfig("{\"langserve\":{\"mode\":\"auto\",\"comprehensive\":false,\"diffBase\":\"main\"}}"))
     send(mut st, .SetDiffBase("origin/main"))
     assert st.state.lsp_diff_base == "origin/main"
     assert st.next_request(0) == .Some(.LspConfig("{\"langserve\":{\"diffBase\":\"origin/main\"}}"))
+    // Cycling away from diff clears diffBase on the server while remembering lsp_diff_base locally.
+    send(mut st, .Command(.CycleLspMode))
+    assert st.state.lsp_mode == "comprehensive" && st.state.lsp_comprehensive
+    assert st.next_request(0) == .Some(.LspConfig("{\"langserve\":{\"mode\":\"auto\",\"comprehensive\":true,\"diffBase\":\"\"}}"))
+    send(mut st, .Command(.CycleLspMode))
+    assert st.state.lsp_mode == "fast" && !st.state.lsp_comprehensive
+    assert st.next_request(0) == .Some(.LspConfig("{\"langserve\":{\"mode\":\"fast\",\"comprehensive\":false,\"diffBase\":\"\"}}"))
+    // Empty lsp_diff_base falls back to HEAD when entering diff mode.
+    st.state.lsp_diff_base = ""
+    send(mut st, .SetLspMode("diff"))
+    assert st.next_request(0) == .Some(.LspConfig("{\"langserve\":{\"mode\":\"auto\",\"comprehensive\":false,\"diffBase\":\"HEAD\"}}"))
 }
 
 priv fn render_png(state: State, out_path: str) -> bool needs { ui.WindowHost } {
@@ -2627,4 +2638,53 @@ test "disk change events (created, changed, deleted) emit WatchedFiles LSP reque
         if r is .WatchedFiles(list) { watched_req = .Some(list) }
     }
     assert watched_req == .Some(batch)
+}
+
+test "parallel tests update only their matching lens on completion or refusal" {
+    let st = opened("package main\n\nfunc TestA(t *testing.T) {}\nfunc TestB(t *testing.T) {}\n")
+    let path = st.state.docs[0].path.clone()
+    send(mut st, .CodeLenses {
+        path: path.clone(),
+        lenses: [
+            RawCodeLens { line: 2, title: "Run Test", command: "langserve.runTest", arguments_json: r#"["TestA"]"# },
+            RawCodeLens { line: 3, title: "Run Test", command: "langserve.runTest", arguments_json: r#"["TestB"]"# },
+        ],
+    })
+    let lh = st.state.line_height()
+    // Start both tests concurrently.
+    send(mut st, .Editor { press: .Down { clicks: 1, how: .Plain }, x: 8.0, y: 2.0 * lh + 2.0 })
+    send(mut st, .Editor { press: .Down { clicks: 1, how: .Plain }, x: 8.0, y: 3.0 * lh + 2.0 })
+    assert st.state.docs[0].test_lenses[0].state == .Running
+    assert st.state.docs[0].test_lenses[1].state == .Running
+
+    // TestA passes while TestB is still running -> only TestA becomes Passed.
+    send(mut st, .CommandExecuted { command: "langserve.runTest", arguments_json: r#"["TestA"]"#, result: r#"{"passed":true}"# })
+    assert st.state.docs[0].test_lenses[0].state == .Passed
+    assert st.state.docs[0].test_lenses[1].state == .Running
+
+    // TestB fails -> TestB becomes Failed, TestA stays Passed.
+    send(mut st, .CommandExecuted { command: "langserve.runTest", arguments_json: r#"["TestB"]"#, result: r#"{"passed":false}"# })
+    assert st.state.docs[0].test_lenses[0].state == .Passed
+    assert st.state.docs[0].test_lenses[1].state == .Failed
+
+    // Refusing one of two concurrent tests resets only the refused test.
+    send(mut st, .Editor { press: .Down { clicks: 1, how: .Plain }, x: 8.0, y: 2.0 * lh + 2.0 })
+    send(mut st, .Editor { press: .Down { clicks: 1, how: .Plain }, x: 8.0, y: 3.0 * lh + 2.0 })
+    send(mut st, .CommandRefused { command: "langserve.runTest", arguments_json: r#"["TestB"]"# })
+    assert st.state.docs[0].test_lenses[0].state == .Running
+    assert st.state.docs[0].test_lenses[1].state == .Idle
+}
+
+test "closing a tab emits LspClose for textDocument/didClose" {
+    assert encode_did_close("/demo/a.txt") == r#"{"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":"file:///demo/a.txt"}}}"#
+
+    let st = opened("one")
+    while st.next_request(0xFFFF_FFFF_FFFF) is .Some(_) {}
+    send(mut st, .Command(.CloseTab))
+    assert st.state.docs.is_empty()
+    let closed_path = ""
+    while st.next_request(0xFFFF_FFFF_FFFF) is .Some(r) {
+        if r is .LspClose(p) { closed_path = p.clone() }
+    }
+    assert closed_path == "/demo/a.txt"
 }

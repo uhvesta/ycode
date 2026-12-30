@@ -750,7 +750,9 @@ pub enum Action {
     ProgressEnd(str)
     WorkspaceSymbols { query: str, items: Vec<WorkspaceSymbol> }
     CodeLenses { path: str, lenses: Vec<RawCodeLens> }
-    CommandExecuted { command: str, result: str }
+    CommandExecuted { command: str, arguments_json: str = "", result: str }
+    /// A specific `workspace/executeCommand` request was refused by the server.
+    CommandRefused { command: str, arguments_json: str = "" }
     /// A server wouldn't run what was asked, so no test runs.
     TestsRefused
     SetDiffBase(str)
@@ -814,6 +816,8 @@ pub enum Request {
     Highlight(str)
     /// Tells the language server about an edit.
     Sync(str)
+    /// Tells the language server that a document tab was closed (`textDocument/didClose`).
+    LspClose(str)
     /// Asks the language server for inlay hints in lines `start_line..end_line`.
     InlayHints { path: str, start_line: u64, end_line: u64 }
     /// Pushes `workspace/didChangeConfiguration` JSON settings to running language servers.

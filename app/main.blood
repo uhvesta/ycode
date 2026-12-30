@@ -841,6 +841,12 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
             d.servers[i].sync_buffer(d.store.state.langs[l].lsp_id, path, mut d.store.state.docs[k].buffer, prev)
             if d.servers[i].is_ready() { d.servers[i].code_lenses(path) }
         }
+        .LspClose(path) => {
+            let _ = d.synced.remove(path)
+            for i in 0..d.servers.len_linear() {
+                if d.servers[i].alive { d.servers[i].did_close(path) }
+            }
+        }
         .InlayHints { path, start_line, end_line } => {
             let .Some(i) = d.server_of(path) else { return }
             let .Some(k) = d.store.state.find_doc(path) else { return }
@@ -1420,12 +1426,16 @@ pub fn Driver.listen(mut d: Driver) -> bool needs { ts.Sys, std.sys.Fs, std.sys.
                 .ProgressEnd(token) => d.send(.ProgressEnd(token.clone()))
                 .WorkspaceSymbols { query, items } => d.send(.WorkspaceSymbols { query: query.clone(), items: items.clone() })
                 .CodeLenses { path, lenses } => d.send(.CodeLenses { path: path.clone(), lenses: lenses.clone() })
-                .CommandExecuted { command, result } => {
+                .CommandExecuted { command, arguments_json, result } => {
                     let said = run_said(result)
                     if !said.is_empty() { for line in said.split("\n") { d.send(.Printed(line.clone())) } }
-                    d.send(.CommandExecuted { command: command.clone(), result: result.clone() })
+                    d.send(.CommandExecuted { command: command.clone(), arguments_json: arguments_json.clone(), result: result.clone() })
                 }
-                .Refused(why) => { d.send(.Printed("the language server refused: $why")); d.send(.TestsRefused) }
+                .CommandRefused { command, arguments_json, reason } => {
+                    d.send(.Printed("the language server refused: $reason"))
+                    d.send(.CommandRefused { command: command.clone(), arguments_json: arguments_json.clone() })
+                }
+                .Refused(why) => { d.send(.Printed("the language server refused: $why")) }
                 .Reply(_) => ()
             }
         }

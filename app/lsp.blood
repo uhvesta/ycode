@@ -3,7 +3,7 @@ namespace ycode
 
 /// What a request asked, kept until its answer comes.
 @derive(Eq, Show)
-pub enum Asked { Initialize, Complete { path: str, at: Pos }, Define, Peek, CallRoot { path: str, at: Pos }, Calls { id: u64, incoming: bool }, Hover { path: str, at: Pos }, Declared { path: str, at: Pos }, Refer(str), Rename, InlayHints { path: str, start_line: u64, end_line: u64 }, WorkspaceSymbols(str), CodeLenses(str), ExecuteCommand(str) }
+pub enum Asked { Initialize, Complete { path: str, at: Pos }, Define, Peek, CallRoot { path: str, at: Pos }, Calls { id: u64, incoming: bool }, Hover { path: str, at: Pos }, Declared { path: str, at: Pos }, Refer(str), Rename, InlayHints { path: str, start_line: u64, end_line: u64 }, WorkspaceSymbols(str), CodeLenses(str), ExecuteCommand { command: str, arguments_json: str = "" } }
 
 pub struct Server {
     /// Canonical key of the logical server command (shared by languages that use the same server).
@@ -35,7 +35,7 @@ pub fn resolve_lsp_cmd(args: Vec<str>, root: str, folder: str, resources: str) -
 
 /// What a message from a server means to the editor.
 @derive(Eq, Show)
-pub enum Heard { Ready { by_range: bool, inlay_hints: bool }, Unfit(str), Diagnosed { path: str, list: Vec<Raw> }, Completed { path: str, at: Pos, items: Vec<Item> }, Defined(Vec<Place>), Declared { path: str, at: Pos, places: Vec<Place> }, Peeked { path: str, line: u64, unit: u64 }, CallRoot(Box<CallItem>), NoCalls, Called { id: u64, items: Vec<CallItem> }, Hovered { path: str, at: Pos, text: str }, Listed { name: str, places: Vec<Place> }, Edits(Vec<FileEdit>), InlayHints { path: str, start_line: u64, end_line: u64, hints: Vec<RawHint> }, RefreshInlayHints, ProgressBegin { token: str, title: str, message: str, percentage: Option<u8> }, ProgressReport { token: str, message: Option<str>, percentage: Option<u8> }, ProgressEnd(str), WorkspaceSymbols { query: str, items: Vec<WorkspaceSymbol> }, CodeLenses { path: str, lenses: Vec<RawCodeLens> }, CommandExecuted { command: str, result: str }, Refused(str), Reply(str) }
+pub enum Heard { Ready { by_range: bool, inlay_hints: bool }, Unfit(str), Diagnosed { path: str, list: Vec<Raw> }, Completed { path: str, at: Pos, items: Vec<Item> }, Defined(Vec<Place>), Declared { path: str, at: Pos, places: Vec<Place> }, Peeked { path: str, line: u64, unit: u64 }, CallRoot(Box<CallItem>), NoCalls, Called { id: u64, items: Vec<CallItem> }, Hovered { path: str, at: Pos, text: str }, Listed { name: str, places: Vec<Place> }, Edits(Vec<FileEdit>), InlayHints { path: str, start_line: u64, end_line: u64, hints: Vec<RawHint> }, RefreshInlayHints, ProgressBegin { token: str, title: str, message: str, percentage: Option<u8> }, ProgressReport { token: str, message: Option<str>, percentage: Option<u8> }, ProgressEnd(str), WorkspaceSymbols { query: str, items: Vec<WorkspaceSymbol> }, CodeLenses { path: str, lenses: Vec<RawCodeLens> }, CommandExecuted { command: str, arguments_json: str = "", result: str }, CommandRefused { command: str, arguments_json: str = "", reason: str }, Refused(str), Reply(str) }
 
 /// One code lens as sent by a language server.
 @derive(Eq, Show)
@@ -81,6 +81,8 @@ priv fn to_lsp_file_events(changes: Vec<WatchedFile>) -> Vec<lsp.FileEvent> {
 pub fn encode_watched_files(changes: Vec<WatchedFile>) -> Option<str> {
     lsp.encode_watched_files(to_lsp_file_events(changes))
 }
+
+pub fn encode_did_close(path: str) -> str { lsp.encode_did_close(path) }
 
 pub fn quote(s: str) -> str { lsp.quote(s) }
 
@@ -186,7 +188,8 @@ priv fn from_lsp_event(e: lsp.Event) -> Heard {
             for l in lenses { out.push(RawCodeLens { line: l.line, title: l.title.clone(), command: l.command.clone(), arguments_json: l.arguments_json.clone() }) }
             .CodeLenses { path: path_of(uri) ?? "", lenses: move out }
         }
-        .CommandExecuted { command, result } => .CommandExecuted { command: command.clone(), result: result.clone() }
+        .CommandExecuted { command, arguments_json, result } => .CommandExecuted { command: command.clone(), arguments_json: arguments_json.clone(), result: result.clone() }
+        .CommandRefused { command, arguments_json, reason } => .CommandRefused { command: command.clone(), arguments_json: arguments_json.clone(), reason: reason.clone() }
         .Refused(why) => .Refused(why.clone())
         .Reply(body) => .Reply(body.clone())
     }
@@ -207,7 +210,7 @@ priv fn to_lsp_asked(a: Asked) -> lsp.Asked {
         .InlayHints { path, start_line, end_line } => .InlayHints { path: path.clone(), start_line, end_line }
         .WorkspaceSymbols(query) => .WorkspaceSymbols(query.clone())
         .CodeLenses(path) => .CodeLenses(uri_of(path))
-        .ExecuteCommand(command) => .ExecuteCommand(command.clone())
+        .ExecuteCommand { command, arguments_json } => .ExecuteCommand { command: command.clone(), arguments_json: arguments_json.clone() }
     }
 }
 
@@ -238,6 +241,8 @@ pub fn Server.sync_buffer(mut s: Server, lsp_id: str, path: str, mut b: Buffer, 
 }
 
 pub fn Server.saved(mut s: Server, path: str) { s.client.saved(path) }
+
+pub fn Server.did_close(mut s: Server, path: str) { s.client.did_close(path) }
 
 pub fn Server.complete(mut s: Server, path: str, at: Pos, unit: u64) { s.client.complete(path, to_lsp_pos(at), unit) }
 

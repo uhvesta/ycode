@@ -594,18 +594,17 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             }
         }
         .TestsRefused => for d in mut s.docs { for t in mut d.test_lenses { if t.state is .Running { t.state = .Idle } } }
-        .CommandExecuted { command, result } => {
+        .CommandRefused { command, arguments_json } => {
+            if command == "langserve.runTest" || command == "langserve.runBench" || command == "langserve.debugTest" {
+                update_running_test_lens(mut s, command, arguments_json, .Idle)
+            }
+        }
+        .CommandExecuted { command, arguments_json, result } => {
             if command == "langserve.runTest" || command == "langserve.runBench" || command == "langserve.debugTest" {
                 let failed = result.contains("\"passed\":false") || result.contains("\"ok\":false") || result.contains("\"failed\":true") || result.contains("\"status\":\"failed\"")
                 let next: TestRunState = if failed { .Failed } else if ran_none(result) { .Idle } else { .Passed }
                 if next is .Idle { s.console.push("No test ran, so this one has neither passed nor failed.") }
-                for d in mut s.docs {
-                    for t in mut d.test_lenses {
-                        if t.state is .Running && (t.command == command || t.debug_command == command) {
-                            t.state = next
-                        }
-                    }
-                }
+                update_running_test_lens(mut s, command, arguments_json, next)
             }
         }
         .SetDiffBase(base) => {
@@ -620,9 +619,35 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             s.lsp_mode = mode.clone()
             s.lsp_comprehensive = mode == "comprehensive"
             let comp = if s.lsp_comprehensive { "true" } else { "false" }
-            fx.run(.LspConfig("{\"langserve\":{\"mode\":${quote(mode)},\"comprehensive\":$comp}}"))
+            let wire_mode = if mode == "diff" || mode == "comprehensive" { "auto" } else { mode.clone() }
+            let diff_base = if mode == "diff" {
+                let b = s.lsp_diff_base.trim()
+                if b.is_empty() { "HEAD" } else { b.clone() }
+            } else { "" }
+            fx.run(.LspConfig("{\"langserve\":{\"mode\":${quote(wire_mode)},\"comprehensive\":$comp,\"diffBase\":${quote(diff_base)}}}"))
             s.notice = "Analysis Mode: ${s.lsp_mode}"
             fx.debounce(.Notice, 1_500_000_000, .NoticeOver)
+        }
+    }
+}
+
+priv fn matches_test_lens(t: TestLens, command: str, arguments_json: str) -> bool {
+    if !(t.state is .Running) { return false }
+    if !arguments_json.is_empty() {
+        return (t.command == command && t.arguments_json == arguments_json)
+            || (t.debug_command == command && t.debug_arguments_json == arguments_json)
+    }
+    t.command == command || t.debug_command == command
+}
+
+priv fn update_running_test_lens(mut s: State, command: str, arguments_json: str, next: TestRunState) {
+    let exact = !arguments_json.is_empty()
+    for d in mut s.docs {
+        for t in mut d.test_lenses {
+            if matches_test_lens(t, command, arguments_json) {
+                t.state = next
+                if !exact { return }
+            }
         }
     }
 }
@@ -875,6 +900,7 @@ priv fn close(mut s: State, i: u64, record: bool, mut fx: tca.Effect<Action, Req
     if i < s.docs.len() {
         let path = s.docs[i].path.clone()
         let at = s.docs[i].buffer.cursor
+        fx.run(.LspClose(path.clone()))
         s.parked.retain { p => p.path != path }
         if !s.docs[i].breakpoints.is_empty() { s.parked.push(Parked { path: path.clone(), lines: s.docs[i].breakpoints.clone(), placed: s.docs[i].placed.clone() }) }
         if record {
