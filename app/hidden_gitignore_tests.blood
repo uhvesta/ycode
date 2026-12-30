@@ -1,0 +1,153 @@
+/// Pure native tests for hidden files (dotfiles/dotdirs) and gitignored fading in the project tree.
+namespace ycode
+
+test "hidden dotfiles and dotdirs are included while .git and build dirs stay excluded" {
+    // Dotfiles and dotdirs that developers expect to see
+    assert !is_skipped_entry(".gitignore")
+    assert !is_skipped_entry(".bazelignore")
+    assert !is_skipped_entry(".github")
+    assert !is_skipped_entry(".env")
+    assert !is_skipped_entry(".clang-format")
+    assert !is_skipped_entry(".vscode")
+    assert !is_skipped_entry("README.md")
+
+    // Excluded VCS metadata and large build/dependency folders
+    assert is_skipped_entry(".git")
+    assert is_skipped_entry(".blood")
+    assert is_skipped_entry(".DS_Store")
+    assert is_skipped_entry(".")
+    assert is_skipped_entry("..")
+    assert is_skipped_entry("node_modules")
+    assert is_skipped_entry("target")
+    assert is_skipped_entry("build")
+    assert is_skipped_entry("dist")
+    assert is_skipped_entry("__pycache__")
+    assert is_skipped_entry("DerivedData")
+}
+
+test "filter_listing keeps dotfiles and .github while dropping .git and node_modules" {
+    let raw: Vec<std.sys.DirEntry> = [
+        std.sys.DirEntry { name: ".git", kind: .Dir },
+        std.sys.DirEntry { name: ".github", kind: .Dir },
+        std.sys.DirEntry { name: ".gitignore", kind: .File },
+        std.sys.DirEntry { name: ".bazelignore", kind: .File },
+        std.sys.DirEntry { name: ".DS_Store", kind: .File },
+        std.sys.DirEntry { name: "node_modules", kind: .Dir },
+        std.sys.DirEntry { name: "src", kind: .Dir },
+        std.sys.DirEntry { name: "README.md", kind: .File },
+    ]
+    filter_listing(mut raw)
+    let names: Vec<str> = []
+    for e in raw { names.push(e.name.clone()) }
+    assert names == [".bazelignore", ".github", ".gitignore", "README.md", "src"]
+}
+
+test "parse_status_ignored extracts both v2 and v1 ignored files and folders" {
+    let text = "# branch.oid abc123\n# branch.head main\n1 .M N... 100644 100644 100644 h1 h2 src/app.blood\n? .github/workflows/ci.yml\n! .env\n! generated/\n! my cache/\n! sub/debug.log\n!! legacy.tmp\n"
+    let (head, changes, ignored) = parse_status_ignored("/repo", text)
+    assert head == "abc123"
+    assert changes == [
+        FileChange { path: "/repo/src/app.blood", status: "M" },
+        FileChange { path: "/repo/.github/workflows/ci.yml", status: "?" },
+    ]
+    assert ignored == [
+        "/repo/.env",
+        "/repo/generated/",
+        "/repo/my cache/",
+        "/repo/sub/debug.log",
+        "/repo/legacy.tmp",
+    ]
+}
+
+test "mark_ignored flags ignored files, ignored folders, and nested children without prefix false positives" {
+    let entries: Vec<Entry> = [
+        Entry { path: "/repo/.env", name: ".env", depth: 0, is_dir: false },
+        Entry { path: "/repo/.env.example", name: ".env.example", depth: 0, is_dir: false },
+        Entry { path: "/repo/.github", name: ".github", depth: 0, is_dir: true, open: true },
+        Entry { path: "/repo/.github/workflows", name: "workflows", depth: 1, is_dir: true, open: true },
+        Entry { path: "/repo/.github/workflows/ci.yml", name: "ci.yml", depth: 2, is_dir: false },
+        Entry { path: "/repo/gen", name: "gen", depth: 0, is_dir: true, open: true },
+        Entry { path: "/repo/gen/sub", name: "sub", depth: 1, is_dir: true, open: true },
+        Entry { path: "/repo/gen/sub/out.txt", name: "out.txt", depth: 2, is_dir: false },
+        Entry { path: "/repo/generated", name: "generated", depth: 0, is_dir: true, open: true },
+        Entry { path: "/repo/generated/keep.txt", name: "keep.txt", depth: 1, is_dir: false },
+        Entry { path: "/repo/src", name: "src", depth: 0, is_dir: true, open: true },
+        Entry { path: "/repo/src/debug.log", name: "debug.log", depth: 1, is_dir: false },
+        Entry { path: "/repo/src/main.blood", name: "main.blood", depth: 1, is_dir: false },
+    ]
+    mark_ignored(mut entries, ["/repo/.env", "/repo/gen/", "/repo/src/debug.log"])
+
+    assert entries[0].ignored        // .env
+    assert !entries[1].ignored       // .env.example (not a false positive)
+    assert !entries[2].ignored       // .github
+    assert !entries[3].ignored       // .github/workflows
+    assert !entries[4].ignored       // .github/workflows/ci.yml
+    assert entries[5].ignored        // gen/
+    assert entries[6].ignored        // gen/sub (nested under ignored folder)
+    assert entries[7].ignored        // gen/sub/out.txt (deeply nested under ignored folder)
+    assert !entries[8].ignored       // generated (sibling prefix of gen/, NOT ignored)
+    assert !entries[9].ignored       // generated/keep.txt
+    assert !entries[10].ignored      // src
+    assert entries[11].ignored       // src/debug.log
+    assert !entries[12].ignored      // src/main.blood
+
+    // Clearing ignored list (e.g. non-git or .gitignore updated) resets every flag cleanly.
+    mark_ignored(mut entries, [])
+    for e in entries { assert !e.ignored }
+}
+
+test "mark_ignored also matches nested files when parent folder is absent from entries" {
+    let entries: Vec<Entry> = [
+        Entry { path: "/repo/out/a/b.txt", name: "b.txt", depth: 0, is_dir: false },
+        Entry { path: "/repo/output/a.txt", name: "a.txt", depth: 0, is_dir: false },
+    ]
+    mark_ignored(mut entries, ["/repo/out/"])
+    assert entries[0].ignored
+    assert !entries[1].ignored
+}
+
+test "reducer preserves ignored state across Tree and Ignored updates and opens ignored files normally" {
+    let st = opened("hello\n")
+    let tree: Vec<Entry> = [
+        Entry { path: "/demo/.gitignore", name: ".gitignore", depth: 0, is_dir: false },
+        Entry { path: "/demo/.env", name: ".env", depth: 0, is_dir: false },
+        Entry { path: "/demo/out", name: "out", depth: 0, is_dir: true, open: true },
+        Entry { path: "/demo/out/gen.txt", name: "gen.txt", depth: 1, is_dir: false },
+    ]
+    // Ignored arrives before Tree
+    send(mut st, .Ignored(["/demo/.env", "/demo/out/"]))
+    send(mut st, .Tree(tree.clone()))
+    assert !st.state.entries[0].ignored
+    assert st.state.entries[1].ignored
+    assert st.state.entries[2].ignored
+    assert st.state.entries[3].ignored
+
+    // Clicking a gitignored file still requests loading/opening it normally.
+    // Drain prior requests (WatchedFiles, Status) from .Tree first.
+    while st.next_request(0) is .Some(_) {}
+    send(mut st, .SelectEntry(1))
+    assert st.next_request(0) == .Some(Request.Load("/demo/.env"))
+
+    // Updating Ignored after Tree updates entries in place.
+    send(mut st, .Ignored(["/demo/out/"]))
+    assert !st.state.entries[1].ignored
+    assert st.state.entries[2].ignored
+    assert st.state.entries[3].ignored
+}
+
+test "gitignored tree rows use faded colors in both dark and light themes" {
+    for dark in [true, false] {
+        let c = Chrome.of(dark)
+        // Normal vs ignored text color
+        assert tree_entry_text_color(c, false, false) == c.text
+        assert tree_entry_text_color(c, false, true) == c.faint
+        assert tree_entry_text_color(c, false, true) != c.text
+        // Selected rows stay white for readability on the selection highlight
+        assert tree_entry_text_color(c, true, false) == WHITE
+        assert tree_entry_text_color(c, true, true) == WHITE
+
+        // Normal vs ignored folder icon color
+        assert tree_entry_folder_color(c, false) == c.folder
+        assert tree_entry_folder_color(c, true) != c.folder
+    }
+}

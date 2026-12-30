@@ -92,19 +92,24 @@ pub fn badge(mut v: ui.View<Action>, x: f32, y: f32, size: f32, kind: Kind) {
     write_center(mut v, x - 4.0, y, size + 8.0, size, letter, WHITE, if letter.len() == 2 && letter.byte(0) < 128 { size * 0.55 } else { size * 0.7 }, 2)
 }
 
-/// A page with the language's colour and initials.
-pub fn file_icon(mut v: ui.View<Action>, x: f32, y: f32, size: f32, langs: Vec<Lang>, lang: Option<u64>) {
+/// A page with the language's colour and initials, optionally faded.
+pub fn file_icon_alpha(mut v: ui.View<Action>, x: f32, y: f32, size: f32, langs: Vec<Lang>, lang: Option<u64>, alpha: f32) {
     match lang {
         .Some(l) if langs[l].badge.len() > 0 => {
-            fill(mut v, x, y, size, size, ui.Color.from_rgb(langs[l].tint, 1.0), size * 0.22)
-            write_center(mut v, x - 6.0, y, size + 12.0, size, langs[l].badge, WHITE, size * 0.58, 3)
+            fill(mut v, x, y, size, size, ui.Color.from_rgb(langs[l].tint, alpha), size * 0.22)
+            write_center(mut v, x - 6.0, y, size + 12.0, size, langs[l].badge, WHITE.with_alpha(alpha), size * 0.58, 3)
         }
         _ => {
             let w = size * 0.8
-            fill(mut v, x + size * 0.1, y, w, size, ui.Color.srgb(150, 150, 156, 1.0), 2.0)
-            for i in 0..3 { fill(mut v, x + size * 0.25, y + size * (0.28 + i.to_f32() * 0.2), size * 0.5, 1.0, ui.Color.srgb(255, 255, 255, 0.85), 0.0) }
+            fill(mut v, x + size * 0.1, y, w, size, ui.Color.srgb(150, 150, 156, alpha), 2.0)
+            for i in 0..3 { fill(mut v, x + size * 0.25, y + size * (0.28 + i.to_f32() * 0.2), size * 0.5, 1.0, ui.Color.srgb(255, 255, 255, 0.85 * alpha), 0.0) }
         }
     }
+}
+
+/// A page with the language's colour and initials.
+pub fn file_icon(mut v: ui.View<Action>, x: f32, y: f32, size: f32, langs: Vec<Lang>, lang: Option<u64>) {
+    file_icon_alpha(mut v, x, y, size, langs, lang, 1.0)
 }
 
 pub fn folder_icon(mut v: ui.View<Action>, x: f32, y: f32, size: f32, color: ui.Color) {

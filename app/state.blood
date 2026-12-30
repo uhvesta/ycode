@@ -263,7 +263,7 @@ pub struct Calls { pub incoming: bool, pub nodes: Vec<CallNode> = [], pub next_i
 /// One row of the project tree, in the order it shows. Rows under a closed folder stay in the
 /// list and are skipped when drawing.
 @derive(Eq, Show)
-pub struct Entry { pub path: str, pub name: str, pub depth: u64, pub is_dir: bool, pub open: bool = false }
+pub struct Entry { pub path: str, pub name: str, pub depth: u64, pub is_dir: bool, pub open: bool = false, pub ignored: bool = false }
 
 /// The breakpoints of a file without a tab.
 @derive(Eq, Show)
@@ -367,6 +367,8 @@ pub struct State {
     pub active: u64 = 0
     pub diagnostics: Map<str, Vec<Diagnostic>>
     pub changes: Vec<FileChange> = []
+    /// Gitignored paths from `git status --ignored=matching` (directories end with `/`).
+    pub ignored: Vec<str> = []
     /// Newest first.
     pub reports: Vec<Report> = []
     /// The project's own commands.
@@ -734,6 +736,7 @@ pub enum Action {
     FolderListed { folder: str, entries: Vec<(str, bool)> }
     Found(Vec<Hit>)
     Changed(Vec<FileChange>)
+    Ignored(Vec<str>)
     Shelved { shelf: Shelf, clock: u64 }
     /// The branch of the pull request on show has other commits now.
     PullMoved(u64)

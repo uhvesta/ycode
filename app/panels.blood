@@ -87,13 +87,29 @@ pub fn first_among(scroll: f32, rows: Vec<f32>, pad: f32) -> (u64, f32) {
 /// How many rows fit in the window under it.
 pub fn State.fits(s: State, row: f32) -> u64 { (s.height / row).to_u64() + 2 }
 
+/// Text ink for a project tree row: selected rows stay white, gitignored rows are faded.
+pub fn tree_entry_text_color(c: Chrome, on: bool, ignored: bool) -> ui.Color {
+    if on { WHITE } else if ignored { c.faint } else { c.text }
+}
+
+/// Folder icon ink for a project tree row: gitignored folders are faded toward the sidebar.
+pub fn tree_entry_folder_color(c: Chrome, ignored: bool) -> ui.Color {
+    if ignored { tint(c.sidebar, c.folder, 0.45) } else { c.folder }
+}
+
 priv fn tree_entry_row(s: State, c: Chrome, i: u64, current: str, mut v: ui.View<Action>) {
     let depth = if s.filter.is_empty() { s.entries[i].depth } else { 0 }
     let x = 44.0 + depth.to_f32() * 14.0
     let on = s.entries[i].path == current
+    let ignored = s.entries[i].ignored
     v.row_ix(i, ui.Box { w: .Fill, h: fixed(ROW) }) { mut v =>
-        let color = row_ink(s, c, mut v, on)
-        if s.entries[i].is_dir { folder_icon(mut v, x, 5.0, 13.0, c.folder) } else { file_icon(mut v, x, 5.0, 14.0, s.langs, lang_for(s.langs, s.entries[i].path)) }
+        if on { fill(mut v, 8.0, 0.0, s.nav_width - 17.0, ROW, c.row, 5.0) }
+        let color = tree_entry_text_color(c, on, ignored)
+        if s.entries[i].is_dir {
+            folder_icon(mut v, x, 5.0, 13.0, tree_entry_folder_color(c, ignored))
+        } else {
+            file_icon_alpha(mut v, x, 5.0, 14.0, s.langs, lang_for(s.langs, s.entries[i].path), if ignored { 0.45 } else { 1.0 })
+        }
         let font = ink(12.5, 0)
         let name = fit(mut v, s.entries[i].name, s.nav_width - x - 48.0, font)
         write(mut v, x + 21.0, 0.0, s.nav_width - x - 24.0, ROW, name, color, font)
@@ -101,7 +117,7 @@ priv fn tree_entry_row(s: State, c: Chrome, i: u64, current: str, mut v: ui.View
         if changed is .Some(ci) { write_right(mut v, s.nav_width - 40.0, 0.0, 24.0, ROW, s.changes[ci].status, if on { WHITE } else { c.dim }, 11.0) }
         if s.entries[i].is_dir {
             v.row("chevron", ui.Box { w: fixed(x - 5.0), h: .Fill, align: .Center, justify: .End }) { mut v =>
-                icon(mut v, "i", if s.entries[i].open { .ChevronDown } else { .ChevronRight }, 9.0, c.dim)
+                icon(mut v, "i", if s.entries[i].open { .ChevronDown } else { .ChevronRight }, 9.0, if ignored { c.faint } else { c.dim })
             }
         } else {
             v.spacer("pad", fixed(1.0), .Fill)

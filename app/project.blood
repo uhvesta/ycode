@@ -1,20 +1,29 @@
 /// Reads the project from disk: its tree, its git branch, and the app's own resources.
 namespace ycode
 
-priv const SKIPPED: [str; 8] = ["node_modules", "target", "build", "dist", "__pycache__", ".git", ".blood", "DerivedData"]
+priv const SKIPPED: [str; 9] = ["node_modules", "target", "build", "dist", "__pycache__", ".git", ".blood", "DerivedData", ".DS_Store"]
 pub const MOST_ENTRIES: u64 = 20000
 
-priv fn skipped(name: str) -> bool {
+/// Whether a directory entry name is excluded from the project tree.
+/// Dotfiles and dotdirs (e.g. `.gitignore`, `.bazelignore`, `.github`, `.env`, `.clang-format`)
+/// are shown, while `.git`, `.DS_Store`, and large build/dependency directories are skipped.
+pub fn is_skipped_entry(name: str) -> bool {
+    if name == "." || name == ".." { return true }
     for s in SKIPPED { if s == name { return true } }
     false
+}
+
+/// Filters and sorts a folder's entries in place as the project tree shows them.
+pub fn filter_listing(mut list: Vec<std.sys.DirEntry>) {
+    list.retain { e => !is_skipped_entry(e.name) }
+    // Folders and files together, by name without case, as Finder sorts them.
+    list.sort_by { a, b => std.text.lower(a.name).cmp(std.text.lower(b.name)) }
 }
 
 /// What the project shows of a folder, in order.
 pub fn listing(dir: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } {
     let list = (try std.sys.Fs.list(dir)).ok() ?? []
-    list.retain { e => !e.name.starts_with(".") && !skipped(e.name) }
-    // Folders and files together, by name without case, as Finder sorts them.
-    list.sort_by { a, b => std.text.lower(a.name).cmp(std.text.lower(b.name)) }
+    filter_listing(mut list)
     list
 }
 
@@ -23,7 +32,7 @@ pub fn list_folder(dir: str) -> Vec<(str, bool)> needs { std.sys.Fs } {
     let list = (try std.sys.Fs.list(dir)).ok() ?? []
     let out: Vec<(str, bool)> = []
     for e in list {
-        if e.name.starts_with(".") { continue }
+        if is_skipped_entry(e.name) { continue }
         let is_dir = if e.kind is .Dir {
             true
         } else if e.kind is .File {
@@ -137,15 +146,25 @@ pub fn repository_of(root: str) -> str needs { std.sys.Fs } {
     ""
 }
 
-/// What [[parse_status]] reads.
-pub const STATUS_ARGS: [str; 8] = ["-c", "core.quotepath=off", "status", "--porcelain=v2", "--branch", "--no-renames", "-uall", "."]
+/// What [[parse_status]] and [[parse_status_ignored]] read.
+pub const STATUS_ARGS: [str; 9] = ["-c", "core.quotepath=off", "status", "--porcelain=v2", "--branch", "--no-renames", "-uall", "--ignored=matching", "."]
 
-/// The commit checked out and the files that differ from it. `top` is the repository's folder.
-pub fn parse_status(top: str, text: str) -> (str, Vec<FileChange>) {
+/// The commit checked out, the files that differ from it, and the gitignored paths.
+/// Ignored directories end with `/`. `top` is the repository's folder.
+pub fn parse_status_ignored(top: str, text: str) -> (str, Vec<FileChange>, Vec<str>) {
     let head = ""
     let out: Vec<FileChange> = []
+    let ignored: Vec<str> = []
     for line in text.split("\n") {
         if line.starts_with("# branch.oid ") { head = line[13..].clone(); continue }
+        if line.starts_with("! ") {
+            if line.len() > 2 { ignored.push("$top/${line[2..]}") }
+            continue
+        }
+        if line.starts_with("!! ") {
+            if line.len() > 3 { ignored.push("$top/${line[3..]}") }
+            continue
+        }
         // The path follows a fixed number of fields: `1 .M N... 100644 100644 100644 hash hash path`.
         let skip: u64 = if line.starts_with("1 ") { 8 } else if line.starts_with("u ") { 10 } else if line.starts_with("? ") { 1 } else { continue }
         let at: u64 = 0
@@ -154,7 +173,54 @@ pub fn parse_status(top: str, text: str) -> (str, Vec<FileChange>) {
         let status = if skip == 1 { "?" } else if line.byte(2) != '.' { line[2..3].clone() } else { line[3..4].clone() }
         out.push(FileChange { path: "$top/${line[at..]}", status })
     }
+    (head, out, ignored)
+}
+
+/// The commit checked out and the files that differ from it. `top` is the repository's folder.
+pub fn parse_status(top: str, text: str) -> (str, Vec<FileChange>) {
+    let (head, out, _) = parse_status_ignored(top, text)
     (head, out)
+}
+
+/// Updates `Entry.ignored` for every entry in `entries` based on gitignored paths
+/// (files as exact paths, ignored folders ending with `/`). Files and folders nested
+/// under an ignored folder are also marked ignored.
+pub fn mark_ignored(mut entries: Vec<Entry>, ignored: Vec<str>) {
+    if ignored.is_empty() {
+        for i in 0..entries.len() { entries[i].ignored = false }
+        return
+    }
+    let exact: Map<str, u8> = Map.with_capacity(ignored.len())
+    let dirs: Vec<str> = []
+    for ig in ignored {
+        if ig.ends_with("/") && ig.len() > 1 {
+            exact.insert(ig[0..ig.len() - 1].clone(), 1)
+            dirs.push(ig.clone())
+        } else if !ig.is_empty() {
+            exact.insert(ig.clone(), 1)
+        }
+    }
+    let ignored_depth: Option<u64> = .None
+    for i in 0..entries.len() {
+        let d = entries[i].depth
+        let is_dir = entries[i].is_dir
+        if ignored_depth is .Some(at) {
+            if d > at {
+                entries[i].ignored = true
+                continue
+            }
+            ignored_depth = .None
+        }
+        let path = entries[i].path.clone()
+        let hit = exact.contains(path)
+        if !hit && !dirs.is_empty() {
+            for dir in dirs {
+                if path.starts_with(dir) { hit = true; break }
+            }
+        }
+        entries[i].ignored = hit
+        if hit && is_dir { ignored_depth = .Some(d) }
+    }
 }
 
 /// A file's text in the last commit, or "" if it isn't there.

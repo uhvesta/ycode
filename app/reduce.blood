@@ -600,6 +600,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             s.entries = move list
             s.find_languages()
             for e in mut s.entries { e.open = e.is_dir && open.contains(e.path) }
+            mark_ignored(mut s.entries, s.ignored)
             if !changes.is_empty() { fx.run(.WatchedFiles(move changes)) }
             fx.run_as(.Status, .Status)
         }
@@ -608,6 +609,10 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             s.changes.sort_by { a, b => tree_key(a.path).cmp(tree_key(b.path)) }
             if s.review is .None { regrow(mut s) }
             if (s.reviewing || s.show_navigator && s.navigator == 1) && s.review is .Some(r) && !(r.source is .Patch(_)) { fx.run_as(.Review, .Review(r.source.clone())) }
+        }
+        .Ignored(list) => {
+            s.ignored = move list
+            mark_ignored(mut s.entries, s.ignored)
         }
         .ShowReport(i) => if i < s.reports.len() {
             s.show_console()

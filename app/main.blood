@@ -415,7 +415,7 @@ priv fn Driver.hear_git(mut d: Driver) -> bool needs { std.sys.Process } {
         ok = match exit { .Some(e) => e == .Code { code: 0 }, .None => false }
     }
     if ok {
-        let (head, list) = parse_status(d.top, std.text.from_utf8_lossy(d.git_out.view_of()))
+        let (head, list, ignored) = parse_status_ignored(d.top, std.text.from_utf8_lossy(d.git_out.view_of()))
         if head != d.head {
             // A commit moved what the files are compared with.
             d.head = head
@@ -423,6 +423,7 @@ priv fn Driver.hear_git(mut d: Driver) -> bool needs { std.sys.Process } {
             for i in 0..d.store.state.docs.len() { d.compare(d.store.state.docs[i].path.clone()) }
         }
         d.send(.Changed(list))
+        d.send(.Ignored(ignored))
     }
     if d.git_again { d.git_again = false; d.status() }
     true
