@@ -3055,3 +3055,147 @@ test "bug 47: multi-line remark adjusts span when lines are inserted or deleted 
     send(mut st, .Text("\n"))
     assert st.state.remarks[0].line == 3 && st.state.remarks[0].count == 3
 }
+
+test "bug 101: stale rename edits are rejected when open document changed while pending" {
+    let path = "/demo/a.go"
+    let edit_v = FileEdit { at: Place { path: path.clone(), from: (0, 0), to: (0, 3) }, text: "bar", version: .Some(3), base_version: 3 }
+    let edit_base = FileEdit { at: Place { path: path.clone(), from: (0, 0), to: (0, 3) }, text: "bar", version: .None, base_version: 3 }
+
+    // 1. Matching version and synced rev -> not stale.
+    let open_revs: Map<str, u64> = Map.new()
+    open_revs.insert(path.clone(), 5)
+    let synced_revs: Map<str, u64> = Map.new()
+    synced_revs.insert(path.clone(), 5)
+    let server_vers: Map<str, i64> = Map.new()
+    server_vers.insert(path.clone(), 3)
+    assert !rename_is_stale([edit_v.clone()], open_revs.clone(), synced_revs.clone(), server_vers.clone())
+    assert !rename_is_stale([edit_base.clone()], open_revs.clone(), synced_revs.clone(), server_vers.clone())
+
+    // 2. Server version advanced (didChange sent while rename was pending) -> stale for both `version` and `base_version`.
+    let bumped_vers: Map<str, i64> = Map.new()
+    bumped_vers.insert(path.clone(), 4)
+    assert rename_is_stale([edit_v.clone()], open_revs.clone(), synced_revs.clone(), bumped_vers.clone())
+    assert rename_is_stale([edit_base.clone()], open_revs.clone(), synced_revs.clone(), bumped_vers.clone())
+
+    // 3. Unsynced local edit typed while rename was pending (buffer.rev > synced rev) -> stale even before didChange fires.
+    let dirty_revs: Map<str, u64> = Map.new()
+    dirty_revs.insert(path.clone(), 6)
+    assert rename_is_stale([edit_v.clone()], dirty_revs, synced_revs.clone(), server_vers.clone())
+
+    // 4. Closed file (not in open_revs) -> not stale.
+    let empty_open: Map<str, u64> = Map.new()
+    assert !rename_is_stale([edit_v], empty_open, synced_revs, bumped_vers)
+
+    // 5. Notice action displays and clears the rename-cancelled message.
+    let st = opened("foo")
+    send(mut st, .Notice("Rename cancelled: file changed while rename was pending"))
+    assert st.state.notice == "Rename cancelled: file changed while rename was pending"
+    send(mut st, .NoticeOver)
+    assert st.state.notice.is_empty()
+}
+
+test "bug 113: completion with edit_range replaces stale suffix text after caret" {
+    // 1. Accepting completion immediately at `pri|XYZ` replaces the full `edit_range` (0..6) with `print`.
+    let st = opened("priXYZ")
+    st.state.docs[0].buffer.place(Pos { line: 0, col: 3 }, false)
+    let item = Item {
+        label: "print", detail: "", kind: .Function, insert: "print", sort: "print",
+        edit_range: .Some((Pos { line: 0, col: 0 }, Pos { line: 0, col: 6 })),
+    }
+    send(mut st, .Completed { path: "/demo/a.txt", at: Pos { line: 0, col: 3 }, items: [item.clone()] })
+    assert st.state.completion is .Some(_)
+    send(mut st, .Command(.Newline))
+    assert st.state.docs[0].buffer.text() == "print"
+
+    // 2. Typing `n` while popup is open (`prin|XYZ`) still replaces the full suffix cleanly.
+    let st2 = opened("priXYZ")
+    st2.state.docs[0].buffer.place(Pos { line: 0, col: 3 }, false)
+    send(mut st2, .Completed { path: "/demo/a.txt", at: Pos { line: 0, col: 3 }, items: [item] })
+    send(mut st2, .Text("n"))
+    assert st2.state.docs[0].buffer.text() == "prinXYZ"
+    assert st2.state.completion is .Some(_)
+    send(mut st2, .Command(.Newline))
+    assert st2.state.docs[0].buffer.text() == "print"
+
+    // 3. `understand` preserves `textEdit.range` from LSP completion responses.
+    let raw = "{\"id\":1,\"result\":[{\"label\":\"print\",\"textEdit\":{\"newText\":\"print\",\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":6}}}}]}"
+    let .Some(v) = (try std.json.Value.parse(raw)).ok() else { assert false; return }
+    let heard = understand(v, .Some(.Complete { path: "/demo/a.txt", at: Pos { line: 0, col: 3 } }))
+    match heard {
+        .Some(.Completed { items, .. }) => {
+            assert items.len() == 1
+            assert items[0].edit_range == .Some((Pos { line: 0, col: 0 }, Pos { line: 0, col: 6 }))
+        }
+        _ => assert false
+    }
+}
+
+test "bug 22: empty workspace-symbol query limits palette results to 40" {
+    let st = opened("fn main() {}")
+    for i in 0..100 {
+        st.state.workspace_symbols.push(WorkspaceSymbol {
+            name: "sym_$i", container: "pkg", kind: .Function, path: "/demo/f$i.go", at: Pos { line: i, col: 0 },
+        })
+    }
+
+    // 1. WorkspaceSymbols mode with empty query caps at PALETTE_PAGE (40) and marks `more`.
+    send(mut st, .Command(.WorkspaceSymbols))
+    match st.state.palette {
+        .Some(p) => {
+            assert p.picks.len() == PALETTE_PAGE
+            assert p.more
+        }
+        .None => assert false
+    }
+
+    // 2. Open Quickly `#` prefix with empty symbol query also caps at 40 and marks `more`.
+    send(mut st, .Command(.Escape))
+    send(mut st, .Command(.OpenQuickly))
+    send(mut st, .Text("#"))
+    match st.state.palette {
+        .Some(p) => {
+            assert p.picks.len() == PALETTE_PAGE
+            assert p.more
+        }
+        .None => assert false
+    }
+}
+
+test "bug 25: run/test-only language config works when build is empty" {
+    let s = sample()
+    s.langs = (try parse_languages("[{\"id\":\"python\",\"name\":\"Python\",\"extensions\":[\"py\"],\"run\":\"python3 main.py\",\"test\":\"pytest\"}]")).ok() ?? []
+    let st = tca.Store.new<State, Action, Request, Slot>(s)
+    send(mut st, .Loaded { path: "/demo/main.py", text: "print(1)\n" })
+    while st.next_request(0xFFFF_FFFF_FFFF) is .Some(_) {}
+
+    // 1. Run starts `python3 main.py` even though `build` is empty.
+    send(mut st, .Command(.Run))
+    assert st.state.activity == .Running
+    assert st.state.command == "python3 main.py"
+    let ran = false
+    while st.next_request(0xFFFF_FFFF_FFFF) is .Some(r) {
+        if r is .Start { command } && command == "python3 main.py" { ran = true }
+    }
+    assert ran
+
+    // 2. Test starts `pytest` even though `build` is empty.
+    send(mut st, .Command(.Test))
+    assert st.state.activity == .Testing
+    assert st.state.command == "pytest"
+    let tested = false
+    while st.next_request(0xFFFF_FFFF_FFFF) is .Some(r) {
+        if r is .Start { command } && command == "pytest" { tested = true }
+    }
+    assert tested
+
+    // 3. Scheme palette lists Run and Test (and omits empty Build).
+    send(mut st, .PickScheme)
+    match st.state.palette {
+        .Some(p) => {
+            assert p.picks.len() == 2
+            assert p.picks[0].title == "Run" && p.picks[0].detail == "python3 main.py"
+            assert p.picks[1].title == "Test" && p.picks[1].detail == "pytest"
+        }
+        .None => assert false
+    }
+}

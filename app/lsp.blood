@@ -18,6 +18,8 @@ pub fn Server.is_ready(s: Server) -> bool { s.client.is_ready() }
 
 pub fn Server.supports_inlay_hints(s: Server) -> bool { s.client.supports_inlay_hints() }
 
+pub fn Server.doc_version(s: Server, path: str) -> Option<i64> { s.client.doc_version(path) }
+
 /// Canonical key for a language server command, so languages sharing one server share one process.
 pub fn lsp_key(args: Vec<str>) -> str { lsp.server_key(args) }
 
@@ -55,7 +57,7 @@ pub struct Place { pub path: str, pub from: (u64, u64), pub to: (u64, u64) }
 
 /// A replacement in one file, in UTF-16 columns.
 @derive(Eq, Show)
-pub struct FileEdit { pub at: Place, pub text: str }
+pub struct FileEdit { pub at: Place, pub text: str, pub version: Option<i64> = .None, pub base_version: i64 = -1 }
 
 /// A diagnostic as sent: its columns count UTF-16 units, so they need the line's text.
 @derive(Eq, Show)
@@ -141,7 +143,13 @@ priv fn from_lsp_event(e: lsp.Event) -> Heard {
         }
         .Completed { path, at, items } => {
             let out = Vec.with_capacity<Item>(items.len())
-            for it in items { out.push(Item { label: it.label.clone(), detail: it.detail.clone(), kind: from_lsp_kind(it.kind), insert: it.insert.clone(), sort: it.sort.clone() }) }
+            for it in items {
+                let edit_range: Option<(Pos, Pos)> = match it.edit_range {
+                    .Some(r) => .Some((from_lsp_pos(r.start), from_lsp_pos(r.end)))
+                    .None => .None
+                }
+                out.push(Item { label: it.label.clone(), detail: it.detail.clone(), kind: from_lsp_kind(it.kind), insert: it.insert.clone(), sort: it.sort.clone(), edit_range })
+            }
             .Completed { path: path.clone(), at: from_lsp_pos(at), items: move out }
         }
         .Defined(ps) => .Defined(from_lsp_places(ps))
@@ -158,7 +166,7 @@ priv fn from_lsp_event(e: lsp.Event) -> Heard {
         .Listed { name, places } => .Listed { name: name.clone(), places: from_lsp_places(places) }
         .Edits(edits) => {
             let out = Vec.with_capacity<FileEdit>(edits.len())
-            for ed in edits { out.push(FileEdit { at: from_lsp_place(ed.at), text: ed.text.clone() }) }
+            for ed in edits { out.push(FileEdit { at: from_lsp_place(ed.at), text: ed.text.clone(), version: ed.version, base_version: ed.base_version }) }
             .Edits(move out)
         }
         .InlayHints { path, start_line, end_line, hints } => {
@@ -206,7 +214,7 @@ priv fn to_lsp_asked(a: Asked) -> lsp.Asked {
         .Hover { path, at } => .Hover { path: path.clone(), at: to_lsp_pos(at) }
         .Declared { path, at } => .Declared { path: path.clone(), at: to_lsp_pos(at) }
         .Refer(name) => .Refer(name.clone())
-        .Rename => .Rename
+        .Rename => .Rename {}
         .InlayHints { path, start_line, end_line } => .InlayHints { path: path.clone(), start_line, end_line }
         .WorkspaceSymbols(query) => .WorkspaceSymbols(query.clone())
         .CodeLenses(path) => .CodeLenses(uri_of(path))

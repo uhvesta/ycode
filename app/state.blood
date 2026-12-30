@@ -315,7 +315,7 @@ pub struct Palette {
 }
 
 @derive(Eq, Show)
-pub struct Item { pub label: str, pub detail: str, pub kind: Kind, pub insert: str, pub sort: str }
+pub struct Item { pub label: str, pub detail: str, pub kind: Kind, pub insert: str, pub sort: str, pub edit_range: Option<(ycode.Pos, ycode.Pos)> = .None }
 
 /// A file git sees as changed, and its status letter: M, A, D, R or ?.
 @derive(Eq, Show)
@@ -329,6 +329,8 @@ pub struct Completion {
     pub path: str
     /// Where the word being completed starts.
     pub from: ycode.Pos
+    /// Where the caret was when completion was requested (used to adjust `edit_range` after further typing).
+    pub at: ycode.Pos = Pos {}
     pub all: Vec<Item>
     /// Indexes into `all` that match what is typed so far.
     pub shown: Vec<u64> = []
@@ -684,6 +686,7 @@ pub enum Action {
     Tipped(Option<Tip>)
     Declared { at: ycode.Pos, place: str }
     PickRow(u64)
+    Notice(str)
     NoticeOver
     Debugging
     Paused { reason: str, thread: u64 }

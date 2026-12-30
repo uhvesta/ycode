@@ -388,6 +388,10 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         .Rest { x, y } => rest(mut s, x, y, mut fx)
         .Tipped(t) => s.tip = t
         .Unrest => { s.rested = .None; s.help = .None }
+        .Notice(msg) => {
+            s.notice = move msg
+            fx.debounce(.Notice, NOTICE, .NoticeOver)
+        }
         .NoticeOver => s.notice = ""
         .ChordOver => ()
         .Aim { x, y, jump } => aim(mut s, x, y, jump)
@@ -1545,15 +1549,28 @@ priv fn request_workspace_symbols(s: State, mut fx: tca.Effect<Action, Request, 
 
 priv fn fill_workspace_symbols(s: State, sym_query: str, limit: u64, mut picks: Vec<Pick>, mut more: bool) {
     let root_prefix = "${s.root}/"
+    if sym_query.is_empty() {
+        for sym in s.workspace_symbols {
+            if picks.len() >= limit { more = true; break }
+            let rel = if sym.path.starts_with(root_prefix) { sym.path[root_prefix.len()..].clone() } else { sym.path.clone() }
+            let detail = if !sym.fqn.is_empty() { sym.fqn.clone() } else if rel.is_empty() { "" } else { "$rel:${sym.at.line + 1}" }
+            picks.push(Pick {
+                title: sym.name.clone(), detail, kind: sym.kind, matched: [], score: 0,
+                does: .Open { path: sym.path.clone(), at: .Some(sym.at) }, pill: sym.container.clone(),
+            })
+        }
+        return
+    }
+    let low = std.text.ascii_lower_str(sym_query)
     for sym in s.workspace_symbols {
         let rel = if sym.path.starts_with(root_prefix) { sym.path[root_prefix.len()..].clone() } else { sym.path.clone() }
         let detail = if !sym.fqn.is_empty() { sym.fqn.clone() } else if rel.is_empty() { "" } else { "$rel:${sym.at.line + 1}" }
-        rank(mut picks, sym_query, limit, mut more, Pick {
+        rank_low(mut picks, low, limit, mut more, Pick {
             title: sym.name.clone(), detail, kind: sym.kind, matched: [], score: 0,
             does: .Open { path: sym.path.clone(), at: .Some(sym.at) }, pill: sym.container.clone(),
         })
     }
-    if !sym_query.is_empty() && picks.len() > limit { picks.truncate(limit) }
+    if picks.len() > limit { picks.truncate(limit) }
 }
 
 priv fn rank_low(mut picks: Vec<Pick>, low: [u8], limit: u64, mut more: bool, move p: Pick) {
@@ -1878,22 +1895,39 @@ priv fn completed(mut s: State, path: str, at: Pos, move items: Vec<Item>) {
     if s.docs[s.active].buffer.cursor.line != line || items.is_empty() { return }
     let col = at.col
     while col > 0 && is_word(s.docs[s.active].buffer.lines[line].byte(col - 1)) { col -= 1 }
-    s.completion = .Some(Completion { path: path.clone(), from: Pos { line, col }, all: move items })
+    s.completion = .Some(Completion { path: path.clone(), from: Pos { line, col }, at, all: move items })
     narrow(mut s)
 }
 
 priv fn accept(mut s: State, mut fx: tca.Effect<Action, Request, Slot>) {
-    let (from, text) = match s.completion {
+    let (from, to_opt, req_at, text) = match s.completion {
         .Some(c) => {
             if c.selected >= c.shown.len() { return }
-            (c.from, c.all[c.shown[c.selected]].insert.clone())
+            let it = c.all[c.shown[c.selected]]
+            match it.edit_range {
+                .Some((start, end)) => (start, Option.Some(end), c.at, it.insert.clone())
+                .None => (c.from, Option.None<Pos>, c.at, it.insert.clone())
+            }
         }
         .None => return
     }
     s.completion = .None
     edit(mut s, mut fx) { mut b =>
-        let to = b.cursor
-        b.replace(from, to, text)
+        let to = match to_opt {
+            .Some(end) => {
+                let adjusted = if end.line == req_at.line && b.cursor.line == req_at.line && end.col >= req_at.col {
+                    Pos { line: end.line, col: b.cursor.col + (end.col - req_at.col) }
+                } else if end < b.cursor {
+                    b.cursor
+                } else {
+                    end
+                }
+                b.clamp(adjusted)
+            }
+            .None => b.cursor
+        }
+        let start = b.clamp(from)
+        b.replace(start, to, text)
     }
 }
 
@@ -2007,12 +2041,17 @@ pub fn Session.take(mut k: Session, id: u64, frame: u64, list: Vec<Variable>) {
     for x in rest { k.variables.push(x.clone()) }
 }
 
-/// The language whose tools build the project: the active file's, or the one with the most files.
+/// Whether a language configures at least one Build, Run, or Test command.
+priv fn lang_has_tools(l: ycode.Lang) -> bool {
+    !l.build.is_empty() || !l.run.is_empty() || !l.check.is_empty()
+}
+
+/// The language whose tools build, run, or test the project: the active file's, or the one with the most files.
 priv fn tools(s: State) -> Option<u64> {
-    if s.active < s.docs.len() && s.docs[s.active].lang is .Some(l) && !s.langs[l].build.is_empty() { return .Some(l) }
+    if s.active < s.docs.len() && s.docs[s.active].lang is .Some(l) && lang_has_tools(s.langs[l]) { return .Some(l) }
     let counts: Vec<u64> = Vec.filled(s.langs.len(), 0)
     for e in s.entries {
-        if !e.is_dir && lang_for(s.langs, e.path) is .Some(l) && !s.langs[l].build.is_empty() { counts[l] += 1 }
+        if !e.is_dir && lang_for(s.langs, e.path) is .Some(l) && lang_has_tools(s.langs[l]) { counts[l] += 1 }
     }
     let best: Option<u64> = .None
     for i in 0..counts.len() {

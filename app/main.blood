@@ -1504,7 +1504,23 @@ pub fn Driver.listen(mut d: Driver) -> bool needs { ts.Sys, std.sys.Fs, std.sys.
                     }
                     if changed { d.send(.Diagnosed { path: path.clone(), list: move out }) }
                 }
-                .Completed { path, at, items } => d.send(.Completed { path: path.clone(), at, items: items.clone() })
+                .Completed { path, at, items } => {
+                    let has_ranges = items.any { it => it.edit_range is .Some(_) }
+                    if has_ranges {
+                        let lines = d.lines_of(path)
+                        let out = Vec.with_capacity<Item>(items.len())
+                        for it in items {
+                            let edit_range: Option<(Pos, Pos)> = match it.edit_range {
+                                .Some((s, e)) => .Some((place(lines, (s.line, s.col)), place(lines, (e.line, e.col))))
+                                .None => .None
+                            }
+                            out.push(Item { edit_range, ..it.clone() })
+                        }
+                        d.send(.Completed { path: path.clone(), at, items: move out })
+                    } else {
+                        d.send(.Completed { path: path.clone(), at, items: items.clone() })
+                    }
+                }
                 .Defined(places) => d.send(.Defined(d.hits_at(places)))
                 .Declared { at, places, .. } => if !places.is_empty() { d.send(.Declared { at, place: "${d.store.state.relative(places[0].path)}:${places[0].from.0 + 1}" }) }
                 .Peeked { path, line, unit } => d.show_peek(path, place(d.lines_of(path), (line, unit)))
@@ -1519,7 +1535,7 @@ pub fn Driver.listen(mut d: Driver) -> bool needs { ts.Sys, std.sys.Fs, std.sys.
                     let hits = d.hits_at(places)
                     d.send(.Referred { name: name.clone(), hits })
                 }
-                .Edits(all) => d.apply(all)
+                .Edits(all) => d.apply(i, all)
                 .InlayHints { path, start_line, end_line, hints } => {
                     let out: Vec<InlayHint> = []
                     if !hints.is_empty() {
@@ -1854,8 +1870,41 @@ priv fn Driver.help_lines(mut d: Driver, path: str, text: str) -> Vec<HelpLine> 
     out
 }
 
+/// Returns whether any edit in `all` targets an open document whose version or buffer revision
+/// has changed since the rename request was sent.
+pub fn rename_is_stale(all: Vec<FileEdit>, open_revs: Map<str, u64>, synced_revs: Map<str, u64>, server_versions: Map<str, i64>) -> bool {
+    for e in all {
+        let .Some(cur_rev) = open_revs.get_view(e.at.path) else { continue }
+        let expected: Option<i64> = match e.version {
+            .Some(v) => .Some(v)
+            .None => if e.base_version >= 0 { .Some(e.base_version) } else { .None }
+        }
+        if expected is .Some(ev) {
+            if server_versions.get_view(e.at.path) is .Some(cv) && cv.to_owned() != ev { return true }
+        }
+        if synced_revs.get_view(e.at.path) is .Some(sr) && sr.to_owned() != cur_rev.to_owned() { return true }
+    }
+    false
+}
+
 /// Makes a rename's edits: open files change in their tabs, unsaved, and the others on disk.
-priv fn Driver.apply(mut d: Driver, all: Vec<FileEdit>) needs { std.sys.Fs, std.sys.Process } {
+priv fn Driver.apply(mut d: Driver, server_idx: u64, all: Vec<FileEdit>) needs { std.sys.Fs, std.sys.Process } {
+    let open_revs: Map<str, u64> = Map.new()
+    let server_versions: Map<str, i64> = Map.new()
+    for e in all {
+        if d.store.state.find_doc(e.at.path) is .Some(k) {
+            open_revs.insert(e.at.path.clone(), d.store.state.docs[k].buffer.rev)
+            if d.servers[server_idx].doc_version(e.at.path) is .Some(v) {
+                server_versions.insert(e.at.path.clone(), v)
+            }
+        }
+    }
+    if rename_is_stale(all, open_revs, d.synced, server_versions) {
+        let msg = "Rename cancelled: file changed while rename was pending"
+        d.send(.Notice(msg.clone()))
+        d.send(.Printed(msg))
+        return
+    }
     let paths: Vec<str> = []
     for e in all { if !paths.contains(e.at.path) { paths.push(e.at.path.clone()) } }
     let written: Vec<WatchedFile> = []
