@@ -2422,7 +2422,8 @@ test "a long list of projects keeps the one in front in sight" {
     for i in 0..30 { s.peers.push(Peer { root: "/p$i", label: "p$i", front: i == 27 }) }
     let (from, to) = s.peer_span()
     assert to - from == 10 && from <= 27 && to > 27 && to <= 30
-    assert s.tree_room() < s.height - 300.0
+    assert s.peers_room() == 0.0
+    assert s.tree_header_count() == 30 && s.tree_row_count() == 30 + s.visible_entry_count()
 }
 
 test "a project in a window is named by folder, label or name, and all that match are found" {
@@ -3198,4 +3199,121 @@ test "bug 25: run/test-only language config works when build is empty" {
         }
         .None => assert false
     }
+}
+
+test "new tree scans start with all folders closed while Tree refresh preserves user-expanded folders" {
+    // 1. Fresh disk scan via read_tree sets open: false for all directories including depth 0.
+    provide { std.sys.Host } {
+        let .Ok(tmp) = try std.test.TempDir.new() else { assert false; return }
+        let root = (try std.sys.Fs.resolve(tmp.path())).ok() ?? ""
+        make_folders("$root/alpha/nested")
+        make_folders("$root/beta")
+        put("$root/alpha/nested/a.go")
+        put("$root/beta/b.go")
+        put("$root/README.md")
+        let scanned = read_tree(root)
+        let dir_count: u64 = 0
+        for e in scanned {
+            if e.is_dir {
+                dir_count += 1
+                assert !e.open
+            }
+        }
+        assert dir_count == 3
+        let _ = try tmp.close()
+    }
+
+    // 2. Pure reducer check: expanding a folder is preserved across `.Tree` refreshes.
+    let st = opened("hello")
+    st.state.entries = [
+        Entry { path: "/demo/a", name: "a", depth: 0, is_dir: true, open: false },
+        Entry { path: "/demo/a/x.go", name: "x.go", depth: 1, is_dir: false },
+        Entry { path: "/demo/b", name: "b", depth: 0, is_dir: true, open: false },
+        Entry { path: "/demo/b/y.go", name: "y.go", depth: 1, is_dir: false },
+    ]
+    assert st.state.visible_entry_count() == 2
+    // User expands `/demo/a`.
+    send(mut st, .SelectEntry(0))
+    assert st.state.entries[0].open && !st.state.entries[2].open
+    assert st.state.visible_entry_count() == 3
+    // Refresh arrives with all folders closed (`open: false`) and a new file in `/demo/a`.
+    send(mut st, .Tree([
+        Entry { path: "/demo/a", name: "a", depth: 0, is_dir: true, open: false },
+        Entry { path: "/demo/a/new.go", name: "new.go", depth: 1, is_dir: false },
+        Entry { path: "/demo/a/x.go", name: "x.go", depth: 1, is_dir: false },
+        Entry { path: "/demo/b", name: "b", depth: 0, is_dir: true, open: false },
+        Entry { path: "/demo/b/y.go", name: "y.go", depth: 1, is_dir: false },
+    ]))
+    assert st.state.entries[0].open && !st.state.entries[3].open
+    assert st.state.visible_entry_count() == 4
+}
+
+test "project root chevron toggles project_open, hides/shows entries, and keeps filter results visible" {
+    let st = opened("hello")
+    st.state.entries = [
+        Entry { path: "/demo/src", name: "src", depth: 0, is_dir: true, open: false },
+        Entry { path: "/demo/src/a.txt", name: "a.txt", depth: 1, is_dir: false },
+        Entry { path: "/demo/z.rs", name: "z.rs", depth: 0, is_dir: false },
+    ]
+    assert st.state.project_open
+    assert st.state.visible_entry_count() == 2 && st.state.visible_entries().len() == 2
+    assert st.state.tree_row_count() == 3
+
+    // Collapsing the project root hides all entries and clamps scroll cleanly.
+    st.state.tree_scroll = 48.0
+    send(mut st, .ToggleProject)
+    assert !st.state.project_open
+    assert st.state.visible_entry_count() == 0 && st.state.visible_entries().is_empty()
+    assert st.state.tree_row_count() == 1 && st.state.tree_scroll == 0.0
+
+    // Non-empty sidebar filter still shows matching files even while project_open is false.
+    st.state.filter = "txt"
+    assert st.state.visible_entry_count() == 1 && st.state.visible_entries() == [1]
+    st.state.filter = ""
+    assert st.state.visible_entry_count() == 0
+
+    // Toggling again re-expands the project root.
+    send(mut st, .ToggleProject)
+    assert st.state.project_open
+    assert st.state.visible_entry_count() == 2 && st.state.tree_row_count() == 3
+
+    // Reveal re-expands a collapsed project root and ancestor folders.
+    send(mut st, .ToggleProject)
+    assert !st.state.project_open
+    st.state.docs[0].path = "/demo/src/a.txt"
+    send(mut st, .Command(.Reveal))
+    assert st.state.project_open && st.state.entries[0].open
+}
+
+test "multi-project workspace renders attached projects inline in the file explorer" {
+    let st = opened("hello")
+    st.state.entries = [
+        Entry { path: "/r/langserve/src", name: "src", depth: 0, is_dir: true, open: false },
+        Entry { path: "/r/langserve/src/main.blood", name: "main.blood", depth: 1, is_dir: false },
+        Entry { path: "/r/langserve/README.md", name: "README.md", depth: 0, is_dir: false },
+    ]
+    let git = "/r/langserve/.git"
+    let peers = peers_of([
+        Held { root: "/r/langserve", branch: "main", git: git.clone(), front: true },
+        Held { root: "/r/langserve-ux", branch: "work/ux", git },
+        Held { root: "/r/redeye", branch: "main", git: "/r/redeye/.git" },
+    ])
+    // Group header ("langserve") + 2 worktrees ("main", "work/ux") + "redeye" = 4 inline rows.
+    assert peers.len() == 4
+    send(mut st, .Peers(peers))
+    assert st.state.peers_room() == 0.0
+    assert st.state.tree_header_count() == 4
+    // 4 peer/group rows + 2 visible entries of the front project = 6 total explorer rows.
+    assert st.state.tree_row_count() == 6
+
+    // Collapsing the front project hides its entries while keeping all 4 peer/group rows.
+    send(mut st, .ToggleProject)
+    assert !st.state.project_open
+    assert st.state.visible_entry_count() == 0
+    assert st.state.tree_row_count() == 4
+
+    // Clicking a non-front project emits Request.ToProject for that root.
+    while st.next_request(0) is .Some(_) {}
+    send(mut st, .ToProject("/r/redeye"))
+    assert st.next_request(0) == .Some(.ToProject("/r/redeye"))
 }

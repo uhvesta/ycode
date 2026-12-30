@@ -23,10 +23,7 @@ pub fn navigator(s: State, c: Chrome, mut v: ui.View<Action>) {
             }
         }
         match s.navigator {
-            0 => {
-                if !s.peers.is_empty() { peer_list(s, c, mut v) }
-                project_tree(s, c, mut v)
-            }
+            0 => project_tree(s, c, mut v)
             1 => change_list(s, c, mut v)
             2 => mark_list(s, c, true, mut v)
             3 => if s.calls is .Some(k) { call_tree(s, c, k, mut v) } else { search_results(s, c, mut v) }
@@ -97,9 +94,9 @@ pub fn tree_entry_folder_color(c: Chrome, ignored: bool) -> ui.Color {
     if ignored { tint(c.sidebar, c.folder, 0.45) } else { c.folder }
 }
 
-priv fn tree_entry_row(s: State, c: Chrome, i: u64, current: str, mut v: ui.View<Action>) {
+priv fn tree_entry_row(s: State, c: Chrome, i: u64, current: str, base_x: f32, mut v: ui.View<Action>) {
     let depth = if s.filter.is_empty() { s.entries[i].depth } else { 0 }
-    let x = 44.0 + depth.to_f32() * 14.0
+    let x = base_x + depth.to_f32() * 14.0
     let on = s.entries[i].path == current
     let ignored = s.entries[i].ignored
     v.row_ix(i, ui.Box { w: .Fill, h: fixed(ROW) }) { mut v =>
@@ -130,82 +127,123 @@ priv fn tree_entry_row(s: State, c: Chrome, i: u64, current: str, mut v: ui.View
 /// The badges' colours, for one project or repository after another.
 priv const HUES: [(u8, u8, u8); 6] = [(74, 163, 255), (255, 159, 67), (95, 211, 165), (199, 155, 255), (255, 122, 150), (225, 200, 90)]
 
-/// The projects in this window. A click puts one in front.
-priv fn peer_list(s: State, c: Chrome, mut v: ui.View<Action>) {
-    let (from, to) = s.peer_span()
-    v.col("peers", ui.Box { w: .Fill, h: fixed(s.peers_room()), pad: ui.Insets { top: LIST_PAD } }) { mut v =>
-        rule(mut v, s, 0.0, s.peers_room() - 0.5, s.nav_width, 0.5, c.line)
-        for i in from..to {
-            let p = s.peers[i].clone()
-            v.row_ix(i, ui.Box { w: .Fill, h: fixed(ROW), style: v.style(ui.Style { hover_bg: if p.front || p.root.is_empty() { .None } else { .Some(c.hover) } }) }) { mut v =>
-                let color = row_ink(s, c, mut v, p.front)
-                let x: f32 = if p.under { 37.0 } else { 16.0 }
-                if !p.under {
-                    let (r, g, b) = HUES[p.hue % 6]
-                    fill(mut v, x, 4.5, 15.0, 15.0, ui.Color.srgb(r, g, b, 1.0), 4.0)
-                    let first = ""
-                    for ch in p.label.chars() { first = std.text.from_scalar(ch); break }
-                    write_center(mut v, x - 4.0, 4.5, 23.0, 15.0, std.text.upper(first), ui.Color.srgb(17, 17, 20, 1.0), 9.5, 3)
-                }
-                let left = if p.under { x } else { x + 22.0 }
-                let room = s.nav_width - left - 18.0
-                let f = ink(12.5, if p.front || p.root.is_empty() { 2 } else { 0 })
-                let label = fit(mut v, p.label, room, f)
-                let used = v.measure_text(label, f)
-                write(mut v, left, 0.0, used + 4.0, ROW, label, color, f)
-                let note = if p.says.is_empty() { p.detail.clone() } else { p.says.clone() }
-                let small = ink(11.0, 0)
-                if !note.is_empty() && room - used > 40.0 {
-                    let shown = fit(mut v, note, room - used - 12.0, small)
-                    write(mut v, s.nav_width - 18.0 - v.measure_text(shown, small), 0.0, v.measure_text(shown, small) + 4.0, ROW, shown, if p.front { WHITE } else if p.says.is_empty() { c.dim } else { c.accent }, small)
-                }
-                v.spacer("pad", fixed(1.0), .Fill)
+/// One attached project or repository group header rendered inline inside the file explorer.
+priv fn peer_row(s: State, c: Chrome, i: u64, mut v: ui.View<Action>) {
+    let p = s.peers[i].clone()
+    let clickable = !p.root.is_empty()
+    let hover: Option<ui.Color> = if clickable { .Some(c.hover) } else { .None }
+    v.row_at("peer", i, ui.Box { w: .Fill, h: fixed(ROW), style: v.style(ui.Style { hover_bg: hover }) }) { mut v =>
+        if !p.under {
+            let bx: f32 = if clickable { 28.0 } else { 14.0 }
+            let (r, g, b) = HUES[p.hue % 6]
+            fill(mut v, bx, 4.5, 15.0, 15.0, ui.Color.srgb(r, g, b, 1.0), 4.0)
+            let first = ""
+            for ch in p.label.chars() { first = std.text.from_scalar(ch); break }
+            write_center(mut v, bx - 4.0, 4.5, 23.0, 15.0, std.text.upper(first), ui.Color.srgb(17, 17, 20, 1.0), 9.5, 3)
+        }
+        let left: f32 = if p.under { 40.0 } else if clickable { 49.0 } else { 35.0 }
+        let room = s.nav_width - left - 16.0
+        let f = ink(12.5, if p.front || !clickable { 2 } else { 0 })
+        let label = fit(mut v, p.label, room, f)
+        let used = v.measure_text(label, f)
+        write(mut v, left, 0.0, used + 4.0, ROW, label, c.text, f)
+        let note = if p.says.is_empty() { p.detail.clone() } else { p.says.clone() }
+        let small = ink(11.0, 0)
+        if !note.is_empty() && room - used > 40.0 {
+            let shown = fit(mut v, note, room - used - 12.0, small)
+            let nw = v.measure_text(shown, small)
+            write(mut v, s.nav_width - 16.0 - nw, 0.0, nw + 4.0, ROW, shown, if p.says.is_empty() { c.dim } else { c.accent }, small)
+        }
+        if clickable {
+            let chev_w: f32 = if p.under { 34.0 } else { 24.0 }
+            v.row("chevron", ui.Box { w: fixed(chev_w), h: .Fill, align: .Center, justify: .End }) { mut v =>
+                icon(mut v, "i", if p.front && s.project_open { .ChevronDown } else { .ChevronRight }, 9.0, c.dim)
             }
-            if !p.root.is_empty() && !p.front { v.on_click(.ToProject(p.root.clone())) }
-            v.describe(0, p.label)
+        } else {
+            v.spacer("pad", fixed(1.0), .Fill)
+        }
+    }
+    if clickable {
+        v.on_click(if p.front { .ToggleProject } else { .ToProject(p.root.clone()) })
+    }
+    v.describe(0, p.label)
+}
+
+/// Streams visible tree entries in `[from, to)` directly with zero Vec allocation.
+priv fn stream_tree_entries(s: State, c: Chrome, from: u64, to: u64, current: str, base_x: f32, mut v: ui.View<Action>) {
+    if from >= to { return }
+    if s.filter.is_empty() {
+        if !s.project_open { return }
+        let closed: Option<u64> = .None
+        let vis: u64 = 0
+        for i in 0..s.entries.len() {
+            let depth = s.entries[i].depth
+            if closed is .Some(at) {
+                if depth > at { continue }
+                closed = .None
+            }
+            if vis >= to { break }
+            if vis >= from { tree_entry_row(s, c, i, current, base_x, mut v) }
+            vis += 1
+            if s.entries[i].is_dir && !s.entries[i].open { closed = .Some(depth) }
+        }
+    } else {
+        let want = std.text.ascii_lower_str(s.filter)
+        let vis: u64 = 0
+        for i in 0..s.entries.len() {
+            if s.entries[i].is_dir || find_ci(s.entries[i].name, want) is .None { continue }
+            if vis >= to { break }
+            if vis >= from { tree_entry_row(s, c, i, current, base_x, mut v) }
+            vis += 1
         }
     }
 }
 
 priv fn project_tree(s: State, c: Chrome, mut v: ui.View<Action>) {
-    let total = s.visible_entry_count()
-    // The project itself is the first row.
+    let vis_count = s.visible_entry_count()
+    let total_rows = s.tree_row_count()
     let (skip, top) = first_of(s.tree_scroll, ROW, LIST_PAD)
     let current = match s.doc() { .Some(d) => d.path.clone(), .None => "" }
-    let from = skip.saturating_sub(1)
-    let to = lesser(total, skip + s.fits(ROW))
-    rolling(mut v, "tree", skip, top, total + 1) { mut v =>
-        if skip == 0 {
-            v.row("project", ui.Box { w: .Fill, h: fixed(ROW) }) { mut v =>
-                fill(mut v, 32.0, 5.0, 14.0, 14.0, c.accent, 3.5)
-                write_center(mut v, 28.0, 5.0, 22.0, 14.0, "A", WHITE, 9.5, 3)
-                write(mut v, 53.0, 0.0, 180.0, ROW, s.project, c.text, ink(12.5, 2))
-                v.row("chevron", ui.Box { w: fixed(30.0), h: .Fill, align: .Center, justify: .End }) { mut v => icon(mut v, "i", .ChevronDown, 9.0, c.dim) }
-            }
-        }
-        if s.filter.is_empty() {
-            // Stream visible rows in `from..to` directly with zero Vec allocation.
-            let closed: Option<u64> = .None
-            let vis: u64 = 0
-            for i in 0..s.entries.len() {
-                let depth = s.entries[i].depth
-                if closed is .Some(at) {
-                    if depth > at { continue }
-                    closed = .None
+    let end = lesser(total_rows, skip + s.fits(ROW))
+    rolling(mut v, "tree", skip, top, total_rows) { mut v =>
+        if s.peers.is_empty() {
+            if skip == 0 {
+                v.row("project", ui.Box { w: .Fill, h: fixed(ROW), style: v.style(ui.Style { hover_bg: .Some(c.hover) }) }) { mut v =>
+                    fill(mut v, 32.0, 5.0, 14.0, 14.0, c.accent, 3.5)
+                    write_center(mut v, 28.0, 5.0, 22.0, 14.0, "A", WHITE, 9.5, 3)
+                    write(mut v, 53.0, 0.0, s.nav_width - 66.0, ROW, fit(mut v, s.project, s.nav_width - 66.0, ink(12.5, 2)), c.text, ink(12.5, 2))
+                    v.row("chevron", ui.Box { w: fixed(30.0), h: .Fill, align: .Center, justify: .End }) { mut v =>
+                        icon(mut v, "i", if s.project_open { .ChevronDown } else { .ChevronRight }, 9.0, c.dim)
+                    }
                 }
-                if vis >= to { break }
-                if vis >= from { tree_entry_row(s, c, i, current, mut v) }
-                vis += 1
-                if s.entries[i].is_dir && !s.entries[i].open { closed = .Some(depth) }
+                v.on_click(.ToggleProject)
+                v.describe(0, s.project)
             }
+            let from = skip.saturating_sub(1)
+            let to = lesser(vis_count, end.saturating_sub(1))
+            stream_tree_entries(s, c, from, to, current, 44.0, mut v)
         } else {
-            let want = std.text.ascii_lower_str(s.filter)
-            let vis: u64 = 0
-            for i in 0..s.entries.len() {
-                if s.entries[i].is_dir || find_ci(s.entries[i].name, want) is .None { continue }
-                if vis >= to { break }
-                if vis >= from { tree_entry_row(s, c, i, current, mut v) }
-                vis += 1
+            let n_peers = s.peers.len()
+            let front_ix = s.peers.find_index({ p => p.front }) ?? n_peers
+            let before_end = lesser(front_ix + 1, n_peers)
+            let front_under = front_ix < n_peers && s.peers[front_ix].under
+            let base_x: f32 = if front_under { 54.0 } else { 44.0 }
+            // Peers before and including the front project.
+            for p_i in skip..lesser(end, before_end) {
+                peer_row(s, c, p_i, mut v)
+            }
+            // Front project's visible entries indented right underneath it.
+            let entry_from = skip.saturating_sub(before_end)
+            let entry_to = lesser(vis_count, end.saturating_sub(before_end))
+            stream_tree_entries(s, c, entry_from, entry_to, current, base_x, mut v)
+            // Remaining attached projects after the front project.
+            let after_start = before_end + vis_count
+            if end > after_start {
+                let p_from = greater(skip, after_start) - vis_count
+                let p_to = lesser(n_peers, end - vis_count)
+                for p_i in p_from..p_to {
+                    peer_row(s, c, p_i, mut v)
+                }
             }
         }
     }

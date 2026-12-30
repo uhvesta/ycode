@@ -61,7 +61,7 @@ priv fn walk(dir: str, depth: u64, mut out: Vec<Entry>) needs { std.sys.Fs } {
         if out.len() >= MOST_ENTRIES { return }
         let path = "$dir/${e.name}"
         let is_dir = e.kind is .Dir
-        out.push(Entry { path: path.clone(), name: e.name.clone(), depth, is_dir, open: depth == 0 })
+        out.push(Entry { path: path.clone(), name: e.name.clone(), depth, is_dir, open: false })
         if is_dir { walk(path, depth + 1, mut out) }
     }
 }

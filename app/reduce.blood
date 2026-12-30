@@ -193,11 +193,16 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             if i >= s.entries.len() { return }
             if s.entries[i].is_dir {
                 s.entries[i].open = !s.entries[i].open
+                s.tree_scroll = clamp_scroll(s.tree_scroll, s.tree_height(), s.tree_room())
             } else {
                 remember(mut s)
                 if s.active < s.docs.len() && s.docs[s.active].path == s.entries[i].path { s.docs[s.active].passing = false }
                 open(mut s, s.entries[i].path.clone(), .None, mut fx)
             }
+        }
+        .ToggleProject => {
+            s.project_open = !s.project_open
+            s.tree_scroll = clamp_scroll(s.tree_scroll, s.tree_height(), s.tree_room())
         }
         .OpenAt { path, at } => {
             remember(mut s)
@@ -601,6 +606,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             s.find_languages()
             for e in mut s.entries { e.open = e.is_dir && open.contains(e.path) }
             mark_ignored(mut s.entries, s.ignored)
+            s.tree_scroll = clamp_scroll(s.tree_scroll, s.tree_height(), s.tree_room())
             if !changes.is_empty() { fx.run(.WatchedFiles(move changes)) }
             fx.run_as(.Status, .Status)
         }
@@ -2112,15 +2118,22 @@ priv fn reveal(mut s: State) {
     s.show_navigator = true
     s.navigator = 0
     s.filter = ""
+    s.project_open = true
     let path = s.docs[s.active].path.clone()
     for i in 0..s.entries.len() {
         if s.entries[i].is_dir && path.starts_with("${s.entries[i].path}/") { s.entries[i].open = true }
+    }
+    let base: u64 = if s.peers.is_empty() {
+        1
+    } else {
+        let front_ix = s.peers.find_index({ p => p.front }) ?? s.peers.len()
+        lesser(front_ix + 1, s.peers.len())
     }
     let rows = s.visible_entries()
     for i in 0..rows.len() {
         if s.entries[rows[i]].path == path {
             let room = s.tree_room()
-            let y = LIST_PAD + (i + 1).to_f32() * ROW
+            let y = LIST_PAD + (base + i).to_f32() * ROW
             if y < s.tree_scroll || y > s.tree_scroll + room - ROW { s.tree_scroll = clamp_scroll(y - room * 0.5, s.tree_height(), room) }
         }
     }

@@ -357,6 +357,8 @@ pub struct State {
     pub branch: str = ""
     /// The projects in this window, this one too; none if it is the only one.
     pub peers: Vec<Peer> = []
+    /// Whether the active project root is expanded in the file explorer.
+    pub project_open: bool = true
     pub themes: Vec<Inks>
     pub theme: u64 = 0
     pub langs: Vec<ycode.Lang>
@@ -615,6 +617,8 @@ pub enum Action {
     SelectTab(u64)
     CloseTab(u64)
     SelectEntry(u64)
+    /// Collapses or expands the active project root in the file explorer.
+    ToggleProject
     OpenAt { path: str, at: ycode.Pos }
     /// The file's tab stays, where the next file opened would else take its place.
     Keep(str)
@@ -1041,6 +1045,7 @@ pub fn State.visible_entry_count(s: State) -> u64 {
         }
         return n
     }
+    if !s.project_open { return 0 }
     let closed: Option<u64> = .None
     for i in 0..s.entries.len() {
         let depth = s.entries[i].depth
@@ -1063,6 +1068,7 @@ pub fn State.visible_entries(s: State) -> Vec<u64> {
         }
         return out
     }
+    if !s.project_open { return out }
     let closed: Option<u64> = .None
     for i in 0..s.entries.len() {
         let depth = s.entries[i].depth
@@ -1139,8 +1145,18 @@ pub const NODES: u64 = 256
 /// The room over the first row of a list at the left.
 pub const LIST_PAD: f32 = 6.0
 
-pub fn State.tree_height(s: State) -> f32 { LIST_PAD * 2.0 + (s.visible_entry_count() + 1).to_f32() * ROW }
-pub fn State.tree_room(s: State) -> f32 { s.height - s.toolbar() - 62.0 - s.peers_room() }
+/// Number of project/group header rows in the file explorer.
+pub fn State.tree_header_count(s: State) -> u64 {
+    if s.peers.is_empty() { 1 } else { s.peers.len() }
+}
+
+/// Total scrollable rows in the file explorer (project/group headers + visible entries).
+pub fn State.tree_row_count(s: State) -> u64 {
+    s.tree_header_count() + s.visible_entry_count()
+}
+
+pub fn State.tree_height(s: State) -> f32 { LIST_PAD * 2.0 + s.tree_row_count().to_f32() * ROW }
+pub fn State.tree_room(s: State) -> f32 { s.height - s.toolbar() - 62.0 }
 
 /// Whether the front file is text to read, such as Markdown, and not code.
 pub fn State.is_prose(s: State) -> bool { match s.lang() { .Some(l) => l.prose, .None => false } }

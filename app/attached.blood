@@ -122,12 +122,8 @@ pub fn State.peer_span(s: State) -> (u64, u64) {
     (from, from + MOST_PEERS)
 }
 
-/// The room they take above the files.
-pub fn State.peers_room(s: State) -> f32 {
-    if s.peers.is_empty() { return 0.0 }
-    let (from, to) = s.peer_span()
-    (to - from).to_f32() * ROW + LIST_PAD * 2.0
-}
+/// Attached projects are rendered inline inside the file explorer, so no separate top strip takes vertical room.
+pub fn State.peers_room(s: State) -> f32 { 0.0 }
 
 // ---- The driver's side
 
@@ -198,6 +194,7 @@ pub fn Driver.bring(mut d: Driver, root: str) {
     next.store.state.menu = .None
     next.store.state.tip = .None
     next.store.state.peers = []
+    d.store.state.project_open = true
     d.others.push_linear(move next)
     d.count_peers()
 }
