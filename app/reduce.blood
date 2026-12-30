@@ -587,7 +587,8 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         .CommandExecuted { command, result } => {
             if command == "langserve.runTest" || command == "langserve.runBench" || command == "langserve.debugTest" {
                 let failed = result.contains("\"passed\":false") || result.contains("\"ok\":false") || result.contains("\"failed\":true") || result.contains("\"status\":\"failed\"")
-                let next: TestRunState = if failed { .Failed } else { .Passed }
+                let next: TestRunState = if failed { .Failed } else if ran_none(result) { .Idle } else { .Passed }
+                if next is .Idle { s.console.push("No test ran, so this one has neither passed nor failed.") }
                 for d in mut s.docs {
                     for t in mut d.test_lenses {
                         if t.state is .Running && (t.command == command || t.debug_command == command) {

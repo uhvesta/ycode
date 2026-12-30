@@ -248,6 +248,13 @@ pub fn Server.code_lenses(mut s: Server, path: str) { if s.name == "langserve" {
 /// Has the server run one of its commands, if it is one of its own.
 pub fn Server.execute_command(mut s: Server, command: str, arguments_json: str) { if command.starts_with("${s.name}.") { s.client.execute_command(command, arguments_json) } }
 
+/// Whether a run ended well only because no test had the name that was asked for.
+pub fn ran_none(result: str) -> bool {
+    if result.contains("no tests to run") || result.contains("no tests ran") { return true }
+    // Cargo counts for each program that it runs, most of which have none by that name.
+    result.contains("test result: ok. 0 passed") && !result.replace("test result: ok. 0 passed", "").contains("test result: ok. ")
+}
+
 /// What a test's run wrote, for the console.
 pub fn run_said(result: str) -> str {
     let .Some(v) = (try std.json.Value.parse(result)).ok() else { return "" }

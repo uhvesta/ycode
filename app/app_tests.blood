@@ -2501,6 +2501,13 @@ test "what a test's run wrote goes to the console, and one that was refused stop
     st.state.docs[0].test_lenses = [TestLens { line: 0, title: "Run Test", command: "langserve.runTest", state: .Running }]
     send(mut st, .TestsRefused)
     assert st.state.docs[0].test_lenses[0].state is .Idle
+    // One that no test answered to hasn't passed.
+    let none = "test result: ok. 0 passed; 0 failed; 2 filtered out"
+    for (out, want) in [(none.clone(), TestRunState.Idle), ("$none / test result: ok. 1 passed; 0 failed", .Passed), ("ok demo [no tests to run]", .Idle)] {
+        st.state.docs[0].test_lenses[0].state = .Running
+        send(mut st, .CommandExecuted { command: "langserve.runTest", result: "{\"ok\":true,\"output\":\"$out\"}" })
+        assert st.state.docs[0].test_lenses[0].state == want
+    }
 }
 
 test "the bundled langserve says where tests are, finds symbols and tells how far it is" {
