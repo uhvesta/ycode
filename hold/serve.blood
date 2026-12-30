@@ -290,6 +290,11 @@ priv fn cwd_of(pid: u64) -> str needs { std.sys.Fs, std.sys.Process } {
     ""
 }
 
+/// Whether a non-blocking send error during final viewer flush should be retried before `deadline`.
+pub fn should_retry_flush(would_block: bool, now: u64, deadline: u64) -> bool {
+    would_block && now < deadline
+}
+
 /// Saves what is worth keeping, tells the viewers, and lets everything go.
 priv fn Serving.finish(move s: Serving) -> u8 needs { Sys } {
     let name = s.about.name.clone()
@@ -304,12 +309,46 @@ priv fn Serving.finish(move s: Serving) -> u8 needs { Sys } {
     std.sys.Net.close_quiet(move listener)
     if !keep { forget(name) }
     let _ = program.kill_and_close()
+    let deadline = std.sys.Clock.now() + 2_000_000_000
+    let pending: Vec<Viewer> = Vec.new_linear()
     for v in move viewers {
         let Viewer { fd, outbox, .. } = move v
         put(mut outbox, OVER, [code])
         let _ = try std.sys.Net.set_nonblocking(fd, true)
-        let at: u64 = 0
-        while at < outbox.len() { match try std.sys.Net.send_from(fd, outbox, at) { .Ok(n) => at += n, .Err(_) => break } }
+        pending.push_linear(Viewer { fd, inbox: std.bytes.Bytes.new(), outbox })
+    }
+    while pending.len_linear() > 0 {
+        let progressed = false
+        let i: u64 = 0
+        while i < pending.len_linear() {
+            let done = false
+            while !pending[i].outbox.is_empty() {
+                match try std.sys.Net.send_from(pending[i].fd, pending[i].outbox, 0) {
+                    .Ok(n) => {
+                        if n == 0 { done = true; break }
+                        pending[i].outbox.consume(n)
+                        progressed = true
+                    }
+                    .Err(e) => {
+                        if !should_retry_flush(e.kind is .WouldBlock | .TimedOut, std.sys.Clock.now(), deadline) { done = true }
+                        break
+                    }
+                }
+            }
+            if done || pending[i].outbox.is_empty() {
+                match try pending.swap_remove(i) {
+                    .Ok(v) => { let Viewer { fd, .. } = move v; std.sys.Net.close_quiet(move fd) }
+                    .Err(_) => ()
+                }
+                continue
+            }
+            i += 1
+        }
+        if pending.len_linear() == 0 || std.sys.Clock.now() >= deadline { break }
+        if !progressed { std.sys.Clock.sleep(std.time.millis(2)) }
+    }
+    for v in move pending {
+        let Viewer { fd, .. } = move v
         std.sys.Net.close_quiet(move fd)
     }
     0

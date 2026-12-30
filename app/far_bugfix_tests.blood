@@ -1,0 +1,64 @@
+namespace ycode
+
+test "bug #32: remote list_script forces LC_ALL=C on all stat calls" {
+    let script = list_script("/srv/project", "", "")
+    assert script.contains("LC_ALL=C stat -c %s .")
+    assert script.contains("LC_ALL=C stat -c '%s %Y %F:%n'")
+    assert script.contains("LC_ALL=C stat -f '%z %m %HT:%N'")
+}
+
+test "bug #29: remote send_script guards against overwriting newer remote changes" {
+    let guarded = send_script("/srv/app/main.rs", 128, false, "", "100 1700000000")
+    assert guarded.contains("LC_ALL=C stat -c '%s %Y'")
+    assert guarded.contains("LC_ALL=C stat -f '%z %m'")
+    assert guarded.contains("100 1700000000")
+    assert guarded.contains("echo CONFLICT >&2; exit 42")
+    assert is_conflict_error("box: CONFLICT")
+    assert !is_conflict_error("box: permission denied")
+
+    let unguarded = send_script("/srv/app/new.rs", 42, false, "", "")
+    assert !unguarded.contains("echo CONFLICT >&2")
+    assert unguarded.contains("LC_ALL=C stat")
+}
+
+test "bug #29: lookup_list_stamp finds synced stamp for matching project root" {
+    let list_text = "#root\t/srv/app\n100 1700000000\tsrc/main.rs\n55 1700000010\tREADME.md\n"
+    assert lookup_list_stamp(list_text, "/srv/app/src/main.rs") == "100 1700000000"
+    assert lookup_list_stamp(list_text, "/srv/app/README.md") == "55 1700000010"
+    assert lookup_list_stamp(list_text, "/srv/app/missing.rs") == ""
+    assert lookup_list_stamp(list_text, "/srv/other/src/main.rs") == ""
+}
+
+test "bug #30: send_rest batch records failures without blocking remaining files" {
+    let failed: Map<str, str> = Map.new()
+    let sent = collect_send_batch([
+        ("/srv/a/readonly.txt", .Some("box: permission denied")),
+        ("/srv/a/ok1.txt", .None),
+        ("/srv/b/conflict.rs", .Some("box: CONFLICT")),
+        ("/srv/b/ok2.rs", .None),
+    ], mut failed)
+    assert sent == ["/srv/a/ok1.txt", "/srv/b/ok2.rs"]
+    assert failed.len() == 2
+    assert match failed.get_view("/srv/a/readonly.txt") { .Some(v) => v == "box: permission denied", .None => false }
+    assert match failed.get_view("/srv/b/conflict.rs") { .Some(v) => v == "box: CONFLICT", .None => false }
+
+    let retry = collect_send_batch([("/srv/a/readonly.txt", .None)], mut failed)
+    assert retry == ["/srv/a/readonly.txt"]
+    assert failed.len() == 1
+    assert failed.get_view("/srv/a/readonly.txt") is .None
+}
+
+test "bug #31: settled far_script refuses to run on stale remote code when saves are unsent or failed" {
+    let cmd = far_script("/c/far", "box", "cargo test", How { settled: true })
+    assert cmd.program == "/bin/sh"
+    assert cmd.args.len() == 2 && cmd.args[0] == "-c"
+    let sh = cmd.args[1]
+    assert sh.contains("/c/far/.unsent/box")
+    assert sh.contains("/c/far/.failed/box")
+    assert sh.contains("refusing to run on stale remote code")
+    assert sh.contains("exit 1")
+    assert sh.contains("exec ssh ")
+
+    let direct = far_script("/c/far", "box", "cargo test", How { settled: false })
+    assert direct.program == "ssh"
+}
