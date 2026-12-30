@@ -89,11 +89,13 @@ priv struct Serving {
     /// Typed, but the program hasn't read it yet.
     typed: std.bytes.Bytes
     saved: u64 = 0
+    /// What the program left with, unless something stopped it.
     code: Option<u8> = .None
     listener: std.os.Fd
     changed: bool = true
-    /// Set once it is over: the program's exit code, unless this process was told to stop.
     over: bool = false
+    /// Set when it was told to stop, so that its program wasn't done.
+    told: bool = false
 }
 
 priv const PROGRAM: u64 = 1
@@ -130,7 +132,7 @@ priv fn Serving.run(mut s: Serving) needs { Sys } {
         }
         if !got.is_empty() { s.wrote(got) }
         for e in events {
-            if e.token.raw == LISTENER { s.greet(mut poll) } else if e.token.raw == SIGNAL { s.over = true } else if e.token.raw >= VIEWER { s.read_viewer(e.token.raw) }
+            if e.token.raw == LISTENER { s.greet(mut poll) } else if e.token.raw == SIGNAL { s.told = true; s.over = true } else if e.token.raw >= VIEWER { s.read_viewer(e.token.raw) }
         }
         s.write_program()
         s.write_viewers(mut poll)
@@ -144,6 +146,15 @@ priv fn Serving.run(mut s: Serving) needs { Sys } {
             s.over = true
         }
         if s.changed && std.sys.Clock.now() - s.saved > EVERY { s.save() }
+    }
+    // A program lets go of its terminal a moment before it is done.
+    let until = std.sys.Clock.now() + 1_000_000_000
+    while s.code is .None && !s.told && std.sys.Clock.now() < until {
+        if s.program.try_wait() is .Some(how) {
+            s.code = match how.code() { .Some(c) => .Some((c % 256).to_u8()), .None => .None }
+            break
+        }
+        std.sys.Clock.sleep(std.time.millis(2))
     }
     for w in move told { let _ = try w.close() }
     let _ = try std.sys.Poll.close(mut poll)
@@ -199,6 +210,7 @@ priv fn Serving.read_viewer(mut s: Serving, token: u64) needs { Sys } {
                 write_about(s.about)
             } else if kind == END {
                 s.about.ended = true
+                s.told = true
                 s.over = true
             } else if (kind == ATTACH || kind == RESIZE) && size is .Some((rows, cols)) {
                 if rows != s.term.rows() || cols != s.term.cols() {

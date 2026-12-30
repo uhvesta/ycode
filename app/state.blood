@@ -558,6 +558,8 @@ pub enum Action {
     ConfirmCloseTerm(bool)
     NewTerm(bool)
     MoveTerm(bool)
+    /// Moves one terminal, without those it shares its place with, to the other place.
+    MoveOne(str)
     HideTerms(bool)
     SplitTerm(bool)
     ShowTab(Tab)

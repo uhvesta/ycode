@@ -2462,3 +2462,34 @@ test "a window takes in projects, brings one in front, and lets them go" {
 test "a commit checked out without a branch isn't taken for one" {
     assert is_bare_commit("38ffa13") && !is_bare_commit("main") && !is_bare_commit("feature") && !is_bare_commit("38ffa13a")
 }
+
+test "a terminal's command says which session it goes to on another machine" {
+    let args = link_args("/bin/ycode", "/far", "box", "loom-1-7", "/src/it's")
+    assert link_in(args) == .Some(("box", "loom-1-7"))
+    assert link_in(["ssh", "-t", "box"]) is .None
+    let first = far_session("/c/there-1", "loom-1-7", "/src/it's", false)
+    assert first.contains("cd '/src/it'\\''s'; ") && first.ends_with("exec '/c/there-1' hold open --whole loom-1-7")
+    // Coming back, a session that is done stays done.
+    assert far_session("/c/there-1", "loom-1-7", "", true).ends_with("hold open --whole --known loom-1-7")
+    assert far_session("", "loom-1-7", "", true).contains("else exec \"$${SHELL:-/bin/sh}\" -l")
+}
+
+test "a password that was wrong isn't tried again by itself, a machine that is away is" {
+    assert is_refusal("me@box: Permission denied (publickey).") && is_refusal("Host key verification failed.")
+    assert !is_refusal("ssh: connect to host box port 22: Operation timed out") && !is_refusal("ssh: Could not resolve hostname box")
+}
+
+test "a terminal moves to the right alone or with its group, also while the code has the keys" {
+    let st = opened("one")
+    send(mut st, .Resize { w: 1400.0, h: 900.0, scale: 2.0 })
+    for name in ["a", "b"] { send(mut st, .TermOpened { name: name.clone(), place: Dock { group: "g" }, host: "", title: "", cwd: "/demo", front: true }) }
+    send(mut st, .MoveOne("a"))
+    assert st.state.terms[st.state.term("a") ?? 9].side && !st.state.terms[st.state.term("b") ?? 9].side
+    assert st.state.shows_terms(true) && st.state.shows_terms(false)
+    send(mut st, .MoveOne("a"))
+    assert !st.state.terms[st.state.term("a") ?? 9].side
+    st.state.focus = .Editor
+    send(mut st, .Command(.MoveTerminal))
+    // It left the other's place before, so that one stays.
+    assert st.state.terms[st.state.term("a") ?? 9].side && !st.state.terms[st.state.term("b") ?? 9].side
+}

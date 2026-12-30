@@ -1,5 +1,5 @@
 /// The helper on another machine: `there pack` and `there unpack` are zstd between a pipe and a
-/// pipe, and `there watch DIR` says when something under a folder changes.
+/// pipe, `there watch DIR` says when something under a folder changes, and `there hold` is `hold`.
 namespace there
 
 /// How long nothing is said before a word that this still runs, which also finds out whether
@@ -7,9 +7,10 @@ namespace there
 priv const BEAT: u64 = 15_000
 
 pub fn main() -> u8 {
-    provide { std.os.Libc, std.sys.Host } {
+    provide { pty.PtySys, std.os.Libc, std.sys.Host } {
         let args = std.os.args()
         let what = args.get_cloned(0) ?? ""
+        if what == "hold" { return hold.command(args.slice(1, args.len()), [(try std.sys.Process.self_path()).ok() ?? "there", "hold"]) }
         let done: Option<()> = if what == "pack" { try pack() } else if what == "unpack" { try unpack() } else if what == "watch" && args.len() == 2 { try follow(args[1]) } else if what == "hello" { try hello() } else { std.sys.Stdio.eprintln("ycode uses this to work on projects here."); return 2 }
         if done is .Some(_) { 0 } else { 1 }
     }

@@ -540,9 +540,12 @@ pub fn name_term(mut s: State, to: str, mut fx: tca.Effect<Action, Request, Slot
 
 pub fn dock_of(t: Term) -> Dock { Dock { side: t.side, group: t.group.clone(), named: t.named.clone(), down: t.down, spot: t.spot } }
 
-/// Moves the terminal that has the keys, and those it shares its place with, to the other place.
+/// Moves the terminal that has the keys, and those it shares its place with, to the other place. While
+/// the code has them it is the one on show, at the bottom first.
 pub fn move_term(mut s: State, mut fx: tca.Effect<Action, Request, Slot>) {
-    let .Some(i) = s.keyed_term() else { return }
+    let shown: Option<u64> = if s.shows_terms(false) { s.front_term(false) } else if s.shows_terms(true) { s.front_term(true) } else { .None }
+    let keyed = s.keyed_term()
+    let .Some(i) = (if keyed is .None { shown } else { keyed }) else { return }
     for k in s.group_of(i) { s.terms[k].side = !s.terms[k].side }
     note_places(mut s, mut fx)
     show_term(mut s, s.terms[i].name.clone())
@@ -703,7 +706,7 @@ priv fn edge(s: State, side: bool, mut v: ui.View<Action>) {
 
 /// What can be done with terminals: another, one next to this, the other place, and the end.
 priv fn term_tools(s: State, c: Chrome, side: bool, mut v: ui.View<Action>) {
-    icon_button(mut v, "new", .Plus, 13.0, 26.0, 22.0, c.dim, c.hover, tip(s, "New Terminal", .NewTerminal), .NewTerm(side))
+    icon_button(mut v, "new", .Plus, 13.0, 26.0, 22.0, c.dim, c.hover, tip(s, "New Terminal", .NewTab), .NewTerm(side))
     icon_button(mut v, "more", .ChevronDown, 9.0, 16.0, 22.0, c.dim, c.hover, tip(s, "Over SSH, or One From Before", .Terminals), .Command(.Terminals))
     icon_button(mut v, "split", if side { .SplitDown } else { .Split }, 14.0, 26.0, 22.0, c.dim, c.hover, tip(s, "Split Terminal", .Breakpoint), .SplitTerm(side))
     icon_button(mut v, "move", if side { .SidebarBottom } else { .SidebarRight }, 14.0, 26.0, 22.0, c.dim, c.hover, tip(s, if side { "Move to the Bottom" } else { "Move Beside the Code" }, .MoveTerminal), .MoveTerm(side))
@@ -735,6 +738,12 @@ priv fn panes(s: State, c: Chrome, side: bool, mut v: ui.View<Action>) {
 /// How high the title is of a terminal that shares its place. It can be dragged by it.
 const HEAD: f32 = 22.0
 
+/// Moves one terminal to the other place, from its title or the list.
+priv fn move_button(s: State, c: Chrome, i: u64, mut v: ui.View<Action>) {
+    let side = s.terms[i].side
+    icon_button(mut v, "over", if side { .SidebarBottom } else { .SidebarRight }, 12.0, 20.0, 18.0, c.dim, c.hover, if side { "Move This One to the Bottom" } else { "Move This One Beside the Code" }, .MoveOne(s.terms[i].name.clone()))
+}
+
 priv fn pane_head(s: State, c: Chrome, i: u64, at: TermPlace, mut v: ui.View<Action>) {
     let on = s.keyed_term() == .Some(i)
     let (x, y) = s.term_corner(s.terms[i].side)
@@ -742,9 +751,10 @@ priv fn pane_head(s: State, c: Chrome, i: u64, at: TermPlace, mut v: ui.View<Act
         if on { fill(mut v, 0.0, 0.0, at.w, 1.0, c.accent, 0.0) }
         let font = ink(11.0, if on { 1 } else { 0 })
         write(mut v, 8.0, 0.0, 16.0, HEAD, "›_", if s.terms[i].host.is_empty() { c.accent } else { c.ok }, ink(8.5, 4))
-        write(mut v, 24.0, 0.0, at.w - 50.0, HEAD, fit(mut v, term_label(s, i), at.w - 54.0, font), if on { c.text } else { c.dim }, font)
+        write(mut v, 24.0, 0.0, at.w - 70.0, HEAD, fit(mut v, term_label(s, i), at.w - 74.0, font), if on { c.text } else { c.dim }, font)
         v.spacer("pad", fixed(1.0), .Fill)
         v.space()
+        move_button(s, c, i, mut v)
         icon_button(mut v, "x", .Close, 9.0, 18.0, 16.0, c.dim, c.hover, tip(s, "Kill Terminal", .CloseTab), .CloseTerm(s.terms[i].name.clone()))
     }
     can_haul(mut v, s, .Term(s.terms[i].name.clone()), x + at.x, y + at.y)
@@ -789,10 +799,11 @@ priv fn term_list(s: State, c: Chrome, mut v: ui.View<Action>) {
                 }
                 write(mut v, left, 0.0, 16.0, 23.0, "›_", if s.terms[i].host.is_empty() { c.accent } else { c.ok }, ink(9.0, 4))
                 let font = ink(12.0, 0)
-                let room = TERM_LIST - left - 18.0 - (if on { 28.0 } else { 8.0 })
+                let room = TERM_LIST - left - 18.0 - (if on { 48.0 } else { 8.0 })
                 write(mut v, left + 17.0, 0.0, room, 23.0, fit(mut v, term_label(s, i), room - 4.0, font), if on { c.text } else { c.dim }, font)
                 v.spacer("pad", fixed(1.0), .Fill)
                 v.space()
+                if on { move_button(s, c, i, mut v) }
                 if on { icon_button(mut v, "x", .Trash, 11.0, 20.0, 18.0, c.dim, c.hover, tip(s, "Kill Terminal", .CloseTab), .CloseTerm(name.clone())) }
             }
             let (x, y) = s.term_corner(false)

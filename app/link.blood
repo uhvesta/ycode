@@ -1,0 +1,129 @@
+/// A terminal's line to another machine: it opens a session there, and goes back to it whenever the
+/// connection was lost. The session is `hold`'s, which our helper there brings along.
+namespace ycode
+
+/// Seconds until the next try, after each that failed.
+priv const WAITS: [u64; 6] = [1, 2, 4, 8, 15, 30]
+
+/// One that held this long was a good connection, so the next tries start quickly again.
+priv const GOOD: u64 = 10_000_000_000
+
+/// What a terminal on `host` runs here.
+pub fn link_args(ycode: str, copies: str, host: str, name: str, folder: str) -> Vec<str> {
+    [ycode.clone(), "link", copies.clone(), host.clone(), name.clone(), folder.clone()]
+}
+
+/// The machine and the session there that a terminal's command goes to, if it does.
+pub fn link_in(args: Vec<str>) -> Option<(str, str)> { if args.len() == 6 && args[1] == "link" { .Some((args[3].clone(), args[4].clone())) } else { .None } }
+
+/// Whether trying again by itself is no use, and may get this machine locked out.
+pub fn is_refusal(why: str) -> bool { why.contains("Permission denied") || why.contains("Host key verification failed") || why.contains("Too many authentication failures") }
+
+priv fn tell_user(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(std.bytes.of_str(text)) }
+
+/// `ycode link COPIES HOST NAME FOLDER`, which terminals run.
+pub fn link_command(args: Vec<str>) -> u8 needs { Host } {
+    if args.len() != 4 { return 2 }
+    let (copies, host, name, folder) = (args[0].clone(), args[1].clone(), args[2].clone(), args[3].clone())
+    make_folders(copies)
+    let known = false
+    let tries: u64 = 0
+    loop {
+        match try join(copies, host) {
+            .Ok(tool) => {
+                let since = std.sys.Clock.now()
+                let args: Vec<str> = ["-tt", "-o", "LogLevel=ERROR"]
+                for a in ssh_args(copies, host, true) { args.push(a.clone()) }
+                // SSH hands this to the user's shell there, which need not be a POSIX one.
+                args.push("exec /bin/sh -c ${shell_quoted(far_session(tool, name, folder, known))}")
+                let cmd = std.sys.Command { args, ..std.sys.command("ssh") }
+                let .Some(child) = (try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })).ok() else { tell_user("can't run ssh\r\n"); return 1 }
+                let exit: Option<std.sys.Exit> = (try std.sys.IoChild.wait(move child)).ok()
+                let code: i32 = match exit { .Some(.Code { code }) => code.to_i32(), _ => 255 }
+                // SSH's own code for a connection that broke, and `hold`'s for a session that was stopped.
+                if code != 255 { return (code % 256).to_u8() }
+                known = true
+                if std.sys.Clock.now() - since > GOOD { tries = 0 }
+                // Whatever the program had switched on in this terminal goes off, so that the message shows.
+                tell_user("${hold.CALM}\x1b[2m— the connection to $host was lost —\x1b[0m\r\n")
+                pause(WAITS[lesser(tries, WAITS.len() - 1)])
+            }
+            .Err(Lost.Because(why)) => {
+                let line = why.trim().split("\n")
+                let last = line[line.len() - 1].trim().clone()
+                if is_refusal(why) {
+                    tell_user("\r\x1b[K$last\r\n\x1b[2mEnter tries again.\x1b[0m")
+                    pause(0)
+                } else {
+                    let wait = WAITS[lesser(tries, WAITS.len() - 1)]
+                    tell_user("\r\x1b[K\x1b[2m$last. Trying again in $wait s; Enter tries now.\x1b[0m")
+                    pause(wait)
+                }
+                tell_user("\r\x1b[K")
+            }
+        }
+        tries += 1
+    }
+    0
+}
+
+/// Connects, which may ask for a password in this terminal, and returns the helper's path over there,
+/// or "" if it can't run there.
+priv fn join(copies: str, host: str) -> str needs { Host } fails { Lost } {
+    let args = ssh_args(copies, host, true)
+    args.push("exit 0")
+    let cmd = std.sys.Command { args, ..std.sys.command("ssh") }
+    let .Some(child) = (try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Capture, own_group: false, reset_sigpipe: true })).ok() else { fail Lost.Because("can't run ssh") }
+    let said = std.bytes.Bytes.new()
+    loop { match try child.read_stderr_some(mut said) { .Ok(n) => if n == 0 { break }, .Err(_) => break } }
+    let exit: Option<std.sys.Exit> = (try std.sys.IoChild.wait(move child)).ok()
+    if !(exit is .Some(e) && e == (.Code { code: 0 })) {
+        let why = std.text.from_utf8_lossy(said.view_of()).trim().clone()
+        fail Lost.Because(if why.is_empty() { "$host can't be reached" } else { why })
+    }
+    settle_in(copies, host)?
+}
+
+/// Waits for Enter, or this many seconds unless they are 0.
+priv fn pause(seconds: u64) needs { Host } {
+    let until = std.sys.Clock.now() + seconds * 1_000_000_000
+    let .Some(poll) = (try std.sys.Poll.open()).ok() else { std.sys.Clock.sleep(std.time.millis(1000)); return }
+    let _ = try std.sys.Poll.register(mut poll, 0, std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))
+    let events: Vec<std.sys.PollEvent> = []
+    while seconds == 0 || std.sys.Clock.now() < until {
+        events.clear()
+        let _ = try std.sys.Poll.wait(mut poll, mut events, .Some(if seconds == 0 { 60_000_000_000 } else { until.saturating_sub(std.sys.Clock.now()) }))
+        if events.is_empty() { continue }
+        let keys = std.bytes.Bytes.new()
+        let _ = try std.sys.Stdio.read_in_max(mut keys, 65536)
+        break
+    }
+    let _ = try std.sys.Poll.close(mut poll)
+}
+
+/// Where our things are on the other machine, for its shell.
+priv const FAR_BIN: str = "d=\"$${XDG_CACHE_HOME:-$$HOME/.cache}/ycode/bin\"; "
+
+/// The script that shows session `name` over there, in `folder` if there is one. `known` is for one
+/// that was there before: if its program is done since, that is the end, and no new one starts. It puts
+/// a small `ycode` command there, for that shell only, and `hold`, to find the sessions without us.
+pub fn far_session(tool: str, name: str, folder: str, known: bool) -> str {
+    let put: fn(str, str) -> str = { file, text => "printf %s ${std.enc.base64_str(std.bytes.of_str(text), .Standard)} | base64 -d > \"$$d/$file.$$$$\" && chmod 755 \"$$d/$file.$$$$\" && mv -f \"$$d/$file.$$$$\" \"$$d/$file\"; " }
+    let start = "${FAR_BIN}mkdir -p \"$$d\"; ${put("ycode", REMOTE_YCODE)}export PATH=\"$$PATH:$$d\" YCODE_TERM=1; ${if folder.is_empty() { "" } else { "cd ${shell_quoted(folder)}; " }}"
+    if tool.is_empty() { return "${start}if command -v hold >/dev/null 2>&1; then exec hold open $name; else exec \"$${SHELL:-/bin/sh}\" -l; fi" }
+    "$start${put("hold", "#!/bin/sh\nexec ${shell_quoted(tool)} hold \"$$@\"\n")}exec ${shell_quoted(tool)} hold open --whole ${if known { "--known " } else { "" }}$name"
+}
+
+/// Has the session that a terminal's command goes to ended over there too, or forgotten. Nobody waits for it.
+pub fn end_far(copies: str, args: Vec<str>, forget: bool) needs { std.sys.Process } {
+    let .Some((host, name)) = link_in(args) else { return }
+    let script = "${FAR_BIN}h=\"$$d/hold\"; [ -x \"$$h\" ] || h=hold; exec \"$$h\" ${if forget { "forget" } else { "end" }} $name"
+    let cmd = far_script(copies, host, script, How {})
+    match try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }) {
+        .Ok(child) => match move child.detach() {
+            .Ok(_) => ()
+            .Err(e) => { let std.sys.IoDetachError { child, .. } = move e; std.sys.IoChild.abort(move child) }
+        }
+        .Err(_) => ()
+    }
+}

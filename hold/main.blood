@@ -9,6 +9,9 @@ pub const USAGE: str = "hold keeps terminal sessions running after their window 
       -g GROUP  what to group it by -e K=V    sets a variable
       -d        doesn't show it, and prints its name
   hold open NAME [-- COMMAND]       shows a session: one that runs, one saved, or a new one
+      --known   only if there is one already
+      --whole   the terminal is for this alone, such as one over SSH: its history goes too, Ctrl-\\ is
+                the program's, and 255 comes back when the session was stopped but not over
   hold end NAME                     ends its program, and keeps its screen to resume
   hold forget NAME                  ends it and removes what was saved
   hold screen NAME                  prints its screen as text
@@ -42,13 +45,15 @@ pub fn command(args: Vec<str>, launcher: Vec<str>) -> u8 needs { Host } {
     }
     if what == "new" || what == "open" {
         let a = About { name: "" }
-        let quiet = false
+        let (quiet, whole, known) = (false, false, false)
         let i: u64 = 1
         while i < args.len() {
             let x = args[i].clone()
             let value = args.get_cloned(i + 1) ?? ""
             if x == "--" { a.args = args.slice(i + 1, args.len()); break }
             if x == "-d" { quiet = true; i += 1; continue }
+            if x == "--whole" { whole = true; i += 1; continue }
+            if x == "--known" { known = true; i += 1; continue }
             if x == "-n" { a.name = value } else if x == "-C" { a.cwd = value } else if x == "-g" { a.group = value } else if x == "-e" {
                 let .Some(k) = (try value.find("=")).ok() else { return say("-e takes NAME=VALUE") }
                 let key = value[0..k].clone()
@@ -64,6 +69,7 @@ pub fn command(args: Vec<str>, launcher: Vec<str>) -> u8 needs { Host } {
         a.cwd = (try std.sys.Fs.resolve(if a.cwd.is_empty() { "." } else { a.cwd })).ok() ?? a.cwd
         if !answers(a.name) {
             let old = read_about(a.name)
+            if known && old is .None { return 0 }
             if old is .Some(o) {
                 if what == "new" { return say("there is a session ${a.name} already") }
                 // Saved: it starts again where it was, with what it ran.
@@ -72,7 +78,7 @@ pub fn command(args: Vec<str>, launcher: Vec<str>) -> u8 needs { Host } {
             if (try begin(a, launcher)) is .Err(Failed.Because(why)) { return say(why) }
         } else if what == "new" { return say("there is a session ${a.name} already") }
         if quiet { print(a.name); return 0 }
-        return show(a.name)
+        return show(a.name, whole)
     }
     let name = args.get_cloned(1) ?? ""
     if what == "end" || what == "forget" {
@@ -106,15 +112,18 @@ priv fn window_size() -> (u64, u64) needs { std.sys.Tty } {
     match got { .Some(w) => if w.rows > 0 && w.cols > 0 { (w.rows.to_u64(), w.cols.to_u64()) } else { (24, 80) }, .None => (24, 80) }
 }
 
+/// Switches off whatever a program had switched on in a terminal, and goes to its last line.
+pub const CALM: str = "\x1b[0m\x1b[?1049l\x1b[?2004l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1l\x1b[?25h\x1b[999;1H\r\n"
+
 /// Shows a session in the terminal this runs in, until it ends or the user leaves.
-priv fn show(name: str) -> u8 needs { Host } {
+priv fn show(name: str, whole: bool) -> u8 needs { Host } {
     if !std.sys.Stdio.is_tty(0) { return say("this needs a terminal; `hold new -d` makes a session without one") }
     if (std.sys.Env.var("HOLD_SESSION") ?? "") == name { return say("this is $name") }
     let size = window_size()
     let c = match try Client.attach(name, size.0, size.1) { .Ok(c) => c, .Err(Failed.Because(why)) => { return say(why) } }
     let input = std.os.from_raw(0)
     let .Some(before) = (try std.sys.Tty.raw_mode(input)).ok() else { let _ = std.os.into_raw(move input); c.close(); return say("can't read this terminal") }
-    let _ = try std.sys.Stdio.write_out(std.bytes.of_str("\x1b[H\x1b[2J"))
+    let _ = try std.sys.Stdio.write_out(std.bytes.of_str(if whole { "\x1bc" } else { "\x1b[H\x1b[2J" }))
     let left = false
     let got = std.bytes.Bytes.new()
     match try std.sys.Poll.open() {
@@ -136,7 +145,7 @@ priv fn show(name: str) -> u8 needs { Host } {
                     if e.token.raw != 0 { continue }
                     let keys = std.bytes.Bytes.new()
                     let n = (try std.sys.Stdio.read_in_max(mut keys, 65536)).ok() ?? 0
-                    if n == 0 || (n == 1 && keys.view_of()[0] == 28) { left = true; break }
+                    if n == 0 || (!whole && n == 1 && keys.view_of()[0] == 28) { left = true; break }
                     c.send(keys.view_of())
                 }
             }
@@ -145,11 +154,13 @@ priv fn show(name: str) -> u8 needs { Host } {
         .Err(_) => ()
     }
     // Whatever the program had switched on in this terminal goes off again.
-    let _ = try std.sys.Stdio.write_out(std.bytes.of_str("\x1b[0m\x1b[?1049l\x1b[?2004l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1l\x1b[?25h\x1b[999;1H\r\n"))
+    let _ = try std.sys.Stdio.write_out(std.bytes.of_str(CALM))
     let _ = try std.sys.Tty.restore(input, before)
     let _ = std.os.into_raw(move input)
     let code = c.code
     c.close()
+    // Its process was stopped, as when the machine goes down, or left without a word; its program wasn't done.
+    if whole && !left && read_about(name) is .Some(a) && !a.ended { return 255 }
     if left { std.sys.Stdio.eprintln("[left $name running; hold open $name goes back]") }
     code
 }

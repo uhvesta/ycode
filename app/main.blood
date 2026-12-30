@@ -93,6 +93,7 @@ priv fn start_up() -> u8 needs { Host } {
     if !args.is_empty() && args[0] == "break" { return break_command(args.slice(1, args.len())) }
     if !args.is_empty() && args[0] == "comments" { return comments_command(args.slice(1, args.len())) }
     if !args.is_empty() && args[0] == "pr" { return pull_command(args.slice(1, args.len())) }
+    if !args.is_empty() && args[0] == "link" { return link_command(args.slice(1, args.len())) }
     if !args.is_empty() && args[0] == "far" { return far_command(args.slice(1, args.len())) }
     if !args.is_empty() && args[0] is "ls" | "attach" | "detach" { return projects_command(args) }
     if args.contains("--help") || args.contains("-h") { std.sys.Stdio.write_out(std.bytes.of_str(HELP)) catch { _ => () }; return 0 }

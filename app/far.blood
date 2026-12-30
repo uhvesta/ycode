@@ -193,7 +193,7 @@ priv fn packer(tool: str) -> str {
 }
 
 /// Sees to it that the helper is there and runs, and returns its path, or "" if it can't be.
-priv fn settle_in(folder: str, host: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Lost } {
+pub fn settle_in(folder: str, host: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Lost } {
     let .Some(place) = find_resources() else { return "" }
     let kinds = ["linux-x64", "linux-arm64", "macos-arm64"]
     let names = ""

@@ -20,16 +20,17 @@ priv const SAVED: u64 = 20
 pub fn Driver.bring_back(mut d: Driver) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Process } {
     for a in hold.sessions() {
         if a.group != d.store.state.root || a.ended { continue }
+        let a = d.refreshed(a)
         if a.pid == 0 && (try hold.begin(a, d.launcher)) is .Err(hold.Failed.Because(why)) { d.send(.Printed("can't bring back a terminal: $why")); continue }
         d.watch_session(a, false)
     }
 }
 
 /// The saved sessions of this project, newest first, for the list to resume one from.
-pub fn Driver.list_saved(mut d: Driver) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net } {
+pub fn Driver.list_saved(mut d: Driver) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Process } {
     let ended = hold.sessions().filter({ a => a.pid == 0 && a.ended })
     ended.reverse()
-    for i in SAVED..greater(SAVED, ended.len()) { hold.forget(ended[i].name) }
+    for i in SAVED..greater(SAVED, ended.len()) { end_far(d.far, ended[i].args, true); hold.forget(ended[i].name) }
     let out: Vec<(str, str)> = []
     for a in ended.slice(0, lesser(SAVED, ended.len())) { if a.group == d.store.state.root { out.push((a.name.clone(), if a.title.is_empty() { a.cwd.clone() } else { "${a.title}  ${a.cwd}" })) } }
     d.send(.TermsSaved(out))
@@ -62,7 +63,9 @@ pub fn Driver.new_term(mut d: Driver, place: Dock, host: str, from: str) needs {
     let a = hold.About { name, cwd, group: d.store.state.root.clone(), note: note_of(spot), env: [hold.Setting { key: "YCODE_TERM", value: "1" }, hold.Setting { key: "YCODE_PROJECT", value: d.store.state.root.clone() }] }
     if !at.is_empty() {
         make_folders(d.far)
-        a.args = remote_shell(d.far, at, a.name, if at == own { d.store.state.far_root.clone() } else { "" })
+        // A name of its own there: another machine's terminals may be there too, and older ones of ours.
+        let there = "${a.name}-${std.sys.Clock.wall().ns.to_u64() / 1000 % 1_000_000_000}"
+        a.args = link_args(d.launcher[0], d.far, at, there, if at == own { d.store.state.far_root.clone() } else { "" })
         a.env.push(hold.Setting { key: "YCODE_HOST", value: at })
     }
     d.start_session(a)
@@ -72,7 +75,14 @@ pub fn Driver.new_term(mut d: Driver, place: Dock, host: str, from: str) needs {
 pub fn Driver.resume_term(mut d: Driver, name: str) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Process } {
     let .Some(a) = hold.read_about(name) else { return }
     a.ended = false
-    d.start_session(a)
+    d.start_session(d.refreshed(a))
+}
+
+/// The program may be somewhere else since the terminal was made.
+priv fn Driver.refreshed(d: Driver, a: hold.About) -> hold.About {
+    let own = a.clone()
+    if link_in(own.args) is .Some(_) { own.args[0] = d.launcher[0].clone() }
+    own
 }
 
 priv fn Driver.start_session(mut d: Driver, a: hold.About) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Process } {
@@ -172,29 +182,20 @@ pub fn Driver.size_term(mut d: Driver, name: str, rows: u64, cols: u64) needs { 
         .Err(hold.Failed.Because(why)) => { d.send(.TermOver(name.clone())); d.send(.Printed("terminal: $why")) }
     }
 }
-pub fn Driver.end_term(mut d: Driver, name: str) needs { std.sys.Env, std.sys.Unix, std.sys.Net } {
+pub fn Driver.end_term(mut d: Driver, name: str) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Process } {
     // One that never showed has no line yet.
     if d.wire(name) is .None { d.size_term(name, 24, 80) }
-    if d.wire(name) is .Some(i) { d.wires[i].client.end() }
+    if d.wire(name) is .Some(i) {
+        d.wires[i].client.end()
+        if hold.read_about(name) is .Some(a) { end_far(d.far, a.args, false) }
+    }
 }
 pub fn Driver.place_term(mut d: Driver, name: str, place: Dock) needs { std.sys.Net } { if d.wire(name) is .Some(i) { d.wires[i].client.note(note_of(place)) } }
-
-/// The command that opens a shell on `host`, in `folder` if there is one: in a `hold` session
-/// there if it has `hold`, so that it outlives the connection too. It puts a small `ycode` command
-/// there, for that shell only.
-pub fn remote_shell(copies: str, host: str, name: str, folder: str) -> Vec<str> {
-    let far = "d=$${XDG_CACHE_HOME:-$$HOME/.cache}/ycode/bin; mkdir -p \"$$d\" && printf %s ${std.enc.base64_str(std.bytes.of_str(REMOTE_YCODE), .Standard)} | base64 -d > \"$$d/ycode\" && chmod 755 \"$$d/ycode\"; export PATH=\"$$PATH:$$d\" YCODE_TERM=1; ${if folder.is_empty() { "" } else { "cd ${shell_quoted(folder)}; " }}if command -v hold >/dev/null 2>&1; then exec hold open $name; else exec \"$${SHELL:-/bin/sh}\" -l; fi"
-    // SSH hands this to the user's shell there, which need not be a POSIX one.
-    let args: Vec<str> = ["ssh", "-t"]
-    for a in ssh_args(copies, host, true) { args.push(a.clone()) }
-    args.push("exec /bin/sh -c ${shell_quoted(far)}")
-    args
-}
 
 pub fn shell_quoted(s: str) -> str { "'${std.text.replace(s, "'", "'\\''")}'" }
 
 /// `ycode` on a machine reached over SSH: asks the editor that shows this terminal for a file.
-priv const REMOTE_YCODE: str = "#!/bin/sh
+pub const REMOTE_YCODE: str = "#!/bin/sh
 # Opens files in the ycode window that this terminal is in.
 [ $$# -gt 0 ] || { echo 'usage: ycode FILE[:LINE[:COLUMN]] | FOLDER' >&2; exit 2; }
 for f in \"$$@\"; do

@@ -133,6 +133,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         .PickCrumb(i) => pick_crumb(mut s, i, mut fx)
         .ScrollCrumbs(dy) => change(mut s.crumbs) { mut m => m.scroll = clamp_scroll(m.scroll + dy, m.rows.len().to_f32() * CRUMB_ROW, CRUMB_ROWS.to_f32() * CRUMB_ROW) }
         .ScrollPalette(dy) => scroll_palette(mut s, dy)
+        .MoveOne(name) => if s.term(name) is .Some(i) { let to = !s.terms[i].side; put_term(mut s, name, .Own(to), mut fx) }
         .MoveTerm(side) => { s.focus = .Terminal(side); move_term(mut s, mut fx) }
         .HideTerms(side) => {
             if !side { hide_panel(mut s); return }

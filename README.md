@@ -92,7 +92,7 @@ program they debug stopped: `ycode break add FILE:LINE --by claude`, or JSON ove
 
 ## Terminals
 
-⌃` opens one at the bottom, ⌥⌃` beside the code, and ⌘T in a terminal another. The bottom panel has tabs for
+⌃` opens one at the bottom, ⌃⇧` on the right, beside the code, ⌃⇧M moves it from one to the other, and ⌘T in a terminal another. The bottom panel has tabs for
 Problems, Output, Terminal and Comments; ⌘J hides or shows it as it was. ⌘D in a terminal splits it to the
 right and ⇧⌘D down, ⌃W and then h, j, k or l goes to the terminal or the code that way, and the list at the right has them all. They keep running when the window
 closes and come back with it, splits and names too. If they are killed or the machine restarts, their text, folder and
@@ -154,7 +154,7 @@ ycode box:src/loom
 
 `box` is any name `ssh` takes. The window is drawn here, and git, builds, language servers, debuggers
 and terminals run there. That machine needs only a shell, `tar` and `base64`, plus the project's own
-tools. A helper of under 1 MB goes to `~/.cache/ycode/bin` there, for Linux on x64 and arm64 and Macs with
+tools. A helper of about 2 MB goes to `~/.cache/ycode/bin` there, for Linux on x64 and arm64 and Macs with
 Apple silicon; elsewhere, or if it can't run, gzip packs and ycode looks for changes now and then. The files are copied to `~/.cache/ycode/far` and followed both ways:
 
 - What changes there shows here at once: 0.56 s on a 2 MB/s line with 80 ms there and back. And what you save is there after one round trip.
@@ -169,8 +169,15 @@ Apple silicon; elsewhere, or if it can't run, gzip packs and ycode looks for cha
 In any terminal whose echo takes more than 12 ms, what you type shows at once, and gives way to what really
 comes back. It starts after a line's first echo, so a password never shows, and a guess that proves wrong goes.
 
-In a terminal on that machine, inside the editor, `ycode FILE:LINE` opens the file in your window. If it
-has `hold` too, its terminals outlive the connection; without it, a dropped connection ends them.
+In a terminal on that machine, inside the editor, `ycode FILE:LINE` opens the file in your window.
+
+**Its terminals stay, as in tmux.** They run there in `hold` sessions, which the helper brings along, so there
+is nothing to install. When the connection drops, this machine sleeps or ycode quits, their programs go on; the
+terminal connects again by itself, with its history. When that machine restarts, the text, folder and command
+come back and the shell starts again, but what ran in it is over. Closing a terminal ends it there too, if the
+machine can be reached. Without ycode, `~/.cache/ycode/bin/hold list` and `hold open NAME` there show them.
+Where the helper can't run, a machine's own `hold` is used, and without one a lost connection ends the shell.
+Some Linux systems end everything of yours once you log out: `loginctl enable-linger` there stops that.
 
 ## Shortcuts
 
@@ -192,7 +199,8 @@ are menus: a folder lists what is in it, and typing narrows the list.
 | ⇧⌘A | Quick Actions: every command by name |
 | ⌘B, ⌘R, ⌘U, ⌘. | Build, run, test, stop |
 | ⌃\` or ⌘\`, ⌥⌘\` | Terminals below the code, or beside it |
-| ⌘⇧T, ⌥⇧⌘M, ⌥⇧⌘T | New terminal, move it below or beside, open one over SSH or resume one |
+| ⌃⇧`, ⌃⇧M | Terminals on the right, move one there or back to the bottom |
+| ⌘⇧T, ⌥⇧⌘T | Reopen a closed terminal or tab, open a terminal over SSH or resume one |
 | ⌘J | Show or hide the bottom panel |
 | ⌘D, ⇧⌘D in a terminal | Split it to the right, or down |
 | ⇧⌘M, ⇧⌘U | Problems, output |

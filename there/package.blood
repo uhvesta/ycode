@@ -6,6 +6,8 @@ Package {
     // For `std.os.Libc`, which watching files on a Mac needs: there is no C here.
     ffi: Ffi { symbols: [] }
     deps: [
+        Dep { name: "hold", source: .Workspace, allow_ffi: true }
+        Dep { name: "pty", source: .Blood, allow_ffi: true }
         Dep { name: "watch", source: .Blood, caps: [.Clock, .Env, .Fs], allow_ffi: true }
     ]
 }
