@@ -9,8 +9,7 @@
 #
 # It is built twice: once to count what runs while it checks code in several languages, and then with
 # those counts and ThinLTO, which takes a fifth less CPU time. Counts from Linux serve the Mac's too.
-# Without llvm-profdata, or if the counting fails, it goes without them and says so. ycode itself
-# gained nothing from ThinLTO.
+# Without llvm-profdata it goes without them and says so. ycode itself gained nothing from ThinLTO.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -22,11 +21,13 @@ sha=7145b468e49603265ba2d33eea027faf14939a0c1ec07e977a6f25d155792a60
 
 case $(uname) in
   Darwin) sum="shasum -a 256" ;;
-  *) sum=sha256sum; export BLOOD_CC=${BLOOD_CC:-$PWD/scripts/cc} ;;
+  *) sum=sha256sum; export BLOOD_CC=$PWD/scripts/cc ;;
 esac
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+# Blood does LTO only with a compiler whose name starts with clang.
+if [ -n "${BLOOD_CC:-}" ]; then ln -s "$BLOOD_CC" "$work/clang-19"; export BLOOD_CC=$work/clang-19; fi
 if [ -n "${LANGSERVE_SRC:-}" ]; then
   src=$LANGSERVE_SRC
 else
@@ -39,20 +40,19 @@ fi
 
 (cd "$src" && blood pkg fetch)
 
-# Prints the file with the counts.
-count() {
-  local tool prof=$work/langserve.profdata
-  if [ "$(uname)" = Darwin ]; then tool=$(xcrun --find llvm-profdata) || return; else tool=$(command -v llvm-profdata-19) || return; fi
-  (cd "$src" && blood build --release --lto=thin --pgo="generate=$work/counts" app.main -o "$work/counting") >&2 || return
+fast=(--release --lto=thin)
+if [ "$(uname)" = Darwin ]; then tool=$(xcrun --find llvm-profdata || true); else tool=$(command -v llvm-profdata-19 || true); fi
+if [ -n "$tool" ]; then
+  (cd "$src" && blood build "${fast[@]}" --pgo="generate=$work/counts" app.main -o "$work/counting")
   for code in "$src"/tests/spec/{go,java,rust,python,starlark} "$src/engine"; do
     # What it finds wrong in them doesn't matter.
     LLVM_PROFILE_FILE="$work/counts/%p-%m.profraw" LANGSERVE_NO_CACHE=1 "$work/counting" check --root "$code" >/dev/null 2>&1 || true
   done
-  "$tool" merge -o "$prof" "$work"/counts/*.profraw >&2 || return
-  echo "$prof"
-}
-fast=(--release --lto=thin)
-if prof=$(count) && [ -n "$prof" ]; then fast+=(--pgo="use=$prof"); else echo "langserve is built without counts of what runs" >&2; fi
+  "$tool" merge -o "$work/langserve.profdata" "$work"/counts/*.profraw
+  fast+=(--pgo="use=$work/langserve.profdata")
+else
+  echo "no llvm-profdata, so langserve is built without counts of what runs" >&2
+fi
 
 if [ -n "${MACOS_SDK:-}" ] && [ "$(uname)" != Darwin ]; then
   # This one is only for the tests here.
