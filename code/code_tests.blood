@@ -159,3 +159,21 @@ test "a patch's names are read as git writes them" {
     assert bare.len() == 1 && bare[0].path == "x" && bare[0].added == 1 && bare[0].removed == 2 && bare[0].rows.is_empty()
     assert files.len() == 2 && files[0].path == "é" && files[1].path == "é 2" && files[1].old_path == "é 1" && files[1].status == "R"
 }
+
+test "Buffer preserves CRLF and LF line endings across edits" {
+    let win = Buffer.from_text("one\r\ntwo\r\nthree\r\n")
+    assert win.crlf && win.lines == ["one", "two", "three", ""]
+    assert win.text() == "one\r\ntwo\r\nthree\r\n"
+    // A 1-line edit preserves \r\n on every line including trailing newline.
+    win.replace(Pos { line: 1, col: 0 }, Pos { line: 1, col: 3 }, "TWO")
+    assert win.crlf && win.text() == "one\r\nTWO\r\nthree\r\n"
+    // Multi-line replace_all (as in project-wide rename) also preserves \r\n.
+    win.replace_all([Edit { from: Pos { line: 0, col: 0 }, to: Pos { line: 0, col: 3 }, text: "ONE" }])
+    assert win.text() == "ONE\r\nTWO\r\nthree\r\n"
+
+    // LF buffer stays LF.
+    let unix = Buffer.from_text("one\ntwo\nthree\n")
+    assert !unix.crlf && unix.text() == "one\ntwo\nthree\n"
+    unix.replace(Pos { line: 1, col: 0 }, Pos { line: 1, col: 3 }, "TWO")
+    assert !unix.crlf && unix.text() == "one\nTWO\nthree\n"
+}

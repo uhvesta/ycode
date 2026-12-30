@@ -318,6 +318,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             if s.find_doc(path) is .Some(i) {
                 s.docs[i].buffer.saved_rev = rev
                 s.docs[i].conflict = false
+                s.docs[i].close_warned = false
             }
             fx.run(.WatchedFiles([WatchedFile { path: path.clone(), kind: .Changed }]))
             fx.run_as(.Status, .Status)
@@ -376,7 +377,10 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         }
         .Found(hits) => s.hits = move hits
         .Hovered { path, at, lines } => if s.peeked_word() is .Some(w) { if w.path == path && w.at == at { s.help = .Some(Help { path, at, lines }) } } else if s.in_review() { if s.about is .Some(w) && w.path == path && w.at == at { s.help = .Some(Help { path, at, lines }) } } else if s.active < s.docs.len() && s.docs[s.active].path == path && (s.docs[s.active].buffer.cursor == at || s.rested is .Some(r) && r == at) { s.help = .Some(Help { path, at, lines }) }
-        .Debugging => s.debug = .Some(Session {})
+        .Debugging => {
+            s.debug = .Some(Session {})
+            for d in mut s.docs { d.unverified.clear() }
+        }
         .Paused { reason, thread } => {
             change(mut s.debug) { mut k => k.paused = true; k.reason = reason.clone(); k.thread = thread; k.frames.clear(); k.variables.clear(); k.frame = 0 }
             s.show_console()
@@ -388,6 +392,33 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             show_frame(mut s, show, mut fx)
         }
         .Variables { id, frame, list } => change(mut s.debug) { mut k => k.take(id, frame, list) }
+        .BreakpointsVerified { path, list } => {
+            if s.find_doc(path) is .Some(i) {
+                s.docs[i].unverified.clear()
+                let nlines = s.docs[i].buffer.lines.len()
+                for bp in list {
+                    if bp.verified {
+                        if bp.line != bp.requested && bp.line < nlines && s.docs[i].breakpoints.contains(bp.requested) {
+                            s.docs[i].breakpoints.retain { l => l != bp.requested }
+                            if !s.docs[i].breakpoints.contains(bp.line) { s.docs[i].breakpoints.push(bp.line) }
+                            s.docs[i].breakpoints.sort()
+                            for p in mut s.docs[i].placed { if p.0 == bp.requested { p.0 = bp.line } }
+                        }
+                    } else if s.docs[i].breakpoints.contains(bp.requested) {
+                        s.docs[i].unverified.push((bp.requested, bp.message.clone()))
+                    }
+                }
+            } else if s.parked.find_index({ p => p.path == path }) is .Some(k) {
+                for bp in list {
+                    if bp.verified && bp.line != bp.requested && s.parked[k].lines.contains(bp.requested) {
+                        s.parked[k].lines.retain { l => l != bp.requested }
+                        if !s.parked[k].lines.contains(bp.line) { s.parked[k].lines.push(bp.line) }
+                        s.parked[k].lines.sort()
+                        for p in mut s.parked[k].placed { if p.0 == bp.requested { p.0 = bp.line } }
+                    }
+                }
+            }
+        }
         .PickThread(id) => {
             change(mut s.debug) { mut k => k.thread = id }
             fx.run(.StackOf(id))
@@ -497,7 +528,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         .DiskChanged { path, text } => {
             fx.run(.WatchedFiles([WatchedFile { path: path.clone(), kind: .Changed }]))
             if s.find_doc(path) is .Some(i) {
-                if s.docs[i].buffer.is_dirty() { s.docs[i].conflict = true; return }
+                if s.docs[i].buffer.is_dirty() { s.docs[i].conflict = true; s.docs[i].close_warned = false; return }
                 let shown = s.active
                 let scroll = s.docs[i].scroll
                 s.active = i
@@ -541,6 +572,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         }
         .Ended { ok, at } => {
             s.debug = .None
+            for d in mut s.docs { d.unverified.clear() }
             if s.activity is .Stopped { return }
             s.activity = if ok { .Succeeded } else { .Failed }
             let _ = try s.reports.insert(0, Report { command: s.command.clone(), ok, at: at.clone(), output: s.console.clone() })
@@ -748,6 +780,7 @@ pub fn show_caret(mut s: State) {
 
 /// Follows an edit: recolours the file at once, and tells the language server after a pause.
 priv fn edited(mut s: State, mut fx: tca.Effect<Action, Request, Slot>) {
+    s.docs[s.active].close_warned = false
     let path = s.docs[s.active].path.clone()
     let key = slot_hash(path)
     fx.run_as(.Highlight, .Highlight(path.clone()))
@@ -801,6 +834,9 @@ priv fn edit(mut s: State, mut fx: tca.Effect<Action, Request, Slot>, change: (m
         let placed: Vec<(u64, str)> = []
         for p in s.docs[s.active].placed { let to = moved_line(p.0, kept, lines, now); if placed.find_index({ q => q.0 == to }) is .None { placed.push((to, p.1.clone())) } }
         s.docs[s.active].placed = placed
+        let unverified: Vec<(u64, str)> = []
+        for u in s.docs[s.active].unverified { let to = moved_line(u.0, kept, lines, now); if unverified.find_index({ q => q.0 == to }) is .None { unverified.push((to, u.1.clone())) } }
+        s.docs[s.active].unverified = unverified
         s.docs[s.active].bookmarks = moved(s.docs[s.active].bookmarks, kept, lines, now)
         let path = s.docs[s.active].path.clone()
         move_remarks(mut s, path, kept, lines, now)
@@ -892,10 +928,20 @@ priv fn without(lines: Vec<u64>, placed: Vec<(u64, str)>, by: str) -> (Vec<u64>,
     (left, others)
 }
 
-/// Closes a tab, saving it first so no edit is lost.
+/// Closes a tab, saving it first so no edit is lost unless the file changed on disk.
 priv fn close(mut s: State, i: u64, record: bool, mut fx: tca.Effect<Action, Request, Slot>) {
     if i < s.docs.len() && s.docs[i].buffer.is_dirty() {
-        fx.run(.Save { path: s.docs[i].path.clone(), text: s.docs[i].buffer.text(), rev: s.docs[i].buffer.rev })
+        if s.docs[i].conflict {
+            if !s.docs[i].close_warned {
+                s.docs[i].close_warned = true
+                activate(mut s, i)
+                s.notice = "File changed on disk — Save (⌘S) to overwrite or close again to discard"
+                fx.debounce(.Notice, NOTICE, .NoticeOver)
+                return
+            }
+        } else {
+            fx.run(.Save { path: s.docs[i].path.clone(), text: s.docs[i].buffer.text(), rev: s.docs[i].buffer.rev })
+        }
     }
     if i < s.docs.len() {
         let path = s.docs[i].path.clone()
@@ -1245,6 +1291,7 @@ priv fn pointer(mut s: State, press: Press, x: f32, y: f32, mut fx: tca.Effect<A
         }
         s.docs[i].breakpoints = toggled(s.docs[i].breakpoints, line)
         s.docs[i].placed.retain { p => p.0 != line }
+        s.docs[i].unverified.retain { u => u.0 != line }
         return
     }
     if press is .Down { .. } && !context && s.docs[i].folds.find_index({ f => f.0 == line }) is .Some(k) {
@@ -2279,6 +2326,7 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request, Slot
             let line = s.docs[s.active].buffer.cursor.line
             s.docs[s.active].breakpoints = toggled(s.docs[s.active].breakpoints, line)
             s.docs[s.active].placed.retain { p => p.0 != line }
+            s.docs[s.active].unverified.retain { u => u.0 != line }
         }
         .Remark => if has_doc && s.graph is .None {
             start_remark(mut s)

@@ -1285,6 +1285,7 @@ priv fn Driver.hear_debugger(mut d: Driver) -> bool needs { std.sys.Env, std.sys
                 d.send(.Frames { list: known, show })
             }
             .Variables { id, frame, list } => d.send(.Variables { id, frame, list: list.clone() })
+            .Breakpoints { path, list } => d.send(.BreakpointsVerified { path: path.clone(), list: list.clone() })
             .Over { ok, why } => {
                 d.print_lines(true)
                 let answered = d.debuggers[0].answered

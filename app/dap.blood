@@ -26,9 +26,20 @@ pub struct Session {
     pub next_id: u64 = 1
 }
 
+/// What the debug adapter reported for one requested breakpoint.
+@derive(Eq, Show)
+pub struct BreakpointStatus {
+    /// Requested 0-based line.
+    pub requested: u64
+    /// Actual 0-based line reported by the adapter (or `requested` if omitted).
+    pub line: u64
+    pub verified: bool
+    pub message: str = ""
+}
+
 /// What an answer belongs to.
 @derive(Eq, Show)
-priv enum Wanted { Initialize, Launch, Threads, Stack, Scopes(u64), Variables { id: u64, frame: u64 }, Nothing }
+priv enum Wanted { Initialize, Launch, Threads, Stack, Scopes(u64), Variables { id: u64, frame: u64 }, Breakpoints { path: str, lines: Vec<u64> }, Nothing }
 
 /// What an adapter's message means to the editor.
 pub enum Told {
@@ -39,6 +50,8 @@ pub enum Told {
     Frames(Vec<StackFrame>)
     /// Variables under node `id`, or at the top when it is 0. `frame` is where they were read.
     Variables { id: u64, frame: u64, list: Vec<Variable> }
+    /// Verification results for breakpoints set in `path`.
+    Breakpoints { path: str, list: Vec<BreakpointStatus> }
     /// The program, or the attempt to start it, is over.
     Over { ok: bool, why: str }
 }
@@ -130,7 +143,7 @@ pub fn Debugger.stop_at(mut d: Debugger, now: Vec<(str, Vec<u64>)>) needs { std.
         let list: Vec<str> = []
         for l in lines { list.push("{\"line\":${l + 1}}") }
         if d.running { d.changed = true }
-        d.ask(.Nothing, "setBreakpoints", "{\"source\":{\"path\":${quote(path)},\"name\":${quote(base_name(path))}},\"breakpoints\":[${std.text.join(list, ",")}]}")
+        d.ask(.Breakpoints { path: path.clone(), lines: lines.clone() }, "setBreakpoints", "{\"source\":{\"path\":${quote(path)},\"name\":${quote(base_name(path))}},\"breakpoints\":[${std.text.join(list, ",")}]}")
         if at is .Some(i) { d.has[i].1 = lines.clone() } else { d.has.push((path.clone(), lines.clone())) }
     }
 }
@@ -273,7 +286,47 @@ priv fn Debugger.event(mut d: Debugger, name: str, body: std.json.Value, stops: 
     }
 }
 
+/// Parses a DAP `setBreakpoints` response against the 0-based `requested` lines.
+pub fn parse_breakpoints_reply(requested: Vec<u64>, ok: bool, v: std.json.Value, body: std.json.Value) -> Vec<BreakpointStatus> {
+    let out: Vec<BreakpointStatus> = []
+    if !ok {
+        let msg = field_str(v, "message")
+        for req in requested { out.push(BreakpointStatus { requested: req, line: req, verified: false, message: msg.clone() }) }
+        return out
+    }
+    let all = body.get_view("breakpoints")
+    for i in 0..requested.len() {
+        let req = requested[i]
+        if all is .Some(a) && a.at_view(i) is .Some(bp) {
+            let verified = match bp.get_view("verified") { .Some(b) => b.as_bool() ?? false, .None => false }
+            let reported = field_u64(bp, "line")
+            let line = if reported > 0 { reported - 1 } else { req }
+            let message = field_str(bp, "message")
+            out.push(BreakpointStatus { requested: req, line, verified, message })
+        } else {
+            out.push(BreakpointStatus { requested: req, line: req, verified: false, message: "" })
+        }
+    }
+    out
+}
+
 priv fn Debugger.answer(mut d: Debugger, what: Wanted, ok: bool, v: std.json.Value, body: std.json.Value, mut told: Vec<Told>) needs { std.sys.Net, std.sys.Process } {
+    if what is .Breakpoints { path, lines } {
+        let list = parse_breakpoints_reply(lines, ok, v, body)
+        if d.has.find_index({ h => h.0 == path }) is .Some(idx) {
+            let adjusted = d.has[idx].1.clone()
+            for bp in list {
+                if bp.verified && bp.line != bp.requested && adjusted.contains(bp.requested) {
+                    adjusted.retain { l => l != bp.requested }
+                    if !adjusted.contains(bp.line) { adjusted.push(bp.line) }
+                    adjusted.sort()
+                }
+            }
+            d.has[idx].1 = adjusted
+        }
+        told.push(.Breakpoints { path: path.clone(), list })
+        return
+    }
     if what is .Launch && !ok {
         d.over = true
         let why = field_str(v, "message")
@@ -326,12 +379,12 @@ priv fn Debugger.answer(mut d: Debugger, what: Wanted, ok: bool, v: std.json.Val
             }
             told.push(.Variables { id, frame, list })
         }
-        .Launch | .Nothing => ()
+        .Launch | .Breakpoints { .. } | .Nothing => ()
     }
 }
 
 /// Forgets questions about where the program was.
-priv fn Debugger.move_on(mut d: Debugger) { d.waiting.retain { w => w.1 is .Initialize | .Launch | .Nothing } }
+priv fn Debugger.move_on(mut d: Debugger) { d.waiting.retain { w => w.1 is .Initialize | .Launch | .Breakpoints { .. } | .Nothing } }
 
 /// Blood's linker names, `blood$pkg_ns.fn$hash`, down to `ns.fn`; any other name as it is.
 pub fn plain_name(name: str) -> str {

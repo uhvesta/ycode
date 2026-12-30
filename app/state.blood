@@ -105,6 +105,8 @@ pub struct Doc {
     pub breakpoints: Vec<u64> = []
     /// Those of them that another tool set, and which one.
     pub placed: Vec<(u64, str)> = []
+    /// Breakpoints rejected/unverified by the active debugger: `(line, reason)`.
+    pub unverified: Vec<(u64, str)> = []
     pub bookmarks: Vec<u64> = []
     /// Set while Markdown shows as it reads, and not as it is written.
     pub page: Option<Page> = .None
@@ -130,6 +132,8 @@ pub struct Doc {
     pub passing: bool = false
     /// Set when the file changed on disk under unsaved edits.
     pub conflict: bool = false
+    /// Set after warning once about closing a conflicted tab; a second close discards edits.
+    pub close_warned: bool = false
 }
 
 /// Index of the test/benchmark gutter lens on `line`, if any.
@@ -684,6 +688,7 @@ pub enum Action {
     /// The stack, and the frame to show first.
     Frames { list: Vec<StackFrame>, show: u64 }
     Variables { id: u64, frame: u64, list: Vec<Variable> }
+    BreakpointsVerified { path: str, list: Vec<BreakpointStatus> }
     PickThread(u64)
     PickFrame(u64)
     OpenVariable(u64)

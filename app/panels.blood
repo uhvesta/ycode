@@ -392,7 +392,8 @@ priv fn mark_list(s: State, c: Chrome, bookmarks: bool, mut v: ui.View<Action>) 
                     let text = fit(mut v, words, s.nav_width - 116.0 - room, ink(12.0, 0))
                     write(mut v, 72.0, 0.0, s.nav_width - 110.0 - room, ROW, text, c.text, ink(12.0, 0))
                     if !who.is_empty() { write(mut v, s.nav_width - 38.0 - room, 0.0, room, ROW, who, c.agent, small) }
-                    if !bookmarks { fill(mut v, s.nav_width - 38.0, 7.0, 20.0, 10.0, if who.is_empty() { c.accent } else { c.agent }, 3.0) }
+                    let rejected = if open is .Some(i) { s.docs[i].unverified.find_index({ u => u.0 == line }) is .Some(_) } else { false }
+                    if !bookmarks { fill(mut v, s.nav_width - 38.0, 7.0, 20.0, 10.0, if rejected { c.dim.with_alpha(0.4) } else if who.is_empty() { c.accent } else { c.agent }, 3.0) }
                     v.spacer("pad", fixed(1.0), .Fill)
                 }
                 v.on_click(.OpenAt { path: path.clone(), at: Pos { line, col: 0 } })

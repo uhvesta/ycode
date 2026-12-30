@@ -2688,3 +2688,54 @@ test "closing a tab emits LspClose for textDocument/didClose" {
     }
     assert closed_path == "/demo/a.txt"
 }
+
+test "closing a conflicted dirty tab warns and does not overwrite disk" {
+    let st = opened("one")
+    send(mut st, .Text("x"))
+    send(mut st, .DiskChanged { path: "/demo/a.txt", text: "from-disk" })
+    assert st.state.docs[0].buffer.is_dirty() && st.state.docs[0].conflict
+    while st.next_request(0xFFFF_FFFF_FFFF) is .Some(_) {}
+
+    // First close warns and keeps the tab open without emitting Save.
+    send(mut st, .Command(.CloseTab))
+    assert st.state.docs.len() == 1
+    assert st.state.docs[0].close_warned
+    assert !st.state.notice.is_empty()
+    let saved = false
+    while st.next_request(0xFFFF_FFFF_FFFF) is .Some(r) {
+        if r is .Save { .. } { saved = true }
+    }
+    assert !saved
+
+    // Second close discards edits and closes the tab without emitting Save.
+    send(mut st, .Command(.CloseTab))
+    assert st.state.docs.is_empty()
+    while st.next_request(0xFFFF_FFFF_FFFF) is .Some(r) {
+        if r is .Save { .. } { saved = true }
+    }
+    assert !saved
+}
+
+test "DAP setBreakpoints reply marks unverified breakpoints and reflects line adjustments" {
+    // 1. Parse DAP response with one rejected breakpoint and one verified+adjusted breakpoint.
+    let v = std.json.Value.parse(r#"{"type":"response","success":true,"body":{"breakpoints":[{"verified":false,"message":"no executable code"},{"verified":true,"line":42}]}}"#)?
+    let body: std.json.Value = match v.get_view("body") { .Some(b) => b.to_owned(), .None => .Null }
+    let parsed = parse_breakpoints_reply([2, 10], true, v, body)
+    assert parsed.len() == 2
+    assert parsed[0] == BreakpointStatus { requested: 2, line: 2, verified: false, message: "no executable code" }
+    assert parsed[1] == BreakpointStatus { requested: 10, line: 41, verified: true, message: "" }
+
+    // 2. Apply BreakpointsVerified in the reducer against a 50-line open file.
+    let lines: Vec<str> = []
+    for i in 0..50 { lines.push("line $i") }
+    let st = opened(std.text.join(lines, "\n"))
+    st.state.docs[0].breakpoints = [2, 10]
+    send(mut st, .Debugging)
+    send(mut st, .BreakpointsVerified { path: "/demo/a.txt", list: parsed })
+    assert st.state.docs[0].breakpoints == [2, 41]
+    assert st.state.docs[0].unverified == [(2, "no executable code")]
+
+    // 3. Ending the debug session clears unverified markers.
+    send(mut st, .Ended { ok: true, at: "" })
+    assert st.state.docs[0].unverified.is_empty()
+}

@@ -518,8 +518,9 @@ priv fn paint_code(s: State, c: Chrome, d: Doc, w: f32, h: f32, mut v: ui.View<A
         if d.hidden_by(line) is .Some(_) { continue }
         let y = top(d, line, lh)
         let stop = d.breakpoints.contains(line)
+        let rejected = d.unverified.find_index({ u => u.0 == line }) is .Some(_)
         let on = line == caret.line
-        let number = if stop { WHITE } else if on { t.colors[T_PLAIN].with_alpha(0.85) } else { t.colors[T_COMMENT].with_alpha(0.75) }
+        let number = if stop && !rejected { WHITE } else if on { t.colors[T_PLAIN].with_alpha(0.85) } else { t.colors[T_COMMENT].with_alpha(0.75) }
         write(mut v, 0.0, y, gutter - 15.0, lh, "${line + 1}", number, small)
         let text = d.buffer.lines[line]
         let wrap = d.wrap_of(line)
@@ -622,8 +623,10 @@ priv fn paint_code(s: State, c: Chrome, d: Doc, w: f32, h: f32, mut v: ui.View<A
     }
     for line in d.breakpoints {
         if d.hidden_by(line) is .Some(_) { continue }
-        let color = if d.placed.find_index({ p => p.0 == line }) is .None { c.accent } else { c.agent }
-        fill(mut v, 5.0, top(d, line, lh) + 1.5, gutter - 16.0, lh - 3.0, if s.stops_off { color.with_alpha(0.35) } else { color }, 3.5)
+        let rejected = d.unverified.find_index({ u => u.0 == line }) is .Some(_)
+        let color = if rejected { c.dim } else if d.placed.find_index({ p => p.0 == line }) is .None { c.accent } else { c.agent }
+        let alpha: f32 = if rejected || s.stops_off { 0.35 } else { 1.0 }
+        fill(mut v, 5.0, top(d, line, lh) + 1.5, gutter - 16.0, lh - 3.0, color.with_alpha(alpha), 3.5)
     }
     for b in d.bars {
         if b.count > 0 && d.hidden_by(b.line) is .Some(f) && b.line + b.count <= f.1 + 1 { continue }

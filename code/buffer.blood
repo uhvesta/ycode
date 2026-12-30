@@ -14,6 +14,7 @@ pub struct Edit { pub from: Pos, pub to: Pos, pub text: str }
 
 pub struct Buffer {
     pub lines: Vec<str>
+    pub crlf: bool = false
     pub cursor: Pos = Pos {}
     /// The other end of the selection; equal to `cursor` when nothing is selected.
     pub anchor: Pos = Pos {}
@@ -43,7 +44,13 @@ pub fn greater(a: u64, b: u64) -> u64 { if a > b { a } else { b } }
 pub fn Buffer.from_text(text: str) -> Buffer {
     let n = text.len()
     let count: u64 = 1
-    for i in 0..n { if text.byte(i) == '\n' { count += 1 } }
+    let crlf = false
+    for i in 0..n {
+        if text.byte(i) == '\n' {
+            count += 1
+            if i > 0 && text.byte(i - 1) == '\r' { crlf = true }
+        }
+    }
     let lines = Vec.with_capacity<str>(count)
     let start: u64 = 0
     for i in 0..n {
@@ -55,15 +62,19 @@ pub fn Buffer.from_text(text: str) -> Buffer {
     }
     let end = if n > start && text.byte(n - 1) == '\r' { n - 1 } else { n }
     lines.push(text[start..end].clone())
-    Buffer { lines }
+    Buffer { lines, crlf }
 }
 
 pub fn Buffer.text(b: Buffer) -> str {
-    let total: u64 = b.lines.len().saturating_sub(1)
+    let sep_len: u64 = if b.crlf { 2 } else { 1 }
+    let total: u64 = b.lines.len().saturating_sub(1) * sep_len
     for line in b.lines { total += line.len() }
     let out = std.text.Builder.with_capacity(total)
     for i in 0..b.lines.len() {
-        if i > 0 { out.push_ascii(10) }
+        if i > 0 {
+            if b.crlf { out.push_ascii(13) }
+            out.push_ascii(10)
+        }
         out.push_str(b.lines[i])
     }
     out.finish()
@@ -347,7 +358,9 @@ pub fn Buffer.all_selected(b: Buffer) -> str {
 /// Takes the text a file has on disk, changing only the lines that differ, so the caret stays
 /// and undo goes back.
 pub fn Buffer.take_disk(mut b: Buffer, text: str) {
-    let fresh = Buffer.from_text(text).lines
+    let disk = Buffer.from_text(text)
+    b.crlf = disk.crlf
+    let fresh = disk.lines
     let n = lesser(fresh.len(), b.lines.len())
     let head: u64 = 0
     while head < n && fresh[head] == b.lines[head] { head += 1 }
