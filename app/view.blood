@@ -848,6 +848,18 @@ priv fn status_bar(s: State, c: Chrome, mut v: ui.View<Action>) {
             fill(mut v, 44.0, 10.0, 6.0, 6.0, if live { c.ok } else { c.faint }, 3.0)
             write(mut v, 55.0, 0.0, 240.0, STATUS, server, c.dim, ink(11.0, 0))
         }
+        let conflict = match s.doc() { .Some(d) => d.conflict, .None => false }
+        if !conflict {
+            if s.active_progress() is .Some(p) {
+                let text = format_progress(p, s.now_ms())
+                let px: f32 = if server.is_empty() { 44.0 } else { 220.0 }
+                let room = w - px - 300.0
+                if room > 80.0 {
+                    let font = ink(11.0, 0)
+                    write(mut v, px, 0.0, room, STATUS, fit(mut v, text, room, font), c.dim, font)
+                }
+            }
+        }
         icon_button(mut v, "debug", .SidebarBottom, 14.0, 28.0, 20.0, if s.low_tab() is .None { c.dim } else { c.accent }, c.hover, tip(s, "Show or Hide Panel", .TogglePanel), .Command(.TogglePanel))
     }
 }

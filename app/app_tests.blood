@@ -2145,3 +2145,129 @@ test "Cmd+W asks before closing terminals and Cmd+Shift+T restores closed tabs a
     assert st.state.keeps.contains("/demo/b.txt")
     assert st.next_request(0) == .Some(.Load("/demo/b.txt"))
 }
+
+test "calm progress indicator respects 250ms delay threshold and formats braille spinner" {
+    let st = opened("package demo;\nclass Main {}\n")
+    st.state.clock = 1000
+    send(mut st, .ProgressBegin { token: "idx", title: "Indexing", message: "2,140/3,250", percentage: .Some(66), now_ms: 1000 })
+    // Below 250 ms threshold: must not flicker.
+    st.state.clock = 1200
+    assert st.state.active_progress() is .None
+    // At >= 250 ms: becomes visible with braille spinner and concise status.
+    st.state.clock = 1250
+    let .Some(p) = st.state.active_progress() else { assert false; return }
+    assert p.title == "Indexing" && p.message == "2,140/3,250" && p.percentage == .Some(66)
+    let formatted = format_progress(p, 1000)
+    assert formatted == "⠋ Indexing 2,140/3,250 (66%)"
+    // ProgressReport updates message & percentage in place.
+    send(mut st, .ProgressReport { token: "idx", message: .Some("3,250/3,250"), percentage: .Some(100) })
+    let .Some(p2) = st.state.active_progress() else { assert false; return }
+    assert format_progress(p2, 1100) == "⠙ Indexing 3,250/3,250 (100%)"
+    // ProgressEnd clears it.
+    send(mut st, .ProgressEnd("idx"))
+    assert st.state.active_progress() is .None
+}
+
+test "workspace symbol picker supports #query and pkg@version container pills" {
+    let st = opened("import com.google.common.collect.ImmutableList;\n")
+    send(mut st, .Command(.WorkspaceSymbols))
+    assert st.next_request(0) == .Some(.WorkspaceSymbols(""))
+    send(mut st, .WorkspaceSymbols {
+        query: "Imm",
+        items: [
+            WorkspaceSymbol { name: "ImmutableList", container: "guava@33.0.0-jre", kind: .Class, path: "/deps/guava/ImmutableList.java", at: Pos { line: 42, col: 0 } },
+            WorkspaceSymbol { name: "HashMap", container: "std", kind: .Class, path: "/deps/jdk/HashMap.java", at: Pos { line: 10, col: 0 } },
+        ],
+    })
+    send(mut st, .Text("#Imm"))
+    assert st.next_request(0xFFFF_FFFF_FFFF) == .Some(.WorkspaceSymbols("Imm"))
+    let .Some(p) = st.state.palette else { assert false; return }
+    assert p.picks.len() == 1
+    assert p.picks[0].title == "ImmutableList"
+    assert p.picks[0].pill == "guava@33.0.0-jre"
+}
+
+test "langserve config toggles emit workspace/didChangeConfiguration payloads" {
+    let st = opened("fn main() {}\n")
+    send(mut st, .Command(.ToggleComprehensive))
+    assert st.state.lsp_comprehensive && st.state.lsp_mode == "comprehensive"
+    assert st.next_request(0) == .Some(.LspConfig("{\"langserve\":{\"comprehensive\":true}}"))
+    send(mut st, .Command(.ToggleComprehensive))
+    assert !st.state.lsp_comprehensive && st.state.lsp_mode == "fast"
+    assert st.next_request(0) == .Some(.LspConfig("{\"langserve\":{\"comprehensive\":false}}"))
+    send(mut st, .Command(.CycleLspMode))
+    assert st.state.lsp_mode == "diff"
+    assert st.next_request(0) == .Some(.LspConfig("{\"langserve\":{\"mode\":\"diff\",\"comprehensive\":false}}"))
+    send(mut st, .SetDiffBase("origin/main"))
+    assert st.state.lsp_diff_base == "origin/main"
+    assert st.next_request(0) == .Some(.LspConfig("{\"langserve\":{\"diffBase\":\"origin/main\"}}"))
+}
+
+priv fn render_png(state: State, out_path: str) -> bool needs { ui.WindowHost } {
+    let sh = ui.Window.open(state.width, state.height, "ycode", .Dark, .Headless {})
+    if !sh.is_open() { return false }
+    let s = state.clone()
+    s.advance = code_font(mut sh).1
+    let scene = ui.Scene.open<Action>(1024, s.width, s.height)
+    for _ in 0..3 {
+        let kind = scene.step_host_with(s, mut sh, draw)
+        let _ = sh.present_offscreen(mut scene, kind, scene.wants_frame())
+    }
+    let ok = sh.screenshot(out_path)
+    sh.close()
+    ok
+}
+
+test "headless render of langserve progress and symbol picker views" {
+    provide { ui.WindowHost, std.sys.Host } {
+    let dir = std.sys.Env.var("YCODE_RENDER_DIR") ?? ""
+    if dir.is_empty() { return }
+
+    // 1. Normal IDE view with status-bar progress indicator
+    let st1 = opened("package com.acme.ledger;\n\nimport com.google.common.collect.ImmutableList;\n\npublic final class LedgerService {\n    public ImmutableList<String> entries() {\n        return ImmutableList.of(\"open\", \"posted\", \"settled\");\n    }\n}\n")
+    st1.state.width = 1200.0
+    st1.state.height = 760.0
+    st1.state.project = "ledger"
+    st1.state.branch = "work/langserve-v2"
+    st1.state.servers = [("java", "langserve")]
+    st1.state.langs = [Lang { id: "java", name: "Java", badge: "J", extensions: ["java"], filenames: [], grammar: "", query: "", comment: "//", indent: 4, lsp: [["langserve"]], lsp_id: "java", build: "gradle build", run: "", check: "gradle test", debug: .None, tint: ui.Color.srgb(230, 120, 60, 1.0), tabs: false }]
+    st1.state.docs[0].name = "LedgerService.java"
+    st1.state.docs[0].path = "/demo/src/LedgerService.java"
+    st1.state.docs[0].lang = .Some(0)
+    st1.state.clock = 1500
+    send(mut st1, .ProgressBegin { token: "idx", title: "Indexing", message: "2,140/3,250", percentage: .Some(66), now_ms: 1000 })
+    assert render_png(st1.state, "$dir/ycode-render-ide-progress.png")
+
+    // 2. Diff / Review view with calm diff progress indicator
+    let st2 = opened("package com.acme.ledger;\n")
+    st2.state.width = 1200.0
+    st2.state.height = 760.0
+    st2.state.project = "ledger"
+    st2.state.branch = "work/langserve-v2"
+    st2.state.lsp_diff_base = "main"
+    st2.state.clock = 1600
+    let patch = "diff --git a/src/LedgerService.java b/src/LedgerService.java\n--- a/src/LedgerService.java\n+++ b/src/LedgerService.java\n@@ -1,4 +1,5 @@\n public final class LedgerService {\n-    public List<String> entries() {\n+    public ImmutableList<String> entries() {\n+        // Uses Guava ImmutableList\n         return ImmutableList.of(\"open\", \"posted\");\n     }\n }\n"
+    send(mut st2, .Patch { name: "Diff vs main", text: patch })
+    send(mut st2, .ProgressBegin { token: "diff", title: "Checking 12 files…", message: "", percentage: .None, now_ms: 1000 })
+    assert render_png(st2.state, "$dir/ycode-render-diff-progress.png")
+
+    // 3. Workspace + External #query / pkg@version symbol picker
+    let st3 = opened("package com.acme.ledger;\n\npublic final class LedgerService {}\n")
+    st3.state.width = 1200.0
+    st3.state.height = 760.0
+    st3.state.project = "ledger"
+    st3.state.branch = "work/langserve-v2"
+    send(mut st3, .Command(.WorkspaceSymbols))
+    send(mut st3, .WorkspaceSymbols {
+        query: "",
+        items: [
+            WorkspaceSymbol { name: "ImmutableList", container: "guava@33.0.0-jre", kind: .Class, path: "/deps/guava/ImmutableList.java", at: Pos { line: 42, col: 0 } },
+            WorkspaceSymbol { name: "ImmutableMap", container: "guava@33.0.0-jre", kind: .Class, path: "/deps/guava/ImmutableMap.java", at: Pos { line: 18, col: 0 } },
+            WorkspaceSymbol { name: "HashMap", container: "std", kind: .Class, path: "/deps/jdk/HashMap.java", at: Pos { line: 10, col: 0 } },
+            WorkspaceSymbol { name: "LedgerService", container: "com.acme.ledger", kind: .Class, path: "/demo/src/LedgerService.java", at: Pos { line: 4, col: 0 } },
+        ],
+    })
+    send(mut st3, .Text("#"))
+    assert render_png(st3.state, "$dir/ycode-render-symbol-picker.png")
+    }
+}

@@ -1,6 +1,44 @@
 /// The app's state, the actions that change it, and the requests a reducer can make.
 namespace ycode
 
+/// Delay before showing an active LSP progress operation, so fast (< 250 ms) operations never flicker.
+pub const PROGRESS_DELAY_MS: u64 = 250
+
+/// An active LSP `$/progress` operation (e.g. indexing, Gradle context, checking files).
+@derive(Eq, Show)
+pub struct Progress {
+    pub token: str
+    pub title: str
+    pub message: str = ""
+    pub percentage: Option<u8> = .None
+    pub started_at_ms: u64 = 0
+}
+
+/// A symbol returned by LSP `workspace/symbol`, including external dependencies with `pkg@version` containers.
+@derive(Eq, Show)
+pub struct WorkspaceSymbol {
+    pub name: str
+    pub container: str = ""
+    pub kind: Kind = .Function
+    pub path: str = ""
+    pub at: ycode.Pos = Pos {}
+}
+
+/// Formats an active progress item with a calm braille spinner.
+pub fn format_progress(p: Progress, now_ms: u64) -> str {
+    let frames: [str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+    let spin = frames[(now_ms / 100) % 10]
+    let pct = match p.percentage { .Some(n) => " ($n%)", .None => "" }
+    if !p.message.is_empty() {
+        if p.title.is_empty() { "$spin ${p.message}$pct" } else { "$spin ${p.title} ${p.message}$pct" }
+    } else if !pct.is_empty() {
+        "$spin ${p.title}$pct"
+    } else if p.title.ends_with("…") || p.title.ends_with("...") {
+        "$spin ${p.title}"
+    } else {
+        "$spin ${p.title}…"
+    }
+}
 pub struct Doc {
     pub path: str
     pub name: str
@@ -173,7 +211,7 @@ pub enum Focus { Editor, Palette, Find, Filter, Search, Message, Terminal(bool),
 pub enum Frame { Window, Panel }
 
 @derive(Copy, Eq, Show)
-pub enum PaletteMode { Files, Symbols, Actions, Themes, Line, Scheme, Rename, Terminals, TermName, Refs(bool) }
+pub enum PaletteMode { Files, Symbols, WorkspaceSymbols, Actions, Themes, Line, Scheme, Rename, Terminals, TermName, Refs(bool), DiffBase }
 
 pub struct Pick {
     pub title: str
@@ -183,10 +221,12 @@ pub struct Pick {
     pub matched: Vec<u64>
     pub score: i64
     pub does: PickAction
+    /// Optional container/package pill rendered on the right (e.g. `guava@33.0.0`, `std`).
+    pub pill: str = ""
 }
 
 @derive(Eq, Show)
-pub enum PickAction { Open { path: str, at: Option<ycode.Pos> }, Do(ycode.Cmd), Theme(u64), Line { line: u64, col: u64 }, Rename(str), Terminal(str), Resume(str), TermName(str), Ref { name: str, head: bool } }
+pub enum PickAction { Open { path: str, at: Option<ycode.Pos> }, Do(ycode.Cmd), Theme(u64), Line { line: u64, col: u64 }, Rename(str), Terminal(str), Resume(str), TermName(str), Ref { name: str, head: bool }, DiffBase(str) }
 
 pub struct Palette {
     pub query: str = ""
@@ -411,6 +451,17 @@ pub struct State {
     pub show_hints: bool = true
     /// `langserve` failure/error inlay hint verbosity: 0 = off, 1 = functions, 2 = calls.
     pub error_hints: u8 = 2
+    /// Active LSP `$/progress` tokens.
+    pub progress: Vec<Progress> = []
+    /// Cached `workspace/symbol` results from the language server.
+    pub workspace_symbols: Vec<WorkspaceSymbol> = []
+    pub workspace_symbol_query: str = ""
+    /// `langserve` comprehensive analysis toggle (`{"langserve":{"comprehensive":true/false}}`).
+    pub lsp_comprehensive: bool = false
+    /// `langserve` analysis mode (`"fast"`, `"diff"`, or `"comprehensive"`).
+    pub lsp_mode: str = "fast"
+    /// `langserve` diff base ref (`{"langserve":{"diffBase":"..."}}`), e.g. `"main"`.
+    pub lsp_diff_base: str = "main"
 }
 
 /// What a click does besides putting the caret there. `Context` is the right button.
@@ -620,6 +671,24 @@ pub enum Action {
     ServerDown(str)
     InlayHints { path: str, start_line: u64, end_line: u64, hints: Vec<InlayHint> }
     RefreshInlayHints
+    ProgressBegin { token: str, title: str, message: str, percentage: Option<u8>, now_ms: u64 }
+    ProgressReport { token: str, message: Option<str>, percentage: Option<u8> }
+    ProgressEnd(str)
+    WorkspaceSymbols { query: str, items: Vec<WorkspaceSymbol> }
+    SetDiffBase(str)
+    SetLspMode(str)
+}
+
+/// Current monotonic/wall clock in milliseconds for calm progress thresholds and spinners.
+pub fn State.now_ms(s: State) -> u64 { if s.now > 0 { s.now / 1_000_000 } else { s.clock } }
+
+/// The first active LSP progress token that has been running for at least [[PROGRESS_DELAY_MS]] (250 ms).
+pub fn State.active_progress(s: State) -> Option<Progress> {
+    let now = s.now_ms()
+    for p in s.progress {
+        if now.saturating_sub(p.started_at_ms) >= PROGRESS_DELAY_MS { return .Some(p.clone()) }
+    }
+    .None
 }
 
 /// The name of the connected language server for `lang_id`, if one is running.
@@ -634,7 +703,7 @@ pub struct Tip { pub text: str, pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
 
 /// Typed, zero-allocation cancellation and debounce slots for `tca.Store`.
 @derive(Copy, Eq, Show)
-pub enum Slot { Highlight, Sync(u64), Compare(u64), Hints(u64), Notice, Chord, Review, Status, Search, Complete }
+pub enum Slot { Highlight, Sync(u64), Compare(u64), Hints(u64), Notice, Chord, Review, Status, Search, Complete, WorkspaceSymbols }
 
 pub fn slot_hash(path: str) -> u64 { std.hash.xxh64(std.bytes.of_str(path), 0) }
 
@@ -670,6 +739,8 @@ pub enum Request {
     InlayHints { path: str, start_line: u64, end_line: u64 }
     /// Pushes `workspace/didChangeConfiguration` JSON settings to running language servers.
     LspConfig(str)
+    /// Asks running language servers for `workspace/symbol` matches.
+    WorkspaceSymbols(str)
     Complete { path: str, at: ycode.Pos }
     Define { path: str, at: ycode.Pos }
     Hover { path: str, at: ycode.Pos }

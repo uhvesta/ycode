@@ -28,7 +28,7 @@ pub fn palette(s: State, c: Chrome, p: Palette, mut v: ui.View<Action>) {
     let shown = lesser(p.picks.len(), PALETTE_ROWS)
     let list_h = shown.to_f32() * row
     let h = 56.0 + (if shown > 0 { list_h + 10.0 } else { 0.0 })
-    let hint = match p.mode { .Files => if p.keep { "New Tab: Which File?" } else { "Open Quickly" }, .Symbols => "Jump to Symbol", .Actions => "Quick Actions", .Themes => "Change Theme", .Line => "Jump to Line", .Scheme => "Scheme", .Rename => "New name", .Terminals => "Host, user@host, or a terminal to resume", .TermName => "Name of the terminal", .Refs(head) => if head { "What to merge" } else { "Merge into" } }
+    let hint = match p.mode { .Files => if p.keep { "New Tab: Which File?" } else { "Open Quickly (or #symbol)" }, .Symbols => "Jump to Symbol", .WorkspaceSymbols => "Workspace Symbols (#query)", .Actions => "Quick Actions", .Themes => "Change Theme", .Line => "Jump to Line", .Scheme => "Scheme", .Rename => "New name", .Terminals => "Host, user@host, or a terminal to resume", .TermName => "Name of the terminal", .Refs(head) => if head { "What to merge" } else { "Merge into" }, .DiffBase => "Diff Base Branch (e.g. main)" }
     v.col("palette", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: (s.width - w) * 0.5, top: s.height * 0.17 } }) { mut v =>
         let style = v.style(popup_style(c, 14.0))
         v.col("card", ui.Box { w: fixed(w), h: fixed(h), style }) { mut v =>
@@ -60,7 +60,21 @@ pub fn palette(s: State, c: Chrome, p: Palette, mut v: ui.View<Action>) {
                                     _ => badge(mut v, 18.0, 10.0, 24.0, p.picks[i].kind)
                                 }
                                 let plain = if on { WHITE } else { c.text }
-                                if p.mode is .Actions | .Symbols {
+                                if !p.picks[i].pill.is_empty() {
+                                    let pill_font = ink(11.0, 1)
+                                    let pill_text = fit(mut v, p.picks[i].pill, 180.0, pill_font)
+                                    let pw = v.measure_text(pill_text, pill_font) + 14.0
+                                    let px = w - pw - 18.0
+                                    let py = (row - 20.0) * 0.5
+                                    fill(mut v, px, py, pw, 20.0, if on { ui.Color.srgb(255, 255, 255, 0.2) } else { c.pill }, 5.0)
+                                    write_center(mut v, px, py, pw, 20.0, pill_text, if on { WHITE } else { c.dim }, 11.0, 1)
+                                    if p.picks[i].detail.is_empty() {
+                                        write_matched(mut v, 54.0, 0.0, row, p.picks[i].title, p.picks[i].matched, plain, plain, 14.0)
+                                    } else {
+                                        write_matched(mut v, 54.0, 5.0, 18.0, p.picks[i].title, p.picks[i].matched, plain, plain, 14.0)
+                                        write(mut v, 54.0, 23.0, px - 64.0, 15.0, p.picks[i].detail, if on { ui.Color.srgb(255, 255, 255, 0.75) } else { c.dim }, ink(11.0, 0))
+                                    }
+                                } else if p.mode is .Actions | .Symbols {
                                     write_matched(mut v, 54.0, 0.0, row, p.picks[i].title, p.picks[i].matched, plain, plain, 14.0)
                                     write_right(mut v, w - 180.0, 0.0, 160.0, row, p.picks[i].detail, if on { WHITE } else { c.dim }, 13.0)
                                 } else {

@@ -836,6 +836,11 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
                 if d.servers[i].alive { d.servers[i].did_change_config(settings_json) }
             }
         }
+        .WorkspaceSymbols(query) => {
+            for i in 0..d.servers.len_linear() {
+                if d.servers[i].alive { d.servers[i].workspace_symbols(query) }
+            }
+        }
         .Complete { path, at } => {
             let .Some(i) = d.server_of(path) else { return }
             let .Some(k) = d.store.state.find_doc(path) else { return }
@@ -1338,6 +1343,10 @@ pub fn Driver.listen(mut d: Driver) -> bool needs { ts.Sys, std.sys.Fs, std.sys.
                     d.send(.InlayHints { path: path.clone(), start_line, end_line, hints: move out })
                 }
                 .RefreshInlayHints => d.send(.RefreshInlayHints)
+                .ProgressBegin { token, title, message, percentage } => d.send(.ProgressBegin { token: token.clone(), title: title.clone(), message: message.clone(), percentage, now_ms: now() / 1_000_000 })
+                .ProgressReport { token, message, percentage } => d.send(.ProgressReport { token: token.clone(), message: message.clone(), percentage })
+                .ProgressEnd(token) => d.send(.ProgressEnd(token.clone()))
+                .WorkspaceSymbols { query, items } => d.send(.WorkspaceSymbols { query: query.clone(), items: items.clone() })
                 .Refused(why) => d.send(.Printed("can't rename: $why"))
                 .Reply(_) => ()
             }

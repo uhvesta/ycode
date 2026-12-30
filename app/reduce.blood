@@ -553,6 +553,41 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             for d in mut s.docs { d.hints_from = 0; d.hints_to = 0 }
             request_hints(s, mut fx, true, false)
         }
+        .ProgressBegin { token, title, message, percentage, now_ms } => {
+            s.progress.retain { p => p.token != token }
+            s.progress.push(Progress { token: move token, title: move title, message: move message, percentage, started_at_ms: now_ms })
+        }
+        .ProgressReport { token, message, percentage } => {
+            for p in mut s.progress {
+                if p.token == token {
+                    if message is .Some(m) { p.message = m.clone() }
+                    if percentage is .Some(_) { p.percentage = percentage }
+                    break
+                }
+            }
+        }
+        .ProgressEnd(token) => s.progress.retain { p => p.token != token }
+        .WorkspaceSymbols { query, items } => {
+            s.workspace_symbol_query = move query
+            s.workspace_symbols = move items
+            if s.palette is .Some(p) && (p.mode is .WorkspaceSymbols || (p.mode is .Files && p.query.starts_with("#"))) { refill(mut s) }
+        }
+        .SetDiffBase(base) => {
+            let trimmed = base.trim().clone()
+            if trimmed.is_empty() { return }
+            s.lsp_diff_base = trimmed.clone()
+            fx.run(.LspConfig("{\"langserve\":{\"diffBase\":${quote(trimmed)}}}"))
+            s.notice = "Diff Base: $trimmed"
+            fx.debounce(.Notice, 1_500_000_000, .NoticeOver)
+        }
+        .SetLspMode(mode) => {
+            s.lsp_mode = mode.clone()
+            s.lsp_comprehensive = mode == "comprehensive"
+            let comp = if s.lsp_comprehensive { "true" } else { "false" }
+            fx.run(.LspConfig("{\"langserve\":{\"mode\":${quote(mode)},\"comprehensive\":$comp}}"))
+            s.notice = "Analysis Mode: ${s.lsp_mode}"
+            fx.debounce(.Notice, 1_500_000_000, .NoticeOver)
+        }
     }
 }
 
@@ -1065,6 +1100,7 @@ priv fn typed(mut s: State, text: str, mut fx: tca.Effect<Action, Request, Slot>
                 p.limit = PALETTE_PAGE
             }
             refill(mut s)
+            request_workspace_symbols(s, mut fx)
         }
         .Find => {
             change(mut s.find) { mut f => f.needle = "${f.needle}$text" }
@@ -1095,6 +1131,7 @@ priv fn erase(mut s: State, mut fx: tca.Effect<Action, Request, Slot>) {
                 p.limit = PALETTE_PAGE
             }
             refill(mut s)
+            request_workspace_symbols(s, mut fx)
         }
         .Find => {
             change(mut s.find) { mut f => f.needle = drop_last(f.needle) }
@@ -1279,6 +1316,35 @@ priv fn summon(mut s: State, mode: PaletteMode) {
     refill(mut s)
 }
 
+priv fn workspace_symbol_query_of(p: Palette) -> Option<str> {
+    if p.mode is .WorkspaceSymbols {
+        return .Some(if p.query.starts_with("#") { p.query[1..].clone() } else { p.query.clone() })
+    }
+    if p.mode is .Files && p.query.starts_with("#") {
+        return .Some(p.query[1..].clone())
+    }
+    .None
+}
+
+priv fn request_workspace_symbols(s: State, mut fx: tca.Effect<Action, Request, Slot>) {
+    let .Some(p) = s.palette else { return }
+    let .Some(q) = workspace_symbol_query_of(p) else { return }
+    fx.debounce(.WorkspaceSymbols, SYNC_AFTER, .WorkspaceSymbols(q))
+}
+
+priv fn fill_workspace_symbols(s: State, sym_query: str, limit: u64, mut picks: Vec<Pick>, mut more: bool) {
+    let root_prefix = "${s.root}/"
+    for sym in s.workspace_symbols {
+        let rel = if sym.path.starts_with(root_prefix) { sym.path[root_prefix.len()..].clone() } else { sym.path.clone() }
+        let detail = if rel.is_empty() { "" } else { "$rel:${sym.at.line + 1}" }
+        rank(mut picks, sym_query, limit, mut more, Pick {
+            title: sym.name.clone(), detail, kind: sym.kind, matched: [], score: 0,
+            does: .Open { path: sym.path.clone(), at: .Some(sym.at) }, pill: sym.container.clone(),
+        })
+    }
+    if !sym_query.is_empty() && picks.len() > limit { picks.truncate(limit) }
+}
+
 priv fn rank_low(mut picks: Vec<Pick>, low: [u8], limit: u64, mut more: bool, move p: Pick) {
     if low.is_empty() { picks.push(move p); return }
     let .Some(m) = fuzzy_with_low(low, p.title) else { return }
@@ -1372,7 +1438,9 @@ priv fn refill(mut s: State) {
     let low = std.text.ascii_lower_str(query)
     match mode {
         .Files => {
-            if query.is_empty() {
+            if query.starts_with("#") {
+                fill_workspace_symbols(s, query[1..].clone(), limit, mut picks, mut more)
+            } else if query.is_empty() {
                 // Nothing typed yet: open tabs first, then lazily paginated workspace files.
                 for d in s.docs {
                     picks.push(Pick { title: d.name.clone(), detail: s.relative(d.path), kind: .File, matched: [], score: 0, does: .Open { path: d.path.clone(), at: .None } })
@@ -1421,6 +1489,14 @@ priv fn refill(mut s: State) {
                     }
                 }
             }
+        }
+        .WorkspaceSymbols => {
+            let sym_query = if query.starts_with("#") { query[1..].clone() } else { query.clone() }
+            fill_workspace_symbols(s, sym_query, limit, mut picks, mut more)
+        }
+        .DiffBase => {
+            let base = if query.trim().is_empty() { s.lsp_diff_base.clone() } else { query.trim().clone() }
+            picks.push(Pick { title: "Set diff base to “$base”", detail: "Current: ${s.lsp_diff_base}", kind: .Text, matched: [], score: 0, does: .DiffBase(base) })
         }
         .Symbols => if s.active < s.docs.len() {
             let d = s.docs[s.active].clone()
@@ -1522,6 +1598,7 @@ priv fn pick(mut s: State, mut fx: tca.Effect<Action, Request, Slot>) {
         .Ref { name, head } => change(mut s.sheet) { mut p => if head { p.head = name.clone() } else { p.base = name.clone() } }
         .Resume(name) => fx.run(.TermResume(name))
         .Rename(to) => if s.active < s.docs.len() { fx.run(.Rename { path: s.docs[s.active].path.clone(), at: s.docs[s.active].buffer.cursor, to }) }
+        .DiffBase(base) => fx.send(.SetDiffBase(base))
         .Line { line, col } => {
             if s.active >= s.docs.len() { return }
             remember(mut s)
@@ -1997,6 +2074,23 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request, Slot
             s.notice = "Error Inlay Hints: $word"
             fx.debounce(.Notice, 1_500_000_000, .NoticeOver)
         }
+        .WorkspaceSymbols => {
+            summon(mut s, .WorkspaceSymbols)
+            fx.run(.WorkspaceSymbols(""))
+        }
+        .ToggleComprehensive => {
+            s.lsp_comprehensive = !s.lsp_comprehensive
+            s.lsp_mode = if s.lsp_comprehensive { "comprehensive" } else { "fast" }
+            let val = if s.lsp_comprehensive { "true" } else { "false" }
+            fx.run(.LspConfig("{\"langserve\":{\"comprehensive\":$val}}"))
+            s.notice = if s.lsp_comprehensive { "Comprehensive Analysis: On" } else { "Comprehensive Analysis: Off" }
+            fx.debounce(.Notice, 1_500_000_000, .NoticeOver)
+        }
+        .CycleLspMode => {
+            let next = if s.lsp_mode == "fast" { "diff" } else if s.lsp_mode == "diff" { "comprehensive" } else { "fast" }
+            fx.send(.SetLspMode(next))
+        }
+        .SetDiffBase => summon(mut s, .DiffBase)
         .OpenQuickly => summon(mut s, .Files)
         .QuickActions => summon(mut s, .Actions)
         .Themes => {

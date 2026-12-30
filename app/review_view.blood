@@ -329,6 +329,15 @@ pub fn review_bar(s: State, c: Chrome, r: Review, mut v: ui.View<Action>) {
             write(mut v, 12.0, 0.0, w - 24.0, JUMP, fit(mut v, title, w - 40.0, ink(12.0, 1)), c.text, ink(12.0, 1))
         }
         v.space()
+        if s.active_progress() is .Some(p) {
+            let prog = "Diff vs ${s.lsp_diff_base} · ${format_progress(p, s.now_ms())}"
+            let pfont = ink(11.5, 0)
+            let pw = lesser_f(v.measure_text(prog, pfont) + 12.0, 260.0)
+            v.row("progress", ui.Box { w: fixed(pw), h: .Fill }) { mut v =>
+                write_right(mut v, 0.0, 0.0, pw - 4.0, JUMP, fit(mut v, prog, pw - 6.0, pfont), c.dim, 11.5)
+                v.spacer("pad", fixed(1.0), .Fill)
+            }
+        }
         if some {
             let all = r.changes()
             let nth: u64 = 0

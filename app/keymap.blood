@@ -144,6 +144,10 @@ pub enum Cmd {
     Terminals
     ToggleInlayHints
     CycleErrorHints
+    WorkspaceSymbols
+    ToggleComprehensive
+    CycleLspMode
+    SetDiffBase
 }
 
 pub struct Command { pub name: str, pub title: str, pub cmd: Cmd }
@@ -200,6 +204,8 @@ pub fn commands() -> Vec<Command> {
         ("page", "Preview Markdown or Go Back to Its Source", .Page), ("output", "Show or Hide Output", .Output),
         ("move_terminal", "Move Terminal Below or Beside the Code", .MoveTerminal), ("terminals", "Open Terminal Over SSH or Resume One…", .Terminals),
         ("toggle_inlay_hints", "Show or Hide Inlay Hints", .ToggleInlayHints), ("cycle_error_hints", "Cycle Error Inlay Hints (Calls / Functions / Off)", .CycleErrorHints),
+        ("workspace_symbols", "Workspace Symbols (#)…", .WorkspaceSymbols), ("toggle_comprehensive", "Toggle Comprehensive Analysis", .ToggleComprehensive),
+        ("cycle_lsp_mode", "Cycle Analysis Mode (Fast / Diff / Comprehensive)", .CycleLspMode), ("set_diff_base", "Set Diff Base Branch…", .SetDiffBase),
     ]
     for (name, title, cmd) in rest { out.push(Command { name: name.clone(), title: title.clone(), cmd }) }
     out
