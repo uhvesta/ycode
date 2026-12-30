@@ -1,0 +1,265 @@
+namespace ycode
+
+priv fn md_sample() -> State {
+    let keymap: Vec<Binding> = []
+    let theme = Inks.of(Theme { name: "Plain", bg: 0, line: 0x090909, selection: 0x3C3C3C, cursor: 0xFFFFFF, invisibles: 0x5A5A5A, colors: Vec.filled(TOKENS, 0xFFFFFF), bold: Vec.filled(TOKENS, false), dark: true })
+    let langs = (try parse_languages("[{\"id\":\"markdown\",\"name\":\"Markdown\",\"extensions\":[\"md\"],\"prose\":true}]")).ok() ?? []
+    State {
+        project: "demo", root: "/demo", branch: "main", themes: [theme], langs, keymap, entries: [], index: Index.new(), diagnostics: Map.new(),
+    }
+}
+
+test "bug 114: --wait with a file launches a detached window and waits via the door instead of child exit" {
+    let file = Spot { path: "/proj/notes.md", line: 12, col: 3 }
+    let wait_opts = Options { wait: true, theme: "Nord" }
+    let go_opts = Options { wait: false, theme: "Nord" }
+
+    assert should_wait_tab(wait_opts, .Some(file.clone()))
+    assert !should_wait_tab(wait_opts, .None)
+    assert !should_wait_tab(go_opts, .Some(file.clone()))
+
+    // Direct binary launch with --wait FILE must NOT wait on the window process itself.
+    let (prog, args, wait_process) = launch_plan(wait_opts, "/proj", .Some(file.clone()), ["/usr/local/bin/ycode"], "")
+    assert prog == "/usr/local/bin/ycode"
+    assert !wait_process
+    assert args == ["--foreground", "/proj", "--open", "/proj/notes.md:12:3", "--theme", "Nord"]
+
+    // macOS app bundle launch with --wait FILE must NOT pass -W to /usr/bin/open.
+    let (mac_prog, mac_args, mac_wait_process) = launch_plan(wait_opts, "/proj", .Some(file.clone()), ["/usr/local/bin/ycode"], "Ycode")
+    assert mac_prog == "/usr/bin/open"
+    assert !mac_wait_process
+    assert !mac_args.contains("-W")
+    assert mac_args == ["-n", "-a", "Ycode", "--args", "--foreground", "/proj", "--open", "/proj/notes.md:12:3", "--theme", "Nord"]
+
+    // --wait on a folder (no single file tab) still waits on the window process and keeps -W on macOS.
+    let (_, dir_args, dir_wait_process) = launch_plan(wait_opts, "/proj", .None, ["/usr/local/bin/ycode"], "Ycode")
+    assert dir_wait_process
+    assert dir_args.contains("-W")
+
+    // Door request encodes "wait" vs "go" for the tab-close protocol.
+    assert door_request("/proj/notes.md", 12, 3, true) == "/proj/notes.md\n12\n3\nwait\n\n"
+    assert door_request("/proj/notes.md", 12, 3, false) == "/proj/notes.md\n12\n3\ngo\n\n"
+}
+
+test "bug 119: split_link and heading_line match GitHub Markdown heading slugs" {
+    assert split_link("guide.md#setup") == ("guide.md", "setup")
+    assert split_link("guide.md") == ("guide.md", "")
+    assert split_link("#setup") == ("", "setup")
+
+    let lines: Vec<str> = [
+        "# Welcome",
+        "",
+        "```md",
+        "## Setup",
+        "```",
+        "",
+        "## Setup",
+        "Install steps.",
+        "### Getting Started: Part 1!",
+        "Details.",
+        "## Setup",
+        "Second setup section.",
+    ]
+    assert heading_line(lines, "welcome") == .Some(0)
+    assert heading_line(lines, "setup") == .Some(6)
+    assert heading_line(lines, "Setup") == .Some(6)
+    assert heading_line(lines, "getting-started-part-1") == .Some(8)
+    assert heading_line(lines, "setup-1") == .Some(10)
+    assert heading_line(lines, "missing") is .None
+}
+
+priv fn click_page_link(mut st: tca.Store<State, Action, Request, Slot>, href: str) {
+    let gauge = Gauge { rows: [GaugeRow { size: 10.0, face: 0, w: Vec.filled<f32>(95, 10.0) }] }
+    let slab = Slab {
+        h: 20.0, from: 0, to: 1,
+        words: [Words { x: 0.0, y: 0.0, w: 50.0, text: "Setup", size: 10.0, face: 0, hue: 0, link: 1, at: 0 }],
+        text: std.bytes.of_str("Setup"),
+    }
+    st.state.page_box = std.hot.box_new(Setting { gauge, slabs: [move slab], links: [href.clone()], tops: [0.0], scroll: 0.0, most: 0.0 })
+    send(mut st, .PressPage { press: .Down { clicks: 1, how: .Plain }, x: 10.0, y: 5.0 })
+    send(mut st, .PressPage { press: .Up, x: 10.0, y: 5.0 })
+}
+
+test "bug 119: follow_link on guide.md#setup jumps to the Setup heading when guide.md is open" {
+    let st = tca.Store.new<State, Action, Request, Slot>(md_sample())
+    st.state.entries = [
+        Entry { path: "/demo/README.md", name: "README.md", is_dir: false, depth: 0 },
+        Entry { path: "/demo/guide.md", name: "guide.md", is_dir: false, depth: 0 },
+    ]
+    send(mut st, .Keep("/demo/guide.md"))
+    send(mut st, .OpenAt { path: "/demo/guide.md", at: Pos {} })
+    while st.next_request(0) is .Some(_) {}
+    send(mut st, .Loaded { path: "/demo/guide.md", text: "# Guide\n\nIntro\n\n## Setup\n\nRun it.\n" })
+    while st.next_request(0) is .Some(_) {}
+
+    send(mut st, .Keep("/demo/README.md"))
+    send(mut st, .OpenAt { path: "/demo/README.md", at: Pos {} })
+    while st.next_request(0) is .Some(_) {}
+    send(mut st, .Loaded { path: "/demo/README.md", text: "# README\n\nSee [Setup](guide.md#setup).\n" })
+    while st.next_request(0) is .Some(_) {}
+    send(mut st, .Command(.Page))
+    assert st.state.on_page()
+
+    click_page_link(mut st, "guide.md#setup")
+    assert st.state.docs[st.state.active].path == "/demo/guide.md"
+    assert st.state.docs[st.state.active].buffer.cursor.line == 4
+
+    // Also works when guide.md is already in rendered page mode: page.seek jumps to line 4.
+    send(mut st, .Command(.Page))
+    assert st.state.on_page()
+    send(mut st, .OpenAt { path: "/demo/README.md", at: Pos {} })
+    click_page_link(mut st, "guide.md#setup")
+    assert st.state.docs[st.state.active].path == "/demo/guide.md"
+    assert st.state.docs[st.state.active].page is .Some(p) && p.seek == .Some(4)
+}
+
+test "bug 119: follow_link on guide.md#setup resolves indexed heading and lands on load" {
+    let st = tca.Store.new<State, Action, Request, Slot>(md_sample())
+    st.state.entries = [
+        Entry { path: "/demo/README.md", name: "README.md", is_dir: false, depth: 0 },
+        Entry { path: "/demo/guide.md", name: "guide.md", is_dir: false, depth: 0 },
+    ]
+    let batch = Batch.new()
+    batch.open("/demo/guide.md")
+    batch.push("Guide", .Text, 0, 0)
+    batch.push("Setup", .Text, 4, 0)
+    st.state.index.take(batch)
+
+    send(mut st, .OpenAt { path: "/demo/README.md", at: Pos {} })
+    while st.next_request(0) is .Some(_) {}
+    send(mut st, .Loaded { path: "/demo/README.md", text: "# README\n\nSee [Setup](guide.md#setup).\n" })
+    while st.next_request(0) is .Some(_) {}
+    send(mut st, .Command(.Page))
+
+    click_page_link(mut st, "guide.md#setup")
+    assert st.state.pending == .Some(("/demo/guide.md", Pos { line: 4, col: 0 }))
+
+    // When guide.md finishes loading, the caret lands directly on the Setup heading.
+    send(mut st, .Loaded { path: "/demo/guide.md", text: "# Guide\n\nIntro\n\n## Setup\n\nRun it.\n" })
+    assert st.state.docs[st.state.active].path == "/demo/guide.md"
+    assert st.state.docs[st.state.active].buffer.cursor.line == 4
+}
+
+test "bug 24: resolve_link_path and follow_link open Markdown links outside indexed s.entries" {
+    let st = tca.Store.new<State, Action, Request, Slot>(md_sample())
+    st.state.entries = [
+        Entry { path: "/demo/docs", name: "docs", is_dir: true, depth: 0 },
+        Entry { path: "/demo/docs/README.md", name: "README.md", is_dir: false, depth: 1 },
+        Entry { path: "/demo/docs/guide.md", name: "guide.md", is_dir: false, depth: 1 },
+    ]
+
+    // Repo-root-relative link resolves inside s.root when present in s.entries.
+    assert resolve_link_path(st.state, "/demo/docs/README.md", "/docs/guide.md") == .Some("/demo/docs/guide.md")
+    // Relative parent-dir link outside s.root resolves cleanly.
+    assert resolve_link_path(st.state, "/demo/docs/README.md", "../../outside/notes.md") == .Some("/outside/notes.md")
+    // Absolute filesystem link outside s.root resolves directly instead of being prefixed with s.root.
+    assert resolve_link_path(st.state, "/demo/docs/README.md", "/abs/path/doc.md") == .Some("/abs/path/doc.md")
+    // Directory links are rejected.
+    assert resolve_link_path(st.state, "/demo/docs/README.md", "/docs") is .None
+    assert resolve_link_path(st.state, "/demo/docs/README.md", "sub/") is .None
+
+    send(mut st, .OpenAt { path: "/demo/docs/README.md", at: Pos {} })
+    while st.next_request(0) is .Some(_) {}
+    send(mut st, .Loaded { path: "/demo/docs/README.md", text: "# README\n\n[Notes](../../outside/notes.md)\n[Abs](/abs/path/doc.md)\n" })
+    while st.next_request(0) is .Some(_) {}
+    send(mut st, .Command(.Page))
+    assert st.state.on_page()
+
+    // Clicking a parent-dir link outside s.entries emits Request.Load for the resolved external path.
+    click_page_link(mut st, "../../outside/notes.md")
+    assert st.next_request(0) == .Some(.Load("/outside/notes.md"))
+
+    // Clicking an absolute external link emits Request.Load for the absolute path.
+    click_page_link(mut st, "/abs/path/doc.md")
+    assert st.next_request(0) == .Some(.Load("/abs/path/doc.md"))
+
+    // Clicking a directory link emits no Load request.
+    click_page_link(mut st, "/docs")
+    assert st.next_request(0) is .None
+}
+
+test "bug 26: classify_door_bytes handles incremental, API, EOF, timeout, and oversized buffers" {
+    let buf = std.bytes.Bytes.new()
+    assert classify_door_bytes(buf, false, false) == .Incomplete
+    assert classify_door_bytes(buf, true, false) == .Drop
+    assert classify_door_bytes(buf, false, true) == .Drop
+
+    // Partial request stays Incomplete across ticks until \n\n arrives.
+    buf.push_str("/proj/a.txt\n1\n0\n")
+    assert classify_door_bytes(buf, false, false) == .Incomplete
+    assert classify_door_bytes(buf, true, false) == .Drop
+    assert classify_door_bytes(buf, false, true) == .Drop
+
+    buf.push_str("go\n\n")
+    assert classify_door_bytes(buf, false, false) == .Ready
+    // Complete data arriving right at EOF or timeout is still accepted.
+    assert classify_door_bytes(buf, true, false) == .Ready
+    assert classify_door_bytes(buf, false, true) == .Ready
+
+    // JSON API connection is classified immediately on leading '{'.
+    let api_buf = std.bytes.Bytes.new()
+    api_buf.push_str("{\"id\":0")
+    assert classify_door_bytes(api_buf, false, false) == .Api
+
+    // Oversized incomplete buffer is dropped.
+    let big = std.bytes.Bytes.new()
+    let chunk = std.text.repeat("a", 1024)
+    for _ in 0..65 { big.push_str(chunk) }
+    assert classify_door_bytes(big, false, false) == .Drop
+}
+
+test "bug 26: drain_door_fd never blocks on multiple incomplete clients and resumes when rest arrives" {
+    provide { std.sys.Host } {
+        let sock = "/tmp/ycode_door_bug26_${std.sys.Process.pid()}.sock"
+        let _ = try std.sys.Fs.remove(sock)
+        let .Some(listener) = (try std.sys.Unix.listen_with_mode(sock, 8, 0o600)).ok() else { assert false; return }
+        let _ = try std.sys.Net.set_nonblocking(listener, true)
+        defer {
+            std.sys.Net.close_quiet(move listener)
+            let _ = try std.sys.Fs.remove(sock)
+        }
+
+        // Connect 4 clients that each send only a partial request (no \n\n).
+        let clients: Vec<std.os.Fd> = Vec.new_linear()
+        let servers: Vec<std.os.Fd> = Vec.new_linear()
+        let bufs: Vec<std.bytes.Bytes> = []
+        defer {
+            for c in move clients { std.sys.Net.close_quiet(move c) }
+            for s in move servers { std.sys.Net.close_quiet(move s) }
+        }
+
+        for k in 0..4 {
+            let .Some(c) = (try std.sys.Unix.connect(sock)).ok() else { assert false; return }
+            if k % 2 == 0 {
+                let _ = try std.sys.Net.send(c, std.bytes.of_str("/proj/file_$k.md\n"))
+            }
+            clients.push_linear(move c)
+        }
+
+        let started = std.sys.Clock.now()
+        while move (try std.sys.Net.accept_nonblocking(listener)).ok() is .Some(s) {
+            let _ = try std.sys.Net.set_nonblocking(s, true)
+            let b = std.bytes.Bytes.new()
+            let eof = drain_door_fd(s, mut b)
+            assert !eof
+            assert classify_door_bytes(b, eof, false) == .Incomplete
+            servers.push_linear(move s)
+            bufs.push(move b)
+        }
+        let elapsed_ns = std.sys.Clock.now() - started
+        assert servers.len_linear() == 4
+        // Must complete non-blockingly in well under 50ms (previously 4 * 100ms = 400ms).
+        assert elapsed_ns < 50_000_000
+
+        // Finish client 0's request on a later tick and verify incremental accumulation succeeds.
+        let _ = try std.sys.Net.send(clients[0], std.bytes.of_str("1\n0\ngo\n\n"))
+        let ready = false
+        for _ in 0..20 {
+            let eof = drain_door_fd(servers[0], mut bufs[0])
+            if classify_door_bytes(bufs[0], eof, false) == .Ready { ready = true; break }
+            std.sys.Clock.sleep(std.time.millis(1))
+        }
+        assert ready
+        assert std.text.from_utf8_lossy(bufs[0].view_of()) == "/proj/file_0.md\n1\n0\ngo\n\n"
+    }
+}

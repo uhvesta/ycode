@@ -68,24 +68,52 @@ pub fn far_root(text: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock
     "${far_base(host)}${m.root}"
 }
 
-/// Starts a window apart from this process, or stays until it closes for `--wait`.
-pub fn new_window(o: Options, root: str, file: Option<Spot>, launcher: Vec<str>) needs { std.sys.Env, std.sys.Process } fails { Lost } {
+/// Whether `--wait` should wait for a single file's tab to close (via the window's door) rather
+/// than waiting for the entire window process to exit.
+pub fn should_wait_tab(o: Options, file: Option<Spot>) -> bool { o.wait && file is .Some(_) }
+
+/// Command and arguments to launch a new window, plus whether the caller should wait on the child
+/// process itself (only for `--wait` on a folder, where there is no single tab to watch).
+pub fn launch_plan(o: Options, root: str, file: Option<Spot>, launcher: Vec<str>, app: str) -> (str, Vec<str>, bool) {
     let args: Vec<str> = ["--foreground", root.clone()]
     if file is .Some(f) { args.push("--open"); args.push("${f.path}:${f.line}:${f.col}") }
     if !o.theme.is_empty() { args.push("--theme"); args.push(o.theme.clone()) }
-    let app = std.sys.Env.var("YCODE_APP") ?? ""
+    let wait_process = o.wait && file is .None
     let program = launcher[0].clone()
     if !app.is_empty() {
         // macOS shows an app's window in front only when it starts the app itself.
-        let open: Vec<str> = if o.wait { ["-n", "-W", "-a", app, "--args"] } else { ["-n", "-a", app, "--args"] }
+        let open: Vec<str> = if wait_process { ["-n", "-W", "-a", app.clone(), "--args"] } else { ["-n", "-a", app.clone(), "--args"] }
         for a in args { open.push(a.clone()) }
         args = open
         program = "/usr/bin/open"
     }
+    (program, args, wait_process)
+}
+
+/// Starts a window apart from this process, or waits for the file's tab (or folder window) to close for `--wait`.
+pub fn new_window(o: Options, root: str, file: Option<Spot>, launcher: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Process } fails { Lost } {
+    let app = std.sys.Env.var("YCODE_APP") ?? ""
+    let (program, args, wait_process) = launch_plan(o, root, file, launcher, app)
     let cmd = std.sys.Command { args, ..std.sys.command(program) }
-    let .Some(child) = (try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: !o.wait, reset_sigpipe: true, detached: !o.wait })).ok() else { fail Lost.Because("can't start $program") }
-    if o.wait { let _ = try std.sys.IoChild.wait(move child); return }
+    let .Some(child) = (try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: !wait_process, reset_sigpipe: true, detached: !wait_process })).ok() else { fail Lost.Because("can't start $program") }
+    if wait_process { let _ = try std.sys.IoChild.wait(move child); return }
     match move child.detach() { .Ok(_) => (), .Err(e) => { let std.sys.IoDetachError { child, .. } = move e; std.sys.IoChild.abort(move child) } }
+    if o.wait && file is .Some(f) { let _ = wait_for_tab(f, 10_000_000_000) }
+}
+
+/// Wire message sent to a window's door to open `path` and optionally wait for its tab to close.
+pub fn door_request(path: str, line: u64, col: u64, wait: bool) -> str {
+    "$path\n$line\n$col\n${if wait { "wait" } else { "go" }}\n\n"
+}
+
+/// Waits for a newly started window to open its door and take `f`, then blocks until its tab closes.
+priv fn wait_for_tab(f: Spot, deadline_ns: u64) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    let until = std.sys.Clock.now() + deadline_ns
+    while std.sys.Clock.now() < until {
+        if knock_doors(f.path, f.line, f.col, true, false) { return true }
+        std.sys.Clock.sleep(std.time.millis(25))
+    }
+    false
 }
 
 pub fn doors() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
@@ -115,15 +143,19 @@ pub fn Driver.other_window(d: Driver, on: bool) needs { ts.Sys, std.sys.Env, std
 
 /// Asks the open windows to take `path`. With `wait`, returns once its tab is closed.
 priv fn knock(path: str, line: u64, col: u64, wait: bool) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    knock_doors(path, line, col, wait, true)
+}
+
+priv fn knock_doors(path: str, line: u64, col: u64, wait: bool, prune: bool) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock } {
     if path.contains("\n") { return false }
     for door in doors() {
         let .Some(fd) = (try std.sys.Unix.connect(door)).ok() else {
             // Left by a window that was killed.
-            let _ = try std.sys.Fs.remove(door)
+            if prune { let _ = try std.sys.Fs.remove(door) }
             continue
         }
         let answer = std.bytes.Bytes.new()
-        if (try std.sys.Net.send(fd, std.bytes.of_str("$path\n$line\n$col\n${if wait { "wait" } else { "go" }}\n\n"))) is .Ok(_) {
+        if (try std.sys.Net.send(fd, std.bytes.of_str(door_request(path, line, col, wait)))) is .Ok(_) {
             let until = std.sys.Clock.now() + 1_500_000_000
             while answer.is_empty() && std.sys.Clock.now() < until {
                 if ((try std.sys.Net.readable(fd)).ok() ?? 0) > 0 { if ((try std.sys.Net.recv(fd, mut answer)).ok() ?? 0) == 0 { break } } else { std.sys.Clock.sleep(std.time.millis(2)) }
@@ -139,16 +171,63 @@ priv fn knock(path: str, line: u64, col: u64, wait: bool) -> bool needs { std.sy
 
 // ---- The window's side
 
+/// Maximum time to wait across ticks for an incomplete local-door client request.
+pub const DOOR_READ_TIMEOUT_NS: u64 = 500_000_000
+/// Maximum bytes accepted for a single line-delimited local-door request.
+pub const DOOR_MAX_BYTES: u64 = 65_536
+/// Maximum concurrent pending (incomplete) door clients buffered across ticks.
+pub const MOST_PENDING_GUESTS: u64 = 64
+
 /// Where a window hears from `ycode` in a shell. Only this user can reach it.
 pub struct Door { listener: std.os.Fd, path: str }
 
-/// A shell that waits for a file to be done with.
+/// A shell at the door: either incrementally sending its request (`pending == true`),
+/// or waiting for an opened file's tab to close (`pending == false`).
 pub struct Guest {
     fd: std.os.Fd
     path: str
     /// Whether the file has had a tab yet, and when to stop hoping for one that can't be read.
     seen: bool = false
     until: u64
+    /// True while accumulating an incomplete door request across ticks without blocking the UI loop.
+    pending: bool = false
+    /// Partial bytes accumulated while `pending` is true.
+    said: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+/// Classification of the bytes accumulated so far from a non-blocking local-door client.
+@derive(Eq, Show)
+pub enum DoorMessage {
+    Incomplete
+    Api
+    Ready
+    Drop
+}
+
+/// Pure classifier for incremental local-door request buffers.
+pub fn classify_door_bytes(said: std.bytes.Bytes, eof: bool, timed_out: bool) -> DoorMessage {
+    if !said.is_empty() && said.view_of()[0] == '{' { return .Api }
+    if std.text.from_utf8_lossy(said.view_of()).ends_with("\n\n") { return .Ready }
+    if eof || timed_out || said.len() > DOOR_MAX_BYTES { return .Drop }
+    .Incomplete
+}
+
+/// Non-blockingly drains any immediately available bytes from `fd` into `said` without sleeping.
+/// Returns `true` if the peer closed the connection (EOF).
+pub fn drain_door_fd(fd: std.os.Fd, mut said: std.bytes.Bytes) -> bool needs { std.sys.Net } {
+    loop {
+        if !said.is_empty() && said.view_of()[0] == '{' { return false }
+        if std.text.from_utf8_lossy(said.view_of()).ends_with("\n\n") { return false }
+        if said.len() > DOOR_MAX_BYTES { return false }
+        let part = std.bytes.Bytes.new()
+        match try std.sys.Net.recv(fd, mut part) {
+            .Ok(n) => {
+                if n == 0 { return true }
+                said.push_bytes(part.view_of())
+            }
+            .Err(_) => return false
+        }
+    }
 }
 
 pub fn open_door() -> Option<Door> needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Process } {
@@ -169,44 +248,102 @@ pub fn Door.close(move d: Door) needs { std.sys.Fs, std.sys.Net } {
     let _ = try std.sys.Fs.remove(path)
 }
 
-/// Takes in the shells at the door: what is in this window's project opens here.
+/// Dispatches a complete line-delimited door request (`@` shell query or file-open request).
+priv fn Driver.handle_door_lines(mut d: Driver, move fd: std.os.Fd, said: std.bytes.Bytes, mut guests: Vec<Guest>) needs { ts.Sys, std.sys.Env, std.sys.Unix, std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock } {
+    let lines = std.text.from_utf8_lossy(said.view_of()).split("\n")
+    if lines[0].starts_with("@") {
+        let _ = try std.sys.Net.send(fd, std.bytes.of_str("${d.answer_shell(lines)}\n\n"))
+        std.sys.Net.close_quiet(move fd)
+        return
+    }
+    let path = lines[0].clone()
+    let home = d.home_of(path)
+    let mine = lines.len() >= 5 && !(home is .None)
+    let root = home ?? ""
+    let whole = (try std.sys.Fs.stat(path)).ok()
+    let folder = whole is .Some(st) && st.kind is .Dir
+    // A folder inside the project is a project of its own.
+    if !mine || (folder && path != root) {
+        let _ = try std.sys.Net.send(fd, std.bytes.of_str("n"))
+        std.sys.Net.close_quiet(move fd)
+        return
+    }
+    d.bring(root)
+    if !folder {
+        let number: fn(Vec<str>, u64) -> u64 = { lines, i => ((try std.text.parse_u64(lines[i])).ok() ?? 0).saturating_sub(1) }
+        d.send(.Keep(path.clone())); d.send(.OpenAt { path: path.clone(), at: Pos { line: number(lines, 1), col: number(lines, 2) } })
+    }
+    let _ = try std.sys.Net.send(fd, std.bytes.of_str("y"))
+    if lines[3] == "wait" && !folder { guests.push_linear(Guest { fd, path, until: std.sys.Clock.now() + 10_000_000_000 }) } else { std.sys.Net.close_quiet(move fd) }
+}
+
+/// Takes in the shells at the door non-blockingly: incomplete clients accumulate partial bytes
+/// across ticks so they never stall the main editor loop.
 pub fn Driver.greet(mut d: Driver, door: Door, mut guests: Vec<Guest>, mut calls: Vec<Call>) needs { ts.Sys, std.sys.Env, std.sys.Unix, std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let pending_count: u64 = 0
+    let i: u64 = 0
+    while i < guests.len_linear() {
+        if !guests[i].pending { i += 1; continue }
+        let eof = drain_door_fd(guests[i].fd, mut guests[i].said)
+        match classify_door_bytes(guests[i].said, eof, now >= guests[i].until) {
+            .Incomplete => {
+                pending_count += 1
+                i += 1
+            }
+            .Api => {
+                match try guests.remove(i) {
+                    .Ok(g) => {
+                        let Guest { fd, said, .. } = move g
+                        if calls.len_linear() < MOST_CALLS { calls.push_linear(Call.new(move fd, move said, d.store.state.root)) } else { std.sys.Net.close_quiet(move fd) }
+                    }
+                    .Err(_) => return
+                }
+            }
+            .Ready => {
+                match try guests.remove(i) {
+                    .Ok(g) => {
+                        let Guest { fd, said, .. } = move g
+                        d.handle_door_lines(move fd, said, mut guests)
+                    }
+                    .Err(_) => return
+                }
+            }
+            .Drop => {
+                match try guests.remove(i) {
+                    .Ok(g) => {
+                        let Guest { fd, .. } = move g
+                        if !eof { let _ = try std.sys.Net.send(fd, std.bytes.of_str("n")) }
+                        std.sys.Net.close_quiet(move fd)
+                    }
+                    .Err(_) => return
+                }
+            }
+        }
+    }
     while move (try std.sys.Net.accept_nonblocking(door.listener)).ok() is .Some(fd) {
+        let _ = try std.sys.Net.set_nonblocking(fd, true)
         let said = std.bytes.Bytes.new()
-        let until = std.sys.Clock.now() + 100_000_000
-        while std.sys.Clock.now() < until && (said.is_empty() || said.view_of()[0] != '{') && !std.text.from_utf8_lossy(said.view_of()).ends_with("\n\n") {
-            if ((try std.sys.Net.readable(fd)).ok() ?? 0) > 0 { if ((try std.sys.Net.recv(fd, mut said)).ok() ?? 0) == 0 { break } } else { std.sys.Clock.sleep(std.time.millis(1)) }
+        let eof = drain_door_fd(fd, mut said)
+        match classify_door_bytes(said, eof, false) {
+            .Api => {
+                if calls.len_linear() < MOST_CALLS { calls.push_linear(Call.new(move fd, move said, d.store.state.root)) } else { std.sys.Net.close_quiet(move fd) }
+            }
+            .Ready => d.handle_door_lines(move fd, said, mut guests)
+            .Drop => {
+                if !eof { let _ = try std.sys.Net.send(fd, std.bytes.of_str("n")) }
+                std.sys.Net.close_quiet(move fd)
+            }
+            .Incomplete => {
+                if pending_count < MOST_PENDING_GUESTS {
+                    pending_count += 1
+                    guests.push_linear(Guest { fd, path: "", until: now + DOOR_READ_TIMEOUT_NS, pending: true, said })
+                } else {
+                    let _ = try std.sys.Net.send(fd, std.bytes.of_str("n"))
+                    std.sys.Net.close_quiet(move fd)
+                }
+            }
         }
-        // Another program that uses the API, which stays.
-        if !said.is_empty() && said.view_of()[0] == '{' {
-            if calls.len_linear() < MOST_CALLS { calls.push_linear(Call.new(move fd, move said, d.store.state.root)) } else { std.sys.Net.close_quiet(move fd) }
-            continue
-        }
-        let lines = std.text.from_utf8_lossy(said.view_of()).split("\n")
-        if lines[0].starts_with("@") {
-            let _ = try std.sys.Net.send(fd, std.bytes.of_str("${d.answer_shell(lines)}\n\n"))
-            std.sys.Net.close_quiet(move fd)
-            continue
-        }
-        let path = lines[0].clone()
-        let home = d.home_of(path)
-        let mine = lines.len() >= 5 && !(home is .None)
-        let root = home ?? ""
-        let whole = (try std.sys.Fs.stat(path)).ok()
-        let folder = whole is .Some(st) && st.kind is .Dir
-        // A folder inside the project is a project of its own.
-        if !mine || (folder && path != root) {
-            let _ = try std.sys.Net.send(fd, std.bytes.of_str("n"))
-            std.sys.Net.close_quiet(move fd)
-            continue
-        }
-        d.bring(root)
-        if !folder {
-            let number: fn(Vec<str>, u64) -> u64 = { lines, i => ((try std.text.parse_u64(lines[i])).ok() ?? 0).saturating_sub(1) }
-            d.send(.Keep(path.clone())); d.send(.OpenAt { path: path.clone(), at: Pos { line: number(lines, 1), col: number(lines, 2) } })
-        }
-        let _ = try std.sys.Net.send(fd, std.bytes.of_str("y"))
-        if lines[3] == "wait" && !folder { guests.push_linear(Guest { fd, path, until: std.sys.Clock.now() + 10_000_000_000 }) } else { std.sys.Net.close_quiet(move fd) }
     }
 }
 
@@ -214,6 +351,7 @@ pub fn Driver.greet(mut d: Driver, door: Door, mut guests: Vec<Guest>, mut calls
 pub fn Driver.see_off(d: Driver, mut guests: Vec<Guest>, all: bool) needs { std.sys.Net, std.sys.Clock } {
     let i: u64 = 0
     while i < guests.len_linear() {
+        if !all && guests[i].pending { i += 1; continue }
         let there = !(d.store.state.find_doc(guests[i].path) is .None)
         for k in 0..d.others.len_linear() { if !(d.others[k].store.state.find_doc(guests[i].path) is .None) { there = true } }
         if there { guests[i].seen = true }
