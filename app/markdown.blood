@@ -711,21 +711,91 @@ pub fn leave_page(mut s: State, line: u64) {
     show_caret(mut s)
 }
 
+/// Splits a relative or path link into `(file, fragment)` at the first `#`.
+pub fn split_link(link: str) -> (str, str) {
+    match (try link.find("#")).ok() {
+        .Some(at) => (link[0..at].clone(), link[at + 1..].clone())
+        .None => (link.clone(), "")
+    }
+}
+
+/// Finds the 0-based line of a heading matching `fragment` in a list of symbols,
+/// using GitHub/Markdown heading slug rules (including `-1`, `-2` suffixes for duplicates).
+pub fn heading_line_in_symbols(symbols: Vec<Symbol>, fragment: str) -> Option<u64> {
+    let want = slug(fragment)
+    if want.is_empty() { return .None }
+    let seen: Map<str, u64> = Map.new()
+    for x in symbols {
+        let base = slug(x.name)
+        let count = seen.get(base) ?? 0
+        let _ = seen.insert(base.clone(), count + 1)
+        let key = if count == 0 { base } else { "$base-$count" }
+        if key == want { return .Some(x.at.line) }
+    }
+    .None
+}
+
+/// Finds the 0-based line of a Markdown heading matching `fragment` in `lines`.
+pub fn heading_line(lines: Vec<str>, fragment: str) -> Option<u64> {
+    let (_, symbols, _) = read_prose(lines)
+    heading_line_in_symbols(symbols, fragment)
+}
+
+/// Resolves the 0-based line of a heading matching `fragment` in `path`, from an open doc
+/// or the project symbol index.
+pub fn target_heading(s: State, path: str, fragment: str) -> Option<u64> {
+    let want = slug(fragment)
+    if want.is_empty() { return .None }
+    if s.find_doc(path) is .Some(j) {
+        if heading_line_in_symbols(s.docs[j].symbols, want) is .Some(line) { return .Some(line) }
+        if heading_line(s.docs[j].buffer.lines, want) is .Some(line) { return .Some(line) }
+    }
+    let seen: Map<str, u64> = Map.new()
+    for r in s.index.rows {
+        if s.index.path(r) != path { continue }
+        let base = slug(s.index.name(r))
+        let count = seen.get(base) ?? 0
+        let _ = seen.insert(base.clone(), count + 1)
+        let key = if count == 0 { base } else { "$base-$count" }
+        if key == want { return .Some(r.line.to_u64()) }
+    }
+    .None
+}
+
 /// Follows a link on the page: to the web, to a file, or to a heading here.
 pub fn follow_link(mut s: State, link: str, mut fx: tca.Effect<Action, Request, Slot>) {
     let i = s.active
     if link.starts_with("https://") || link.starts_with("http://") || link.starts_with("mailto:") { fx.run(.Browse(link.clone())); return }
     if link.starts_with("#") {
         let want = link[1..].clone()
-        for x in s.docs[i].symbols { if slug(x.name) == want { let line = x.at.line; change(mut s.docs[i].page) { mut p => p.seek = .Some(line) }; return } }
+        let found: Option<u64> = match heading_line_in_symbols(s.docs[i].symbols, want) {
+            .Some(line) => .Some(line)
+            .None => heading_line(s.docs[i].buffer.lines, want)
+        }
+        if found is .Some(line) { change(mut s.docs[i].page) { mut p => p.seek = .Some(line) } }
         return
     }
     if link.contains("://") { return }
-    let file = link.split("#")[0].clone()
+    let (file, fragment) = split_link(link)
+    if file.is_empty() { return }
     let folder = s.docs[i].path[0..(try s.docs[i].path.rfind("/")).ok() ?? 0].clone()
     let path = if file.starts_with("/") { "${s.root}$file" } else { "$folder/$file" }
     path = std.path.normalize_in(.Posix, path)
-    if s.entries.find_index({ e => e.path == path && !e.is_dir }) is .Some(_) { remember(mut s); open(mut s, path, .None, mut fx) }
+    if s.entries.find_index({ e => e.path == path && !e.is_dir }) is .Some(_) || s.find_doc(path) is .Some(_) {
+        let target: Option<Pos> = if fragment.is_empty() {
+            .None
+        } else {
+            match target_heading(s, path, fragment) {
+                .Some(line) => .Some(Pos { line, col: 0 })
+                .None => .None
+            }
+        }
+        remember(mut s)
+        open(mut s, path.clone(), target, mut fx)
+        if target is .Some(pos) && s.find_doc(path) is .Some(j) && s.docs[j].page is .Some(_) {
+            change(mut s.docs[j].page) { mut p => p.seek = .Some(pos.line) }
+        }
+    }
 }
 
 /// What a heading is called in a link.

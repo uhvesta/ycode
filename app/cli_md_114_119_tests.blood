@@ -1,0 +1,141 @@
+namespace ycode
+
+priv fn md_sample() -> State {
+    let keymap: Vec<Binding> = []
+    let theme = Inks.of(Theme { name: "Plain", bg: 0, line: 0x090909, selection: 0x3C3C3C, cursor: 0xFFFFFF, invisibles: 0x5A5A5A, colors: Vec.filled(TOKENS, 0xFFFFFF), bold: Vec.filled(TOKENS, false), dark: true })
+    let langs = (try parse_languages("[{\"id\":\"markdown\",\"name\":\"Markdown\",\"extensions\":[\"md\"],\"prose\":true}]")).ok() ?? []
+    State {
+        project: "demo", root: "/demo", branch: "main", themes: [theme], langs, keymap, entries: [], index: Index.new(), diagnostics: Map.new(),
+    }
+}
+
+test "bug 114: --wait with a file launches a detached window and waits via the door instead of child exit" {
+    let file = Spot { path: "/proj/notes.md", line: 12, col: 3 }
+    let wait_opts = Options { wait: true, theme: "Nord" }
+    let go_opts = Options { wait: false, theme: "Nord" }
+
+    assert should_wait_tab(wait_opts, .Some(file.clone()))
+    assert !should_wait_tab(wait_opts, .None)
+    assert !should_wait_tab(go_opts, .Some(file.clone()))
+
+    // Direct binary launch with --wait FILE must NOT wait on the window process itself.
+    let (prog, args, wait_process) = launch_plan(wait_opts, "/proj", .Some(file.clone()), ["/usr/local/bin/ycode"], "")
+    assert prog == "/usr/local/bin/ycode"
+    assert !wait_process
+    assert args == ["--foreground", "/proj", "--open", "/proj/notes.md:12:3", "--theme", "Nord"]
+
+    // macOS app bundle launch with --wait FILE must NOT pass -W to /usr/bin/open.
+    let (mac_prog, mac_args, mac_wait_process) = launch_plan(wait_opts, "/proj", .Some(file.clone()), ["/usr/local/bin/ycode"], "Ycode")
+    assert mac_prog == "/usr/bin/open"
+    assert !mac_wait_process
+    assert !mac_args.contains("-W")
+    assert mac_args == ["-n", "-a", "Ycode", "--args", "--foreground", "/proj", "--open", "/proj/notes.md:12:3", "--theme", "Nord"]
+
+    // --wait on a folder (no single file tab) still waits on the window process and keeps -W on macOS.
+    let (_, dir_args, dir_wait_process) = launch_plan(wait_opts, "/proj", .None, ["/usr/local/bin/ycode"], "Ycode")
+    assert dir_wait_process
+    assert dir_args.contains("-W")
+
+    // Door request encodes "wait" vs "go" for the tab-close protocol.
+    assert door_request("/proj/notes.md", 12, 3, true) == "/proj/notes.md\n12\n3\nwait\n\n"
+    assert door_request("/proj/notes.md", 12, 3, false) == "/proj/notes.md\n12\n3\ngo\n\n"
+}
+
+test "bug 119: split_link and heading_line match GitHub Markdown heading slugs" {
+    assert split_link("guide.md#setup") == ("guide.md", "setup")
+    assert split_link("guide.md") == ("guide.md", "")
+    assert split_link("#setup") == ("", "setup")
+
+    let lines: Vec<str> = [
+        "# Welcome",
+        "",
+        "```md",
+        "## Setup",
+        "```",
+        "",
+        "## Setup",
+        "Install steps.",
+        "### Getting Started: Part 1!",
+        "Details.",
+        "## Setup",
+        "Second setup section.",
+    ]
+    assert heading_line(lines, "welcome") == .Some(0)
+    assert heading_line(lines, "setup") == .Some(6)
+    assert heading_line(lines, "Setup") == .Some(6)
+    assert heading_line(lines, "getting-started-part-1") == .Some(8)
+    assert heading_line(lines, "setup-1") == .Some(10)
+    assert heading_line(lines, "missing") is .None
+}
+
+priv fn click_page_link(mut st: tca.Store<State, Action, Request, Slot>, href: str) {
+    let gauge = Gauge { rows: [GaugeRow { size: 10.0, face: 0, w: Vec.filled<f32>(95, 10.0) }] }
+    let slab = Slab {
+        h: 20.0, from: 0, to: 1,
+        words: [Words { x: 0.0, y: 0.0, w: 50.0, text: "Setup", size: 10.0, face: 0, hue: 0, link: 1, at: 0 }],
+        text: std.bytes.of_str("Setup"),
+    }
+    st.state.page_box = std.hot.box_new(Setting { gauge, slabs: [move slab], links: [href.clone()], tops: [0.0], scroll: 0.0, most: 0.0 })
+    send(mut st, .PressPage { press: .Down { clicks: 1, how: .Plain }, x: 10.0, y: 5.0 })
+    send(mut st, .PressPage { press: .Up, x: 10.0, y: 5.0 })
+}
+
+test "bug 119: follow_link on guide.md#setup jumps to the Setup heading when guide.md is open" {
+    let st = tca.Store.new<State, Action, Request, Slot>(md_sample())
+    st.state.entries = [
+        Entry { path: "/demo/README.md", name: "README.md", is_dir: false, depth: 0 },
+        Entry { path: "/demo/guide.md", name: "guide.md", is_dir: false, depth: 0 },
+    ]
+    send(mut st, .Keep("/demo/guide.md"))
+    send(mut st, .OpenAt { path: "/demo/guide.md", at: Pos {} })
+    while st.next_request(0) is .Some(_) {}
+    send(mut st, .Loaded { path: "/demo/guide.md", text: "# Guide\n\nIntro\n\n## Setup\n\nRun it.\n" })
+    while st.next_request(0) is .Some(_) {}
+
+    send(mut st, .Keep("/demo/README.md"))
+    send(mut st, .OpenAt { path: "/demo/README.md", at: Pos {} })
+    while st.next_request(0) is .Some(_) {}
+    send(mut st, .Loaded { path: "/demo/README.md", text: "# README\n\nSee [Setup](guide.md#setup).\n" })
+    while st.next_request(0) is .Some(_) {}
+    send(mut st, .Command(.Page))
+    assert st.state.on_page()
+
+    click_page_link(mut st, "guide.md#setup")
+    assert st.state.docs[st.state.active].path == "/demo/guide.md"
+    assert st.state.docs[st.state.active].buffer.cursor.line == 4
+
+    // Also works when guide.md is already in rendered page mode: page.seek jumps to line 4.
+    send(mut st, .Command(.Page))
+    assert st.state.on_page()
+    send(mut st, .OpenAt { path: "/demo/README.md", at: Pos {} })
+    click_page_link(mut st, "guide.md#setup")
+    assert st.state.docs[st.state.active].path == "/demo/guide.md"
+    assert st.state.docs[st.state.active].page is .Some(p) && p.seek == .Some(4)
+}
+
+test "bug 119: follow_link on guide.md#setup resolves indexed heading and lands on load" {
+    let st = tca.Store.new<State, Action, Request, Slot>(md_sample())
+    st.state.entries = [
+        Entry { path: "/demo/README.md", name: "README.md", is_dir: false, depth: 0 },
+        Entry { path: "/demo/guide.md", name: "guide.md", is_dir: false, depth: 0 },
+    ]
+    let batch = Batch.new()
+    batch.open("/demo/guide.md")
+    batch.push("Guide", .Text, 0, 0)
+    batch.push("Setup", .Text, 4, 0)
+    st.state.index.take(batch)
+
+    send(mut st, .OpenAt { path: "/demo/README.md", at: Pos {} })
+    while st.next_request(0) is .Some(_) {}
+    send(mut st, .Loaded { path: "/demo/README.md", text: "# README\n\nSee [Setup](guide.md#setup).\n" })
+    while st.next_request(0) is .Some(_) {}
+    send(mut st, .Command(.Page))
+
+    click_page_link(mut st, "guide.md#setup")
+    assert st.state.pending == .Some(("/demo/guide.md", Pos { line: 4, col: 0 }))
+
+    // When guide.md finishes loading, the caret lands directly on the Setup heading.
+    send(mut st, .Loaded { path: "/demo/guide.md", text: "# Guide\n\nIntro\n\n## Setup\n\nRun it.\n" })
+    assert st.state.docs[st.state.active].path == "/demo/guide.md"
+    assert st.state.docs[st.state.active].buffer.cursor.line == 4
+}

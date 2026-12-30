@@ -68,24 +68,52 @@ pub fn far_root(text: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock
     "${far_base(host)}${m.root}"
 }
 
-/// Starts a window apart from this process, or stays until it closes for `--wait`.
-pub fn new_window(o: Options, root: str, file: Option<Spot>, launcher: Vec<str>) needs { std.sys.Env, std.sys.Process } fails { Lost } {
+/// Whether `--wait` should wait for a single file's tab to close (via the window's door) rather
+/// than waiting for the entire window process to exit.
+pub fn should_wait_tab(o: Options, file: Option<Spot>) -> bool { o.wait && file is .Some(_) }
+
+/// Command and arguments to launch a new window, plus whether the caller should wait on the child
+/// process itself (only for `--wait` on a folder, where there is no single tab to watch).
+pub fn launch_plan(o: Options, root: str, file: Option<Spot>, launcher: Vec<str>, app: str) -> (str, Vec<str>, bool) {
     let args: Vec<str> = ["--foreground", root.clone()]
     if file is .Some(f) { args.push("--open"); args.push("${f.path}:${f.line}:${f.col}") }
     if !o.theme.is_empty() { args.push("--theme"); args.push(o.theme.clone()) }
-    let app = std.sys.Env.var("YCODE_APP") ?? ""
+    let wait_process = o.wait && file is .None
     let program = launcher[0].clone()
     if !app.is_empty() {
         // macOS shows an app's window in front only when it starts the app itself.
-        let open: Vec<str> = if o.wait { ["-n", "-W", "-a", app, "--args"] } else { ["-n", "-a", app, "--args"] }
+        let open: Vec<str> = if wait_process { ["-n", "-W", "-a", app.clone(), "--args"] } else { ["-n", "-a", app.clone(), "--args"] }
         for a in args { open.push(a.clone()) }
         args = open
         program = "/usr/bin/open"
     }
+    (program, args, wait_process)
+}
+
+/// Starts a window apart from this process, or waits for the file's tab (or folder window) to close for `--wait`.
+pub fn new_window(o: Options, root: str, file: Option<Spot>, launcher: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Process } fails { Lost } {
+    let app = std.sys.Env.var("YCODE_APP") ?? ""
+    let (program, args, wait_process) = launch_plan(o, root, file, launcher, app)
     let cmd = std.sys.Command { args, ..std.sys.command(program) }
-    let .Some(child) = (try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: !o.wait, reset_sigpipe: true, detached: !o.wait })).ok() else { fail Lost.Because("can't start $program") }
-    if o.wait { let _ = try std.sys.IoChild.wait(move child); return }
+    let .Some(child) = (try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: !wait_process, reset_sigpipe: true, detached: !wait_process })).ok() else { fail Lost.Because("can't start $program") }
+    if wait_process { let _ = try std.sys.IoChild.wait(move child); return }
     match move child.detach() { .Ok(_) => (), .Err(e) => { let std.sys.IoDetachError { child, .. } = move e; std.sys.IoChild.abort(move child) } }
+    if o.wait && file is .Some(f) { let _ = wait_for_tab(f, 10_000_000_000) }
+}
+
+/// Wire message sent to a window's door to open `path` and optionally wait for its tab to close.
+pub fn door_request(path: str, line: u64, col: u64, wait: bool) -> str {
+    "$path\n$line\n$col\n${if wait { "wait" } else { "go" }}\n\n"
+}
+
+/// Waits for a newly started window to open its door and take `f`, then blocks until its tab closes.
+priv fn wait_for_tab(f: Spot, deadline_ns: u64) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    let until = std.sys.Clock.now() + deadline_ns
+    while std.sys.Clock.now() < until {
+        if knock_doors(f.path, f.line, f.col, true, false) { return true }
+        std.sys.Clock.sleep(std.time.millis(25))
+    }
+    false
 }
 
 pub fn doors() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
@@ -115,15 +143,19 @@ pub fn Driver.other_window(d: Driver, on: bool) needs { ts.Sys, std.sys.Env, std
 
 /// Asks the open windows to take `path`. With `wait`, returns once its tab is closed.
 priv fn knock(path: str, line: u64, col: u64, wait: bool) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    knock_doors(path, line, col, wait, true)
+}
+
+priv fn knock_doors(path: str, line: u64, col: u64, wait: bool, prune: bool) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock } {
     if path.contains("\n") { return false }
     for door in doors() {
         let .Some(fd) = (try std.sys.Unix.connect(door)).ok() else {
             // Left by a window that was killed.
-            let _ = try std.sys.Fs.remove(door)
+            if prune { let _ = try std.sys.Fs.remove(door) }
             continue
         }
         let answer = std.bytes.Bytes.new()
-        if (try std.sys.Net.send(fd, std.bytes.of_str("$path\n$line\n$col\n${if wait { "wait" } else { "go" }}\n\n"))) is .Ok(_) {
+        if (try std.sys.Net.send(fd, std.bytes.of_str(door_request(path, line, col, wait)))) is .Ok(_) {
             let until = std.sys.Clock.now() + 1_500_000_000
             while answer.is_empty() && std.sys.Clock.now() < until {
                 if ((try std.sys.Net.readable(fd)).ok() ?? 0) > 0 { if ((try std.sys.Net.recv(fd, mut answer)).ok() ?? 0) == 0 { break } } else { std.sys.Clock.sleep(std.time.millis(2)) }
