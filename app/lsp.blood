@@ -144,6 +144,28 @@ priv fn from_lsp_event(e: lsp.Event) -> Heard {
             .InlayHints { path: path.clone(), start_line, end_line, hints: move out }
         }
         .RefreshInlayHints(_) => .RefreshInlayHints
+        .Progress { token, kind, title, message, percentage } => {
+            let share: Option<u8> = match percentage { .Some(n) => .Some(lesser(n, 100).to_u8()), .None => .None }
+            match kind {
+                .Begin => .ProgressBegin { token: token.clone(), title: title.clone(), message: message.clone(), percentage: share }
+                .Report => .ProgressReport { token: token.clone(), message: if message.is_empty() { .None } else { .Some(message.clone()) }, percentage: share }
+                .End => .ProgressEnd(token.clone())
+            }
+        }
+        .WorkspaceSymbols { query, symbols } => {
+            let items = Vec.with_capacity<WorkspaceSymbol>(symbols.len())
+            for y in symbols {
+                let .Some(path) = path_of(y.uri) else { continue }
+                items.push(WorkspaceSymbol { name: y.name.clone(), container: y.container_name.clone(), kind: from_lsp_kind(y.kind), path, at: Pos { line: y.from.0, col: y.from.1 } })
+            }
+            .WorkspaceSymbols { query: query.clone(), items: move items }
+        }
+        .CodeLenses { uri, lenses } => {
+            let out = Vec.with_capacity<RawCodeLens>(lenses.len())
+            for l in lenses { out.push(RawCodeLens { line: l.line, title: l.title.clone(), command: l.command.clone(), arguments_json: l.arguments_json.clone() }) }
+            .CodeLenses { path: path_of(uri) ?? "", lenses: move out }
+        }
+        .CommandExecuted { command, result } => .CommandExecuted { command: command.clone(), result: result.clone() }
         .Refused(why) => .Refused(why.clone())
         .Reply(body) => .Reply(body.clone())
     }
@@ -162,9 +184,9 @@ priv fn to_lsp_asked(a: Asked) -> lsp.Asked {
         .Refer(name) => .Refer(name.clone())
         .Rename => .Rename
         .InlayHints { path, start_line, end_line } => .InlayHints { path: path.clone(), start_line, end_line }
-        .WorkspaceSymbols(_) => .Initialize
-        .CodeLenses(_) => .Initialize
-        .ExecuteCommand(_) => .Initialize
+        .WorkspaceSymbols(query) => .WorkspaceSymbols(query.clone())
+        .CodeLenses(path) => .CodeLenses(uri_of(path))
+        .ExecuteCommand(command) => .ExecuteCommand(command.clone())
     }
 }
 
@@ -218,14 +240,20 @@ pub fn Server.inlay_hints(mut s: Server, path: str, start_line: u64, end_line: u
 
 pub fn Server.did_change_config(mut s: Server, settings_json: str) { s.client.did_change_config(settings_json) }
 
-/// Adapter hook for LSP `workspace/symbol` (connects to `lsp-client-blood` `work/progress-and-symbols`).
-pub fn Server.workspace_symbols(mut s: Server, query: str) { let _ = (s.alive, query.len()) }
+pub fn Server.workspace_symbols(mut s: Server, query: str) { s.client.workspace_symbols(query) }
 
-/// Adapter hook for LSP `textDocument/codeLens` (connects to `lsp-client-blood` `work/progress-and-symbols`).
-pub fn Server.code_lenses(mut s: Server, path: str) { let _ = (s.alive, path.len()) }
+/// Asks where the tests of a file are. Only langserve has lenses that we show.
+pub fn Server.code_lenses(mut s: Server, path: str) { if s.name == "langserve" { s.client.code_lenses(path) } }
 
-/// Adapter hook for LSP `workspace/executeCommand` (connects to `lsp-client-blood` `work/progress-and-symbols`).
-pub fn Server.execute_command(mut s: Server, command: str, arguments_json: str) { let _ = (s.alive, command.len(), arguments_json.len()) }
+/// Has the server run one of its commands, if it is one of its own.
+pub fn Server.execute_command(mut s: Server, command: str, arguments_json: str) { if command.starts_with("${s.name}.") { s.client.execute_command(command, arguments_json) } }
+
+/// What a test's run wrote, for the console.
+pub fn run_said(result: str) -> str {
+    let .Some(v) = (try std.json.Value.parse(result)).ok() else { return "" }
+    let out = field_str(v, "output").trim().clone()
+    if field_str(v, "command").is_empty() { out } else { "$$ ${field_str(v, "command")}\n$out" }
+}
 
 pub fn Server.poll(mut s: Server, mut heard: Vec<Heard>) -> bool {
     let raw: Vec<lsp.Event> = []

@@ -2493,3 +2493,42 @@ test "a terminal moves to the right alone or with its group, also while the code
     // It left the other's place before, so that one stays.
     assert st.state.terms[st.state.term("a") ?? 9].side && !st.state.terms[st.state.term("b") ?? 9].side
 }
+
+test "what a test's run wrote goes to the console, and one that was refused stops running" {
+    assert run_said("{\"ok\":true,\"command\":\"go test -run TestAdd\",\"output\":\"ok demo\\n\"}") == "$$ go test -run TestAdd\nok demo"
+    assert run_said("null") == ""
+    let st = opened("one")
+    st.state.docs[0].test_lenses = [TestLens { line: 0, title: "Run Test", command: "langserve.runTest", state: .Running }]
+    send(mut st, .TestsRefused)
+    assert st.state.docs[0].test_lenses[0].state is .Idle
+}
+
+test "the bundled langserve says where tests are, finds symbols and tells how far it is" {
+    provide { ts.Sys, std.sys.Host } {
+        if !((try std.sys.Fs.exists("resources/bin/langserve")).ok() ?? false) { return }
+        let .Ok(tmp) = try std.test.TempDir.new() else { assert false; return }
+        let root = (try std.sys.Fs.resolve(tmp.path())).ok() ?? ""
+        let path = "$root/a_test.go"
+        let text = "package demo\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {}\n"
+        let _ = try std.sys.Fs.write_atomic("$root/go.mod", std.bytes.of_str("module demo\n\ngo 1.22\n"))
+        let _ = try std.sys.Fs.write_atomic(path, std.bytes.of_str(text))
+        let .Ok(s) = try Server.start(["langserve", "serve"], root, "/none", "resources") else { assert false; return }
+        s.sync("go", path, text)
+        let (asked, lens, found, told) = (false, false, false, false)
+        let until = std.sys.Clock.now() + 15_000_000_000
+        while std.sys.Clock.now() < until && !(lens && found && told) {
+            let heard: Vec<Heard> = []
+            assert s.poll(mut heard)
+            for h in heard {
+                if h is .ProgressBegin { .. } { told = true }
+                if h is .CodeLenses { path: at, lenses } { lens = at == path && lenses.find_index({ l => l.line == 4 && l.command == "langserve.runTest" }) is .Some(_) }
+                if h is .WorkspaceSymbols { items, .. } { found = items.find_index({ i => i.name == "TestAdd" && i.path == path && i.at.line == 4 }) is .Some(_) }
+            }
+            if s.is_ready() && !asked { asked = true; s.code_lenses(path); s.workspace_symbols("TestAdd") }
+            std.sys.Clock.sleep(std.time.millis(20))
+        }
+        s.stop()
+        let _ = try tmp.close()
+        assert lens && found && told
+    }
+}

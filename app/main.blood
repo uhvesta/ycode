@@ -833,6 +833,7 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
             if prev == rev { return }
             d.synced.insert(path.clone(), rev)
             d.servers[i].sync_buffer(d.store.state.langs[l].lsp_id, path, mut d.store.state.docs[k].buffer, prev)
+            if d.servers[i].is_ready() { d.servers[i].code_lenses(path) }
         }
         .InlayHints { path, start_line, end_line } => {
             let .Some(i) = d.server_of(path) else { return }
@@ -1376,8 +1377,12 @@ pub fn Driver.listen(mut d: Driver) -> bool needs { ts.Sys, std.sys.Fs, std.sys.
                 .ProgressEnd(token) => d.send(.ProgressEnd(token.clone()))
                 .WorkspaceSymbols { query, items } => d.send(.WorkspaceSymbols { query: query.clone(), items: items.clone() })
                 .CodeLenses { path, lenses } => d.send(.CodeLenses { path: path.clone(), lenses: lenses.clone() })
-                .CommandExecuted { command, result } => d.send(.CommandExecuted { command: command.clone(), result: result.clone() })
-                .Refused(why) => d.send(.Printed("can't rename: $why"))
+                .CommandExecuted { command, result } => {
+                    let said = run_said(result)
+                    if !said.is_empty() { for line in said.split("\n") { d.send(.Printed(line.clone())) } }
+                    d.send(.CommandExecuted { command: command.clone(), result: result.clone() })
+                }
+                .Refused(why) => { d.send(.Printed("the language server refused: $why")); d.send(.TestsRefused) }
                 .Reply(_) => ()
             }
         }

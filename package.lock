@@ -74,8 +74,8 @@ Lock {
       name: "lsp"
       url: "https://github.com/uhvesta/lsp-client-blood.git"
       version: "0.1.0"
-      commit: "61928d7d5c38349f7450767dcc8c1b4e9471452d"
-      hash: "blake3:61da0151c86f529db40dcd27ff148bb07ce8061960ea60a97e813decbb2c2a42"
+      commit: "f4891e0bdcdcd433f8b891b1e76e8b0fe3b00ede"
+      hash: "blake3:bbb11710c0baf9ddaf7cf3518b7497bb7283c621c5fecccbb3f18871f5e8c426"
       caps: [.Process]
     }
     LockedDep {

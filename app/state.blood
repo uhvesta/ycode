@@ -749,6 +749,8 @@ pub enum Action {
     WorkspaceSymbols { query: str, items: Vec<WorkspaceSymbol> }
     CodeLenses { path: str, lenses: Vec<RawCodeLens> }
     CommandExecuted { command: str, result: str }
+    /// A server wouldn't run what was asked, so no test runs.
+    TestsRefused
     SetDiffBase(str)
     SetLspMode(str)
 }

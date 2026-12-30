@@ -583,6 +583,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
                 s.docs[i].test_lenses = test_lenses_from_raw(lenses, s.docs[i].test_lenses)
             }
         }
+        .TestsRefused => for d in mut s.docs { for t in mut d.test_lenses { if t.state is .Running { t.state = .Idle } } }
         .CommandExecuted { command, result } => {
             if command == "langserve.runTest" || command == "langserve.runBench" || command == "langserve.debugTest" {
                 let failed = result.contains("\"passed\":false") || result.contains("\"ok\":false") || result.contains("\"failed\":true") || result.contains("\"status\":\"failed\"")

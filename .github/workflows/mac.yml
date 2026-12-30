@@ -38,7 +38,7 @@ jobs:
       - run: |
           sudo install -d -o "$USER" "$(dirname "$MACOS_SDK")"
           sudo apt-get update -q
-          sudo apt-get install -yq --no-install-recommends clang-19 lld-19 llvm-19 libarchive-tools zip libgcc-13-dev-arm64-cross
+          sudo apt-get install -yq --no-install-recommends clang-19 lld-19 llvm-19 libclang-rt-19-dev libarchive-tools zip libgcc-13-dev-arm64-cross
           mkdir -p "$HOME/.local/bin"
           ln -s /usr/bin/ld64.lld-19 "$HOME/.local/bin/ld64.lld"
           file=apple-codesign-0.29.0-x86_64-unknown-linux-musl

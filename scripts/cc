@@ -9,6 +9,7 @@ for a in "$@"; do
     -fno-gnu-inline-asm) ;;
     --target=*-apple-macos*) lld=1; args+=("$a" -isysroot "${MACOS_SDK:?set MACOS_SDK to build for a Mac}") ;;
     --target=aarch64-*linux*) lld=1; args+=("$a") ;;
+    -flto*) lld=1; args+=("$a") ;;
     -c | -E | -S | -M | -MM | -fsyntax-only | --version) link=; args+=("$a") ;;
     *) args+=("$a") ;;
   esac
