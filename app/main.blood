@@ -803,7 +803,13 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
             if stamp is .Some(s) && text is .Some(_) { d.stamps.insert(path.clone(), s) }
             match text {
                 .Some(t) => d.send(.Loaded { path: path.clone(), text: t.clone() })
-                .None => d.send(.Printed("can't read $path as text"))
+                .None => {
+                    if far_of(d.far, path) is .Some((host, there)) {
+                        d.begin_job(.Fetch { path: path.clone(), at: .None }, std.sys.Command { args: ["far", "fetch", host, there], ..std.sys.command(d.launcher[0]) })
+                    } else {
+                        d.send(.Printed("can't read $path as text"))
+                    }
+                }
             }
         }
         .Save { path, text, rev } => {
@@ -1663,24 +1669,46 @@ priv fn Driver.all_named(d: Driver, path: str, lines: Vec<str>, at: Pos) -> Vec<
     out
 }
 
-/// The lines that `places` are in, by file and line.
-priv fn Driver.hits_at(d: Driver, places: Vec<Place>) -> Vec<Hit> needs { std.sys.Fs } {
+/// Turns LSP places into editor hits using any lines already available locally.
+/// Remote paths whose copies haven't been fetched yet (such as jar stubs or external libraries
+/// outside the synced project root) are kept with their server-reported line and column so
+/// jumping to them triggers a remote fetch.
+pub fn resolve_hits(places: Vec<Place>, far: str, local: Map<str, Vec<str>>) -> Vec<Hit> {
     let hits: Vec<Hit> = []
-    let path = ""
-    let lines: Vec<str> = []
     let sorted = places.clone()
     sorted.sort_by { a, b => if a.path == b.path { a.from.0.cmp(b.from.0) } else { a.path.cmp(b.path) } }
     for p in sorted {
-        if p.path != path {
-            path = p.path.clone()
-            lines = d.lines_of(path)
+        match local.get_view(p.path) {
+            .Some(ls_view) => {
+                let ls = ls_view.to_owned()
+                if p.from.0 >= ls.len() { continue }
+                let from = place(ls, p.from)
+                let to = place(ls, p.to)
+                hits.push(Hit { path: p.path.clone(), line: from.line, text: ls[from.line].clone(), from: from.col, to: if to.line == from.line { to.col } else { ls[from.line].len() } })
+            }
+            .None => {
+                if far_of(far, p.path) is .Some(_) {
+                    let end_col = if p.to.0 == p.from.0 && p.to.1 >= p.from.1 { p.to.1 } else { p.from.1 }
+                    hits.push(Hit { path: p.path.clone(), line: p.from.0, text: base_name(p.path), from: p.from.1, to: end_col })
+                }
+            }
         }
-        if p.from.0 >= lines.len() { continue }
-        let from = place(lines, p.from)
-        let to = place(lines, p.to)
-        hits.push(Hit { path: path.clone(), line: from.line, text: lines[from.line].clone(), from: from.col, to: if to.line == from.line { to.col } else { lines[from.line].len() } })
     }
     hits
+}
+
+/// The lines that `places` are in, by file and line.
+priv fn Driver.hits_at(d: Driver, places: Vec<Place>) -> Vec<Hit> needs { std.sys.Fs } {
+    let local: Map<str, Vec<str>> = Map.new()
+    for p in places {
+        if local.get_view(p.path) is .Some(_) { continue }
+        if d.store.state.find_doc(p.path) is .Some(i) {
+            local.insert(p.path.clone(), d.store.state.docs[i].buffer.lines.clone())
+        } else if (try std.sys.Fs.read_text(p.path)).ok() is .Some(text) {
+            local.insert(p.path.clone(), Buffer.from_text(text).lines.clone())
+        }
+    }
+    resolve_hits(places, d.far, local)
 }
 
 /// Quick Help without a server: the declaration as it is written, and the comment above it.

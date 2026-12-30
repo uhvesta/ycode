@@ -2809,3 +2809,68 @@ test "completing an in-flight remote send keeps a newer save queued" {
     complete_send(mut q, "/far/b.rs")
     assert q.is_empty()
 }
+
+test "remote definitions outside the synced project root are kept for fetching" {
+    let far = "/Users/dev/.cache/ycode/far"
+    let jar_stub = "$far/buildbox/home/dev/.cache/langserve/jars/java/lang/String.java"
+    let cached_remote = "$far/buildbox/home/dev/proj/src/App.java"
+    let missing_local = "/tmp/nonexistent/Other.java"
+
+    let local: Map<str, Vec<str>> = Map.new()
+    local.insert(cached_remote.clone(), ["package app;", "public class App {}"])
+
+    let places: Vec<Place> = [
+        // Unfetched remote jar stub at line 42 (not in `local`): must be kept so Load triggers far fetch.
+        Place { path: jar_stub.clone(), from: (42, 13), to: (42, 19) },
+        // Unfetched remote jar stub at line 0: must preserve server column instead of collapsing to 0.
+        Place { path: jar_stub.clone(), from: (0, 8), to: (0, 14) },
+        // Cached remote file: uses local line text and columns.
+        Place { path: cached_remote.clone(), from: (1, 13), to: (1, 16) },
+        // Missing local file: still skipped.
+        Place { path: missing_local.clone(), from: (5, 0), to: (5, 4) },
+    ]
+    let hits = resolve_hits(places, far, local)
+    assert hits.len() == 3
+
+    assert hits[0].path == jar_stub
+    assert hits[0].line == 0
+    assert hits[0].from == 8 && hits[0].to == 14
+    assert hits[0].text == "String.java"
+
+    assert hits[1].path == jar_stub
+    assert hits[1].line == 42
+    assert hits[1].from == 13 && hits[1].to == 19
+    assert hits[1].text == "String.java"
+
+    assert hits[2].path == cached_remote
+    assert hits[2].line == 1
+    assert hits[2].from == 13 && hits[2].to == 16
+    assert hits[2].text == "public class App {}"
+}
+
+test "Java language configuration includes a debug adapter and starts a debug session" {
+    let langs = bundled_languages()
+    let .Some(li) = langs.find_index({ l => l.id == "java" }) else { assert false; return }
+    let .Some(dbg) = langs[li].debug else { assert false; return }
+    assert !dbg.adapters.is_empty()
+    assert !dbg.launch.is_empty()
+    let .Some(launch_json) = (try std.json.Value.parse(dbg.launch)).ok() else { assert false; return }
+    assert field_str(launch_json, "type") == "java"
+    assert field_str(launch_json, "request") == "launch"
+
+    // With a breakpoint in a Java file, Run chooses Debug instead of printing "No debugger is set up".
+    let s = sample()
+    s.langs = langs
+    let st = tca.Store.new<State, Action, Request, Slot>(s)
+    send(mut st, .Loaded { path: "/demo/src/Main.java", text: "class Main {\n    public static void main(String[] a) {}\n}\n" })
+    while st.next_request(0xFFFF_FFFF_FFFF) is .Some(_) {}
+    send(mut st, .Mark { path: "/demo/src/Main.java", line: 1, by: "", on: true })
+    while st.next_request(0xFFFF_FFFF_FFFF) is .Some(_) {}
+    send(mut st, .Command(.Run))
+    assert st.state.console.is_empty()
+    let debugged = false
+    while st.next_request(0xFFFF_FFFF_FFFF) is .Some(r) {
+        if r is .Debug(k) && k == li { debugged = true }
+    }
+    assert debugged
+}
