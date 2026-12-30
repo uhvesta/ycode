@@ -66,6 +66,22 @@ ycode src/main.go:12:4
 A file goes to the window that has its project open, or starts one. A folder is a project. `--wait`
 returns when the file's tab closes, so `EDITOR="ycode --wait"` works for commit messages.
 
+## Several projects in one window
+
+```bash
+ycode attach ../tca-blood-v2 box:src/loom
+```
+
+adds projects to the window that you type it in, and they show above the files. A click puts one in front,
+with its own tabs, terminals, git and language servers; the others go on behind it, and say what they are
+busy with. ⌃⌘O lists them, and ⌃⌘↓ and ⌃⌘↑ go to the next and the one before. Worktrees of a repository
+stand together under its name, by their branches, and projects of one name have the folder or machine that
+tells them apart, such as `loom (work)` and `loom on box`.
+
+`ycode ls` lists all windows and their projects. `ycode detach loom` takes one out, by its name or folder.
+A project is open in one window at a time: `--move` brings it over from another, and `--to PROJECT` names the
+window to add to. A window that is closed forgets which projects were attached.
+
 ## For agents
 
 ![An agent's breakpoints](docs/agent.png)
@@ -171,6 +187,8 @@ are menus: a folder lists what is in it, and typing narrows the list.
 | ⌃W then h, j, k, l | Go left, down, up or right, between the code and the terminals. With ⇧ the terminal trades places |
 | ⌃⇧H, ⌃⇧J, ⌃⇧K, ⌃⇧L | Move the edge of what has the keys. Or drag any edge; two clicks put it back |
 | ⌃⌘], ⌃⌘[ | Next, previous project window |
+| ⌃⌘O | Go to a project in this window |
+| ⌃⌘↓, ⌃⌘↑ | Next, previous project in this window |
 | ⇧⌘A | Quick Actions: every command by name |
 | ⌘B, ⌘R, ⌘U, ⌘. | Build, run, test, stop |
 | ⌃\` or ⌘\`, ⌥⌘\` | Terminals below the code, or beside it |

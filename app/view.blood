@@ -95,7 +95,7 @@ priv fn term_pointer(s: State, side: bool, x: f32, y: f32) -> ui.PointerCursor {
 
 // ---- Toolbar
 
-priv fn activity_text(s: State) -> (str, ui.Color, str) {
+pub fn activity_text(s: State) -> (str, ui.Color, str) {
     let c = Chrome.of(s.colors().dark)
     let when = if s.activity_at.is_empty() { "" } else { "Today at ${s.activity_at}" }
     match s.activity {

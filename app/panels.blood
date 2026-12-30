@@ -23,7 +23,10 @@ pub fn navigator(s: State, c: Chrome, mut v: ui.View<Action>) {
             }
         }
         match s.navigator {
-            0 => project_tree(s, c, mut v)
+            0 => {
+                if !s.peers.is_empty() { peer_list(s, c, mut v) }
+                project_tree(s, c, mut v)
+            }
             1 => change_list(s, c, mut v)
             2 => mark_list(s, c, true, mut v)
             3 => if s.calls is .Some(k) { call_tree(s, c, k, mut v) } else { search_results(s, c, mut v) }
@@ -106,6 +109,46 @@ priv fn tree_entry_row(s: State, c: Chrome, i: u64, current: str, mut v: ui.View
     }
     v.on_click(.SelectEntry(i))
     v.describe(0, s.entries[i].name)
+}
+
+/// The badges' colours, for one project or repository after another.
+priv const HUES: [(u8, u8, u8); 6] = [(74, 163, 255), (255, 159, 67), (95, 211, 165), (199, 155, 255), (255, 122, 150), (225, 200, 90)]
+
+/// The projects in this window. A click puts one in front.
+priv fn peer_list(s: State, c: Chrome, mut v: ui.View<Action>) {
+    let (from, to) = s.peer_span()
+    v.col("peers", ui.Box { w: .Fill, h: fixed(s.peers_room()), pad: ui.Insets { top: LIST_PAD } }) { mut v =>
+        rule(mut v, s, 0.0, s.peers_room() - 0.5, s.nav_width, 0.5, c.line)
+        for i in from..to {
+            let p = s.peers[i].clone()
+            v.row_ix(i, ui.Box { w: .Fill, h: fixed(ROW), style: v.style(ui.Style { hover_bg: if p.front || p.root.is_empty() { .None } else { .Some(c.hover) } }) }) { mut v =>
+                let color = row_ink(s, c, mut v, p.front)
+                let x: f32 = if p.under { 37.0 } else { 16.0 }
+                if !p.under {
+                    let (r, g, b) = HUES[p.hue % 6]
+                    fill(mut v, x, 4.5, 15.0, 15.0, ui.Color.srgb(r, g, b, 1.0), 4.0)
+                    let first = ""
+                    for ch in p.label.chars() { first = std.text.from_scalar(ch); break }
+                    write_center(mut v, x - 4.0, 4.5, 23.0, 15.0, std.text.upper(first), ui.Color.srgb(17, 17, 20, 1.0), 9.5, 3)
+                }
+                let left = if p.under { x } else { x + 22.0 }
+                let room = s.nav_width - left - 18.0
+                let f = ink(12.5, if p.front || p.root.is_empty() { 2 } else { 0 })
+                let label = fit(mut v, p.label, room, f)
+                let used = v.measure_text(label, f)
+                write(mut v, left, 0.0, used + 4.0, ROW, label, color, f)
+                let note = if p.says.is_empty() { p.detail.clone() } else { p.says.clone() }
+                let small = ink(11.0, 0)
+                if !note.is_empty() && room - used > 40.0 {
+                    let shown = fit(mut v, note, room - used - 12.0, small)
+                    write(mut v, s.nav_width - 18.0 - v.measure_text(shown, small), 0.0, v.measure_text(shown, small) + 4.0, ROW, shown, if p.front { WHITE } else if p.says.is_empty() { c.dim } else { c.accent }, small)
+                }
+                v.spacer("pad", fixed(1.0), .Fill)
+            }
+            if !p.root.is_empty() && !p.front { v.on_click(.ToProject(p.root.clone())) }
+            v.describe(0, p.label)
+        }
+    }
 }
 
 priv fn project_tree(s: State, c: Chrome, mut v: ui.View<Action>) {

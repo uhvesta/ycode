@@ -221,14 +221,15 @@ pub fn see_out(mut st: tca.Store<State, Action, Request, Slot>, c: Caller) {
 
 // ---- The window's side of the socket
 
-pub linear struct Call { fd: std.os.Fd, heard: std.bytes.Bytes, who: Caller, rev: u64 }
+/// `root` is the project it talks about: the one its `hello` named, or the one that was in front.
+pub linear struct Call { fd: std.os.Fd, heard: std.bytes.Bytes, who: Caller, rev: u64, root: str }
 
 pub const MOST_CALLS: u64 = 32
 priv const MOST_HEARD: u64 = 4_000_000
 
-pub fn Call.new(move fd: std.os.Fd, move heard: std.bytes.Bytes) -> Call needs { std.sys.Net } {
+pub fn Call.new(move fd: std.os.Fd, move heard: std.bytes.Bytes, root: str) -> Call needs { std.sys.Net } {
     let _ = try std.sys.Net.set_nonblocking(fd, true)
-    Call { fd, heard, who: Caller {}, rev: 0 }
+    Call { fd, heard, who: Caller {}, rev: 0, root: root.clone() }
 }
 
 pub fn Call.raw_fd(c: Call) -> i32 { c.fd.borrow().raw_fd() }
@@ -236,6 +237,17 @@ pub fn Call.raw_fd(c: Call) -> i32 { c.fd.borrow().raw_fd() }
 pub fn Call.close(move c: Call) needs { std.sys.Net } {
     let Call { fd, .. } = move c
     std.sys.Net.close_quiet(move fd)
+}
+
+/// The project here that a `hello` names.
+priv fn Driver.greeted(d: Driver, line: str) -> Option<str> needs { std.sys.Fs } {
+    if d.others.is_empty_linear() || !line.contains("hello") { return .None }
+    let v = (try std.json.Value.parse(line)).ok() ?? .Null
+    if !v.is_object() || field_str(v, "method") != "hello" { return .None }
+    let .Some(params) = v.get_view("params") else { return .None }
+    let root = field_str(params, "root")
+    if root.is_empty() { return .None }
+    d.home_of((try std.sys.Fs.resolve(root)).ok() ?? root)
 }
 
 /// Takes in what every caller said. One that went, or doesn't read its answers, is let go.
@@ -259,7 +271,12 @@ pub fn Driver.hear_calls(mut d: Driver, mut calls: Vec<Call>) needs { std.sys.Ne
             let line = text[from..at].trim().clone()
             from = at + 1
             if line.is_empty() { continue }
-            let answer = answer_call(mut d.store, mut calls[i].who, line)
+            if d.greeted(line) is .Some(root) && root != calls[i].root {
+                // It takes leave of the project it spoke of before.
+                match d.other_at(calls[i].root) { .Some(k) => see_out(mut d.others[k].store, calls[i].who), .None => if d.store.state.root == calls[i].root { see_out(mut d.store, calls[i].who) } }
+                calls[i].root = root
+            }
+            let answer = match d.other_at(calls[i].root) { .Some(k) => answer_call(mut d.others[k].store, mut calls[i].who, line), .None => answer_call(mut d.store, mut calls[i].who, line) }
             if !gone && (try std.sys.Net.send(calls[i].fd, std.bytes.of_str(answer))) is .Err(_) { gone = true }
         }
         if from > 0 {
@@ -267,12 +284,17 @@ pub fn Driver.hear_calls(mut d: Driver, mut calls: Vec<Call>) needs { std.sys.Ne
             rest.push_str(text[from..])
             calls[i].heard = move rest
         }
-        if !gone && calls[i].rev != d.store.rev {
-            calls[i].rev = d.store.rev
-            if news_for(d.store.state, mut calls[i].who) is .Some(news) { if (try std.sys.Net.send(calls[i].fd, std.bytes.of_str(news))) is .Err(_) { gone = true } }
+        // Its project was taken out of the window.
+        if !d.holds(calls[i].root) { gone = true }
+        let at = d.other_at(calls[i].root)
+        let rev = match at { .Some(k) => d.others[k].store.rev, .None => d.store.rev }
+        if !gone && calls[i].rev != rev {
+            calls[i].rev = rev
+            let heard = match at { .Some(k) => news_for(d.others[k].store.state, mut calls[i].who), .None => news_for(d.store.state, mut calls[i].who) }
+            if heard is .Some(news) { if (try std.sys.Net.send(calls[i].fd, std.bytes.of_str(news))) is .Err(_) { gone = true } }
         }
         if !gone { i += 1; continue }
-        see_out(mut d.store, calls[i].who)
+        match d.other_at(calls[i].root) { .Some(k) => see_out(mut d.others[k].store, calls[i].who), .None => if d.store.state.root == calls[i].root { see_out(mut d.store, calls[i].who) } }
         match try calls.remove(i) { .Ok(c) => c.close(), .Err(_) => return }
     }
 }

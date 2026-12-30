@@ -58,6 +58,16 @@ priv fn open_one(o: Options, text: str, launcher: Vec<str>) needs { std.sys.Env,
     new_window(o, if top.is_empty() { folder_of(path) } else { top }, .Some(Spot { path, ..spot }), launcher)?
 }
 
+/// The copy here of a folder on another machine, brought up to date.
+pub fn far_root(text: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Lost } {
+    let .Some((host, path)) = far_place(text) else { fail Lost.Because("$text is not HOST:FOLDER") }
+    connect(host)?
+    let m = Mirror.open(host, path)?
+    say("copying $host:${m.root}")
+    let _ = m.sync()?
+    "${far_base(host)}${m.root}"
+}
+
 /// Starts a window apart from this process, or stays until it closes for `--wait`.
 pub fn new_window(o: Options, root: str, file: Option<Spot>, launcher: Vec<str>) needs { std.sys.Env, std.sys.Process } fails { Lost } {
     let args: Vec<str> = ["--foreground", root.clone()]
@@ -160,7 +170,7 @@ pub fn Door.close(move d: Door) needs { std.sys.Fs, std.sys.Net } {
 }
 
 /// Takes in the shells at the door: what is in this window's project opens here.
-pub fn Driver.greet(mut d: Driver, door: Door, mut guests: Vec<Guest>, mut calls: Vec<Call>) needs { std.sys.Net, std.sys.Fs, std.sys.Clock } {
+pub fn Driver.greet(mut d: Driver, door: Door, mut guests: Vec<Guest>, mut calls: Vec<Call>) needs { ts.Sys, std.sys.Env, std.sys.Unix, std.sys.Process, std.sys.Net, std.sys.Fs, std.sys.Clock } {
     while move (try std.sys.Net.accept_nonblocking(door.listener)).ok() is .Some(fd) {
         let said = std.bytes.Bytes.new()
         let until = std.sys.Clock.now() + 100_000_000
@@ -169,13 +179,19 @@ pub fn Driver.greet(mut d: Driver, door: Door, mut guests: Vec<Guest>, mut calls
         }
         // Another program that uses the API, which stays.
         if !said.is_empty() && said.view_of()[0] == '{' {
-            if calls.len_linear() < MOST_CALLS { calls.push_linear(Call.new(move fd, move said)) } else { std.sys.Net.close_quiet(move fd) }
+            if calls.len_linear() < MOST_CALLS { calls.push_linear(Call.new(move fd, move said, d.store.state.root)) } else { std.sys.Net.close_quiet(move fd) }
             continue
         }
         let lines = std.text.from_utf8_lossy(said.view_of()).split("\n")
+        if lines[0].starts_with("@") {
+            let _ = try std.sys.Net.send(fd, std.bytes.of_str("${d.answer_shell(lines)}\n\n"))
+            std.sys.Net.close_quiet(move fd)
+            continue
+        }
         let path = lines[0].clone()
-        let root = d.store.state.root.clone()
-        let mine = lines.len() >= 5 && (path == root || path.starts_with("$root/"))
+        let home = d.home_of(path)
+        let mine = lines.len() >= 5 && !(home is .None)
+        let root = home ?? ""
         let whole = (try std.sys.Fs.stat(path)).ok()
         let folder = whole is .Some(st) && st.kind is .Dir
         // A folder inside the project is a project of its own.
@@ -184,6 +200,7 @@ pub fn Driver.greet(mut d: Driver, door: Door, mut guests: Vec<Guest>, mut calls
             std.sys.Net.close_quiet(move fd)
             continue
         }
+        d.bring(root)
         if !folder {
             let number: fn(Vec<str>, u64) -> u64 = { lines, i => ((try std.text.parse_u64(lines[i])).ok() ?? 0).saturating_sub(1) }
             d.send(.Keep(path.clone())); d.send(.OpenAt { path: path.clone(), at: Pos { line: number(lines, 1), col: number(lines, 2) } })
@@ -198,6 +215,7 @@ pub fn Driver.see_off(d: Driver, mut guests: Vec<Guest>, all: bool) needs { std.
     let i: u64 = 0
     while i < guests.len_linear() {
         let there = !(d.store.state.find_doc(guests[i].path) is .None)
+        for k in 0..d.others.len_linear() { if !(d.others[k].store.state.find_doc(guests[i].path) is .None) { there = true } }
         if there { guests[i].seen = true }
         if !all && (there || (!guests[i].seen && std.sys.Clock.now() < guests[i].until)) { i += 1; continue }
         match try guests.remove(i) { .Ok(g) => { let Guest { fd, .. } = move g; std.sys.Net.close_quiet(move fd) }, .Err(_) => return }

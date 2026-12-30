@@ -75,6 +75,9 @@ priv fn say(text: str) needs { std.sys.Stdio } {
 
 priv const HELP: str = "ycode [FILE[:LINE[:COLUMN]] | FOLDER | HOST:FOLDER]...   open in the window that has it, or a new one
 ycode --wait FILE         return once the file's tab is closed, for EDITOR
+ycode ls                  the open windows and their projects
+ycode attach FOLDER...    add projects to this window; see `ycode attach --help`
+ycode detach PROJECT...   take projects out of their window
 ycode review [PATCH | - | BRANCH] [FOLDER]
 ycode pr ...              pull requests that stay on this machine; see `ycode pr help`
 ycode break ...           breakpoints, for agents and scripts; see `ycode break help`
@@ -91,6 +94,7 @@ priv fn start_up() -> u8 needs { Host } {
     if !args.is_empty() && args[0] == "comments" { return comments_command(args.slice(1, args.len())) }
     if !args.is_empty() && args[0] == "pr" { return pull_command(args.slice(1, args.len())) }
     if !args.is_empty() && args[0] == "far" { return far_command(args.slice(1, args.len())) }
+    if !args.is_empty() && args[0] is "ls" | "attach" | "detach" { return projects_command(args) }
     if args.contains("--help") || args.contains("-h") { std.sys.Stdio.write_out(std.bytes.of_str(HELP)) catch { _ => () }; return 0 }
     let o = parse_options(args)
     if from_shell(o, launcher) is .Some(code) { return code }
@@ -163,7 +167,7 @@ pub fn prepare(o: Options) -> Driver needs { std.sys.Clock, ts.Sys, std.sys.Fs, 
     let far = far_folder()
     if far_of(far, state.root) is .Some((host, path)) { state.far_host = host; state.far_root = path }
     let top = state.top.clone()
-    let d = Driver { top, store: tca.Store.new(move state), syntax: ycode.syntax.Syntax.new("$resources/grammars"), resources, servers: Vec.new_linear(), running: Vec.new_linear(), partial: std.bytes.Bytes.new(), debuggers: Vec.new_linear(), bases: Map.new(), stamps: Map.new(), synced: Map.new(), git: Vec.new_linear(), git_out: std.bytes.Bytes.new(), crew: ts.Crew.new(), asked: Map.new(), jobs: Vec.new_linear(), wires: Vec.new_linear(), far, helpers: Vec.new_linear(), recall: Recall { noted: Map.new() } }
+    let d = Driver { top, store: tca.Store.new(move state), syntax: ycode.syntax.Syntax.new("$resources/grammars"), resources, servers: Vec.new_linear(), running: Vec.new_linear(), partial: std.bytes.Bytes.new(), debuggers: Vec.new_linear(), bases: Map.new(), stamps: Map.new(), synced: Map.new(), git: Vec.new_linear(), git_out: std.bytes.Bytes.new(), crew: ts.Crew.new(), asked: Map.new(), jobs: Vec.new_linear(), wires: Vec.new_linear(), far, helpers: Vec.new_linear(), recall: Recall { noted: Map.new() }, others: Vec.new_linear() }
     // A window goes on without colours; a picture waits for them.
     if o.snapshot.is_empty() { d.syntax.patience = 25 }
     // Reversed, because the next file comes off the end.
@@ -205,7 +209,7 @@ pub struct Driver {
     priv pulls_at: str = ""
     priv pulled: Option<Stamp> = .None
     /// Where git keeps the branches, and the one that the pull request on show merges, as last seen.
-    priv git_at: str = ""
+    git_at: str = ""
     priv branched: Option<Stamp> = .None
     /// The project's folders, and when each last got or lost a file.
     priv folders: Vec<(str, i64)> = []
@@ -252,7 +256,7 @@ pub struct Driver {
     priv tint: Option<u64> = .None
     /// The lines to the terminals' sessions, and the command that starts one's process.
     priv wires: Vec<Wire>
-    priv launcher: Vec<str> = []
+    launcher: Vec<str> = []
     /// Where copies of other machines' files are, the saves to send there one after another, and
     /// the process that keeps this project's copy in step.
     priv far: str
@@ -263,6 +267,13 @@ pub struct Driver {
     /// Whether open files wait for the project's names to be coloured right.
     priv recolour: bool = true
     priv git_again: bool = false
+    /// The other projects in this window, which only the one in front has.
+    others: Vec<Driver>
+    /// Which of them it is, by when it was attached.
+    nth: u64 = 0
+    /// The one to put in front, once what is under way is done; and whether the window should close.
+    wanted: Option<str> = .None
+    leaving: bool = false
 }
 
 /// Whether [[Driver.work]] has anything left to do.
@@ -271,6 +282,9 @@ pub fn Driver.has_work(d: Driver) -> bool needs { ts.Sys } { d.hunt is .Some(_) 
 /// Files the crew may have at once: enough to keep it busy between two looks.
 priv const MOST_ASKED: u64 = 256
 priv const GATHER: u64 = 66_000_000
+
+/// Whether something it started will end soon.
+priv fn Driver.is_waiting(d: Driver) -> bool { d.store.pending() > 0 || !d.git.is_empty_linear() || !d.jobs.is_empty_linear() || !d.running.is_empty_linear() || !d.debuggers.is_empty_linear() }
 
 /// Whether all there is to do is to wait for the crew.
 priv fn Driver.only_waits(d: Driver) -> bool needs { ts.Sys } { d.asked.len() > 0 && d.unread.is_empty() && d.reread.is_empty() && d.hunt is .None && d.tint is .None && !d.syntax.waits() && !d.syntax.is_late() }
@@ -744,6 +758,7 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
             d.send(.Keep(whole.clone())); d.send(.OpenAt { path: whole, at })
         }
         .OtherWindow(on) => d.other_window(on)
+        .ToProject(root) => d.wanted = .Some(root.clone())
         .Window { host, path } => {
             let target = if host.is_empty() { path.clone() } else { "$host:$path" }
             let cmd = std.sys.Command { args: [target], ..std.sys.command(d.launcher[0]) }
@@ -1025,6 +1040,8 @@ pub fn Driver.watch(mut d: Driver, now: u64) needs { std.sys.Fs, std.sys.Clock }
         if Buffer.from_text(text).lines != d.store.state.docs[i].buffer.lines { d.reread.push(path.clone()); d.send(.DiskChanged { path, text }) }
     }
     d.read_own()
+    let branch = read_branch(d.store.state.root)
+    if branch != d.store.state.branch { d.send(.Branch(branch)) }
     d.read_pulls()
     if d.store.state.pull() is .Some(p) {
         let stamp = d.branch_stamp()
@@ -1241,7 +1258,8 @@ pub fn Driver.take_paste(mut d: Driver) -> bool { std.mem.replace(mut d.want_pas
 pub fn Driver.shut_down(move d: Driver) needs { ts.Sys, std.sys.Process, std.sys.Env, std.sys.Unix, std.sys.Net } {
     d.syntax.keep([])
     d.crew.dismiss()
-    let Driver { servers, running, debuggers, git, jobs, wires, helpers, .. } = move d
+    let Driver { servers, running, debuggers, git, jobs, wires, helpers, others, .. } = move d
+    for o in move others { o.shut_down() }
     for c in move helpers { std.sys.IoChild.abort(move c) }
     // The sessions go on without us.
     for w in move wires { let Wire { client, .. } = move w; client.close() }
@@ -1712,10 +1730,14 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { std.sys.Stdio, ui.WindowHo
     let moving: Option<u64> = .None
     // How many times in a row it was drawn that soon. From three on the window has a third frame.
     let flow: u64 = 0
+    // The project that was last drawn.
+    let shown = d.store.state.root.clone()
     loop {
         // Servers answer quickly after input, and rarely otherwise.
-        let soon = d.store.pending() > 0 || !d.git.is_empty_linear() || !d.jobs.is_empty_linear() || !d.running.is_empty_linear() || !d.debuggers.is_empty_linear() || (!d.servers.is_empty_linear() && now() - active < 3_000_000_000)
+        let soon = d.is_waiting() || (!d.servers.is_empty_linear() && now() - active < 3_000_000_000)
         let wait: u64 = if measured && d.only_waits() { 16 } else if !measured || d.has_work() { 1 } else if soon { 16 } else if d.servers.is_empty_linear() { 1_000 } else { 250 }
+        // So do those of the projects behind this one.
+        for i in 0..d.others.len_linear() { wait = lesser(wait, if d.others[i].has_work() { if d.others[i].only_waits() { 16 } else { 1 } } else if d.others[i].is_waiting() { 16 } else if d.others[i].servers.is_empty_linear() { 1_000 } else { 250 }) }
         if d.terms_due(now()) is .Some(at) { wait = lesser(wait, at.saturating_sub(now()) / 1_000_000 + 1) }
         if look is .Some(at) { wait = lesser(wait, at.saturating_sub(now()) / 1_000_000 + 1) }
         if moving is .Some(at) { wait = lesser(wait, (at + STILL).saturating_sub(now()) / 1_000_000 + 1) }
@@ -1742,6 +1764,7 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { std.sys.Stdio, ui.WindowHo
                 })
                 r.sh.on_change { info => .Resize { w: info.w, h: info.h, scale: info.scale } }
                 for fd in d.term_fds() { r.sh.fd(fd, .Tick) }
+                for k in 0..d.others.len_linear() { for fd in d.others[k].term_fds() { r.sh.fd(fd, .Tick) } }
                 if moved { r.sh.at("focus", 0, .Tick) }
                 for i in 0..door.len_linear() { r.sh.fd(door[i].raw_fd(), .Tick) }
                 for i in 0..calls.len_linear() { r.sh.fd(calls[i].raw_fd(), .Tick) }
@@ -1821,13 +1844,9 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { std.sys.Stdio, ui.WindowHo
                 ts.keep_frames(2, false)
             }
         }
-        if !open {
+        if !open || d.leaving {
             // Closing keeps the work, as Xcode does.
-            for i in 0..d.store.state.docs.len() {
-                if d.store.state.docs[i].buffer.is_dirty() {
-                    d.perform(.Save { path: d.store.state.docs[i].path.clone(), text: d.store.state.docs[i].buffer.text(), rev: d.store.state.docs[i].buffer.rev })
-                }
-            }
+            d.keep_work()
             return 0
         }
         // Reading a project frees far more than it keeps.
@@ -1855,6 +1874,8 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { std.sys.Stdio, ui.WindowHo
         // While someone types, their next frame comes first.
         d.work(now() + (if now() - active < 400_000_000 { 3_000_000 } else { 12_000_000 }))
         if d.listen() { active = now() }
+        if d.tend(if now() - active < 400_000_000 { 1_000_000 } else { 4_000_000 }) { active = now() }
+        if shown != d.store.state.root { shown = d.store.state.root.clone(); r.invalidate(.Main) }
         let host = r.window_handle(.Main)
         if d.clip is .Some(text) { let _ = ui.engine.host_clipboard_write(host, text) }
         d.clip = .None
@@ -1890,6 +1911,12 @@ priv fn step(mut d: Driver, text: str) needs { ts.Sys, std.sys.Env, std.sys.Unix
         return
     }
     if name == "bring_back" { d.bring_back(); return }
+    if name == "attach" || name == "detach" || name == "front" {
+        let root = (try std.sys.Fs.resolve(rest)).ok() ?? rest
+        if name == "front" { d.bring(root); return }
+        if (if name == "attach" { try d.attach(root) } else { try d.detach(root) }) is .Err(NotReady.Because(why)) { say(why) }
+        return
+    }
     if name == "drag" {
         // Takes a terminal by its title and holds it over a place in the window.
         let parts = rest.split(":")
@@ -2052,6 +2079,8 @@ priv fn snapshot(mut d: Driver, o: Options) -> u8 needs { ui.WindowHost, ts.Sys,
         d.settle_all()
         if t.starts_with("wait") { d.wait_for(t) } else { step(mut d, t) }
         d.settle_all()
+        for i in 0..d.others.len_linear() { d.others[i].settle_all() }
+        let _ = d.tend(0)
     }
     let dark = d.store.state.colors().dark
     let sh = ui.Window.open(o.width, o.height, "ycode", if dark { .Dark } else { .Light }, .Headless {})

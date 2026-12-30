@@ -274,7 +274,7 @@ pub enum Focus { Editor, Palette, Find, Filter, Search, Message, Terminal(bool),
 pub enum Frame { Window, Panel }
 
 @derive(Copy, Eq, Show)
-pub enum PaletteMode { Files, Symbols, WorkspaceSymbols, Actions, Themes, Line, Scheme, Rename, Terminals, TermName, Refs(bool), DiffBase }
+pub enum PaletteMode { Files, Symbols, WorkspaceSymbols, Actions, Themes, Line, Scheme, Rename, Terminals, TermName, Refs(bool), DiffBase, Projects }
 
 pub struct Pick {
     pub title: str
@@ -289,7 +289,7 @@ pub struct Pick {
 }
 
 @derive(Eq, Show)
-pub enum PickAction { Open { path: str, at: Option<ycode.Pos> }, Do(ycode.Cmd), Theme(u64), Line { line: u64, col: u64 }, Rename(str), Terminal(str), Resume(str), TermName(str), Ref { name: str, head: bool }, DiffBase(str) }
+pub enum PickAction { Open { path: str, at: Option<ycode.Pos> }, Do(ycode.Cmd), Theme(u64), Line { line: u64, col: u64 }, Rename(str), Terminal(str), Resume(str), TermName(str), Ref { name: str, head: bool }, DiffBase(str), Project(str) }
 
 pub struct Palette {
     pub query: str = ""
@@ -345,6 +345,8 @@ pub struct State {
     pub top: str = ""
     pub project: str
     pub branch: str = ""
+    /// The projects in this window, this one too; none if it is the only one.
+    pub peers: Vec<Peer> = []
     pub themes: Vec<Inks>
     pub theme: u64 = 0
     pub langs: Vec<ycode.Lang>
@@ -589,6 +591,11 @@ pub enum Action {
     /// Points scrolled sideways.
     ScrollAcross(f32)
     ScrollTree(f32)
+    /// Puts another project of this window in front.
+    ToProject(str)
+    Peers(Vec<Peer>)
+    /// Another branch was checked out.
+    Branch(str)
     ScrollList(f32)
     ScrollConsole(f32)
     SelectTab(u64)
@@ -793,6 +800,7 @@ pub enum Request {
     Window { host: str, path: str }
     /// Goes to the project window opened after this one, or before it.
     OtherWindow(bool)
+    ToProject(str)
     Browse(str)
     ListFolder(str)
     Load(str)
@@ -1104,7 +1112,7 @@ pub const NODES: u64 = 256
 pub const LIST_PAD: f32 = 6.0
 
 pub fn State.tree_height(s: State) -> f32 { LIST_PAD * 2.0 + (s.visible_entry_count() + 1).to_f32() * ROW }
-pub fn State.tree_room(s: State) -> f32 { s.height - s.toolbar() - 62.0 }
+pub fn State.tree_room(s: State) -> f32 { s.height - s.toolbar() - 62.0 - s.peers_room() }
 
 /// Whether the front file is text to read, such as Markdown, and not code.
 pub fn State.is_prose(s: State) -> bool { match s.lang() { .Some(l) => l.prose, .None => false } }

@@ -32,6 +32,9 @@ that is set). Only the user who runs the window can open it. Connect to each `*.
 `hello` with your project's folder; the window that has it answers with a result, others with an
 error. A socket that refuses the connection was left by a window that was killed.
 
+A window can have several projects. `hello` picks the one that you talk about from then on; without its
+`root` that is the one in front.
+
 Messages are JSON objects, one a line, both ways. A request has an `id`, a `method` and `params`;
 its answer has the same `id` and either a `result` or an `error`, which is text. Lines count from 1.
 A file is a full path or one relative to the project, and must be in the project.

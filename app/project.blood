@@ -103,7 +103,13 @@ pub fn same_folders(root: str, entries: Vec<Entry>, mut folders: Vec<(str, i64)>
 pub fn read_branch(root: str) -> str needs { std.sys.Fs } {
     let dir = root.clone()
     while !dir.is_empty() {
-        if (try std.sys.Fs.read_text("$dir/.git/HEAD")).ok() is .Some(head) {
+        // In a worktree `.git` is a file that says where its own HEAD is.
+        let git = "$dir/.git"
+        if (try std.sys.Fs.read_text(git)).ok() is .Some(text) && text.starts_with("gitdir:") {
+            let to = text[7..].trim().clone()
+            git = if to.starts_with("/") { to } else { "$dir/$to" }
+        }
+        if (try std.sys.Fs.read_text("$git/HEAD")).ok() is .Some(head) {
             let line = head.trim()
             let at = (try line.find("refs/heads/")).ok()
             return if at is .Some(i) { line[i + 11..].clone() } else { line[0..lesser(line.len(), 7)].clone() }
@@ -112,6 +118,13 @@ pub fn read_branch(root: str) -> str needs { std.sys.Fs } {
         if dir == "/" { break }
     }
     ""
+}
+
+/// Whether [[read_branch]] gave a commit, because no branch is checked out.
+pub fn is_bare_commit(branch: str) -> bool {
+    if branch.len() != 7 { return false }
+    for i in 0..7 { let b = branch.byte(i); if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false } }
+    true
 }
 
 /// The folder at or above `root` that holds `.git`, or "" outside a repository.

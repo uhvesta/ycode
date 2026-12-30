@@ -1,0 +1,469 @@
+/// Several projects in one window. Each has a [[Driver]] of its own: its files, servers, git and
+/// terminals. The one in front holds the others, which go on working out of sight.
+namespace ycode
+
+/// A project as the window that has it knows it.
+@derive(Eq, Show)
+pub struct Held {
+    pub root: str
+    /// The machine it is on, or "".
+    pub host: str = ""
+    pub branch: str = ""
+    /// Where git keeps its branches, which is the same for all worktrees of a repository. Or "", as
+    /// for a folder inside one.
+    pub git: str = ""
+    /// What it is busy with, or "".
+    pub says: str = ""
+    pub front: bool = false
+}
+
+/// A row of the list of projects above the files. The worktrees of one repository have its name
+/// above them, in a row of its own that has no `root`.
+@derive(Eq, Show)
+pub struct Peer {
+    pub root: str
+    pub label: str
+    pub detail: str = ""
+    pub says: str = ""
+    /// Stands under the name of its repository.
+    pub under: bool = false
+    pub front: bool = false
+    /// Which colour its badge has: worktrees share one.
+    pub hue: u64 = 0
+}
+
+/// The folder `up` levels above `path`, by its name.
+priv fn name_above(path: str, up: u64) -> str {
+    let parts = path.split("/")
+    if parts.len() <= up + 1 { "" } else { parts[parts.len() - 1 - up].clone() }
+}
+
+/// What to call a project so that no other here has the same name: by its folder, and if that
+/// isn't enough by its machine, or by the nearest folder above that tells it apart.
+pub fn label_of(all: Vec<Held>, i: u64) -> str {
+    let name = base_name(all[i].root)
+    let same: Vec<u64> = []
+    for k in 0..all.len() { if k != i && base_name(all[k].root) == name { same.push(k) } }
+    if same.is_empty() { return name }
+    let on = if all[i].host.is_empty() { "" } else { " on ${all[i].host}" }
+    same.retain { k => all[k].host == all[i].host }
+    if same.is_empty() { return "$name$on" }
+    for up in 1..16 {
+        let above = name_above(all[i].root, up)
+        if above.is_empty() { break }
+        let alone = true
+        for k in same { if name_above(all[k].root, up) == above { alone = false } }
+        if alone { return "$name ($above)$on" }
+    }
+    all[i].root.clone()
+}
+
+/// The rows for these projects, in order, with the worktrees of a repository together.
+pub fn peers_of(all: Vec<Held>) -> Vec<Peer> {
+    let out: Vec<Peer> = []
+    let done: Vec<str> = []
+    let hue: u64 = 0
+    for i in 0..all.len() {
+        let git = all[i].git.clone()
+        if !git.is_empty() && done.contains(git) { continue }
+        let kin: Vec<u64> = []
+        if !git.is_empty() { for k in i..all.len() { if all[k].git == git { kin.push(k) } } }
+        if kin.len() < 2 {
+            let h = all[i].clone()
+            out.push(Peer { root: h.root.clone(), label: label_of(all, i), detail: h.branch.clone(), says: h.says.clone(), front: h.front, hue })
+        } else {
+            done.push(git.clone())
+            out.push(Peer { root: "", label: base_name(folder_of(git)), hue })
+            for k in kin {
+                let name = base_name(all[k].root)
+                // A worktree that is on no branch goes by its folder.
+                let bare = all[k].branch.is_empty() || is_bare_commit(all[k].branch)
+                out.push(Peer { root: all[k].root.clone(), label: if bare { label_of(all, k) } else { all[k].branch.clone() }, detail: if bare { all[k].branch.clone() } else { name }, says: all[k].says.clone(), under: true, front: all[k].front, hue })
+            }
+        }
+        hue += 1
+    }
+    out
+}
+
+/// Which of these folders has `path`: the innermost, as one project can be inside another.
+pub fn home_among(roots: Vec<str>, path: str) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..roots.len() {
+        if path != roots[i] && !path.starts_with("${roots[i]}/") { continue }
+        if best is .Some(b) && roots[b].len() >= roots[i].len() { continue }
+        best = .Some(i)
+    }
+    best
+}
+
+/// The project after the one in front, or before it, around to the first.
+pub fn State.next_project(s: State, on: bool) -> Option<str> {
+    let roots: Vec<str> = []
+    let at: u64 = 0
+    for p in s.peers {
+        if p.root.is_empty() { continue }
+        if p.front { at = roots.len() }
+        roots.push(p.root.clone())
+    }
+    if roots.len() < 2 { return .None }
+    .Some(roots[(at + (if on { 1 } else { roots.len() - 1 })) % roots.len()].clone())
+}
+
+/// The most rows of projects that show above the files; the list keeps the one in front in sight.
+priv const MOST_PEERS: u64 = 10
+
+/// The rows that show, from the first to before the last.
+pub fn State.peer_span(s: State) -> (u64, u64) {
+    let n = s.peers.len()
+    if n <= MOST_PEERS { return (0, n) }
+    let at = s.peers.find_index({ p => p.front }) ?? 0
+    let from = lesser(at.saturating_sub(MOST_PEERS / 2), n - MOST_PEERS)
+    (from, from + MOST_PEERS)
+}
+
+/// The room they take above the files.
+pub fn State.peers_room(s: State) -> f32 {
+    if s.peers.is_empty() { return 0.0 }
+    let (from, to) = s.peer_span()
+    (to - from).to_f32() * ROW + LIST_PAD * 2.0
+}
+
+// ---- The driver's side
+
+priv fn Driver.held(d: Driver, front: bool) -> Held {
+    let s = d.store.state
+    Held { root: s.root.clone(), host: s.far_host.clone(), branch: s.branch.clone(), git: if d.top == s.root { d.git_at.clone() } else { "" }, says: if s.activity is .Idle { "" } else { activity_text(s).0 }, front }
+}
+
+/// Every project in this window, in the order they were attached.
+pub fn Driver.holdings(d: Driver) -> Vec<Held> {
+    let all: Vec<(u64, Held)> = [(d.nth, d.held(true))]
+    for i in 0..d.others.len_linear() { all.push((d.others[i].nth, d.others[i].held(false))) }
+    all.sort_by { a, b => a.0.cmp(b.0) }
+    let out: Vec<Held> = []
+    for (_, h) in all { out.push(h.clone()) }
+    out
+}
+
+/// The root of the project here that has `path`.
+pub fn Driver.home_of(d: Driver, path: str) -> Option<str> {
+    let roots: Vec<str> = [d.store.state.root.clone()]
+    for i in 0..d.others.len_linear() { roots.push(d.others[i].store.state.root.clone()) }
+    match home_among(roots, path) { .Some(i) => .Some(roots[i].clone()), .None => .None }
+}
+
+/// Where among the others the project at `root` is.
+pub fn Driver.other_at(d: Driver, root: str) -> Option<u64> {
+    for i in 0..d.others.len_linear() { if d.others[i].store.state.root == root { return .Some(i) } }
+    .None
+}
+
+/// Whether the project at `root` is in this window.
+pub fn Driver.holds(d: Driver, root: str) -> bool { d.store.state.root == root || !(d.other_at(root) is .None) }
+
+/// Tells the front project's view which projects there are.
+pub fn Driver.count_peers(mut d: Driver) {
+    if d.others.is_empty_linear() && d.store.state.peers.is_empty() { return }
+    let list: Vec<Peer> = if d.others.is_empty_linear() { [] } else { peers_of(d.holdings()) }
+    if list != d.store.state.peers { d.send(.Peers(move list)) }
+}
+
+/// Adds the project at `root`, which stays behind the one in front: whoever is typing goes on.
+pub fn Driver.attach(mut d: Driver, root: str) needs { ts.Sys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Unix, std.sys.Net } fails { NotReady } {
+    if d.holds(root) { return }
+    let s = d.store.state
+    let o = Options { project: root.clone(), theme: s.themes[s.theme].name.clone(), resources: d.resources.clone(), width: s.width, height: s.height }
+    let fresh = prepare(o)?
+    fresh.launcher = d.launcher.clone()
+    let last = d.nth
+    for i in 0..d.others.len_linear() { last = greater(last, d.others[i].nth) }
+    fresh.nth = last + 1
+    fresh.follow_far()
+    fresh.bring_back()
+    fresh.recall_symbols()
+    d.others.push_linear(move fresh)
+    d.count_peers()
+}
+
+/// Puts the project at `root` in front. What belongs to the window and not the project goes along.
+pub fn Driver.bring(mut d: Driver, root: str) {
+    let .Some(i) = d.other_at(root) else { return }
+    let .Ok(next) = move (try d.others.remove(i)) else { return }
+    carry(d.store.state, mut next.store.state)
+    std.mem.swap(mut d.others, mut next.others)
+    std.mem.swap(mut d, mut next)
+    // `next` is now the project that was in front.
+    next.store.state.palette = .None
+    next.store.state.menu = .None
+    next.store.state.tip = .None
+    next.store.state.peers = []
+    d.others.push_linear(move next)
+    d.count_peers()
+}
+
+priv fn carry(from: State, mut to: State) {
+    to.width = from.width
+    to.height = from.height
+    to.scale = from.scale
+    to.advance = from.advance
+    to.font_size = from.font_size
+    to.title_inset = from.title_inset
+    to.mouse = from.mouse
+    to.nav_width = from.nav_width
+    to.inspector_width = from.inspector_width
+    to.show_navigator = from.show_navigator
+    to.show_inspector = from.show_inspector
+    to.show_minimap = from.show_minimap
+    to.wrap = from.wrap
+    if to.theme != from.theme {
+        to.theme = from.theme
+        for t in mut to.terms { t.pane.set_custom_theme(colours_for(to.themes[to.theme]), if to.themes[to.theme].dark { .Dark } else { .Light }) }
+    }
+}
+
+/// Saves what is open and changed, as closing a window does.
+pub fn Driver.keep_work(mut d: Driver) needs { ts.Sys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Unix, std.sys.Net } {
+    for i in 0..d.store.state.docs.len() {
+        if d.store.state.docs[i].buffer.is_dirty() {
+            d.perform(.Save { path: d.store.state.docs[i].path.clone(), text: d.store.state.docs[i].buffer.text(), rev: d.store.state.docs[i].buffer.rev })
+        }
+    }
+    for i in 0..d.others.len_linear() { d.others[i].keep_work() }
+}
+
+/// Takes the project at `root` out of the window. Its terminals go on, for the next window that has it.
+pub fn Driver.detach(mut d: Driver, root: str) needs { ts.Sys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Unix, std.sys.Net } fails { NotReady } {
+    if !d.holds(root) { fail NotReady.Because("this window doesn't have $root") }
+    if d.others.is_empty_linear() { fail NotReady.Because("it is the only project in its window; close the window instead") }
+    if d.store.state.root == root {
+        let to = d.store.state.next_project(false) ?? d.others[0].store.state.root.clone()
+        d.bring(to)
+    }
+    let .Some(i) = d.other_at(root) else { return }
+    d.others[i].keep_work()
+    let .Ok(gone) = move (try d.others.remove(i)) else { return }
+    gone.shut_down()
+    d.count_peers()
+}
+
+/// Goes on with the projects behind the one in front, each for `slice` at most. True if any heard something.
+pub fn Driver.tend(mut d: Driver, slice: u64) -> bool needs { ts.Sys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Unix, std.sys.Net } {
+    let any = false
+    for i in 0..d.others.len_linear() {
+        d.others[i].watch(std.sys.Clock.now())
+        d.others[i].settle(std.sys.Clock.now())
+        let busy = d.others[i].has_work()
+        if busy { d.others[i].work(std.sys.Clock.now() + slice) }
+        if d.others[i].listen() { any = true }
+        if busy && !d.others[i].has_work() { d.others[i].remember_symbols(); d.others[i].store.state.index.trim() }
+    }
+    if std.mem.replace(mut d.wanted, .None) is .Some(root) {
+        d.bring(root)
+    }
+    d.count_peers()
+    any
+}
+
+// ---- At the door
+
+/// What a shell asks of the window about its projects: `@list`, `@attach` or `@detach`. The answer
+/// starts with `+`, or with `-` and why not.
+pub fn Driver.answer_shell(mut d: Driver, lines: Vec<str>) -> str needs { ts.Sys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Unix, std.sys.Net } {
+    let root = if lines.len() > 1 { lines[1].clone() } else { "" }
+    match lines[0] {
+        "@list" => {
+            let all = d.holdings()
+            let out = "+"
+            for i in 0..all.len() { out = "$out\n${all[i].root}\t${label_of(all, i)}\t${all[i].branch}\t${all[i].host}" }
+            out
+        }
+        "@attach" => match try d.attach(root) { .Ok(_) => "+", .Err(NotReady.Because(why)) => "-$why" }
+        "@detach" => {
+            // `last` lets a project that moves elsewhere take its window with it.
+            if lines.len() > 2 && lines[2] == "last" && d.store.state.root == root && d.others.is_empty_linear() { d.leaving = true; return "+" }
+            match try d.detach(root) { .Ok(_) => "+", .Err(NotReady.Because(why)) => "-$why" }
+        }
+        other => "-there is no $other"
+    }
+}
+
+// ---- The shell's side
+
+/// A window, by its socket, and the projects it has.
+pub struct OpenWindow { door: str, pub has: Vec<Held>, pub labels: Vec<str> }
+
+/// Reads what a window answers to `@list`.
+pub fn read_window(door: str, text: str) -> Option<OpenWindow> {
+    if !text.starts_with("+") { return .None }
+    let w = OpenWindow { door: door.clone(), has: [], labels: [] }
+    for row in text.split("\n") {
+        let f = row.split("\t")
+        if f.len() < 4 { continue }
+        w.has.push(Held { root: f[0].clone(), branch: f[2].clone(), host: f[3].clone() })
+        w.labels.push(f[1].clone())
+    }
+    .Some(w)
+}
+
+/// The projects that go by `name`, as (window, project): by path, by label, or by the folder's name.
+pub fn named(all: Vec<OpenWindow>, name: str) -> Vec<(u64, u64)> {
+    for how in 0..3 {
+        let out: Vec<(u64, u64)> = []
+        for w in 0..all.len() {
+            for p in 0..all[w].has.len() {
+                let root = all[w].has[p].root.clone()
+                if (how == 0 && root == name) || (how == 1 && all[w].labels[p] == name) || (how == 2 && base_name(root) == name) { out.push((w, p)) }
+            }
+        }
+        // A label can be the plain name of another's folder, so both of those count.
+        if how == 1 && out.len() == 1 && (try name.find(" ")).ok() is .None { continue }
+        if !out.is_empty() { return out }
+    }
+    []
+}
+
+/// The window that has `path`: the one whose project is the innermost around it.
+pub fn window_of(all: Vec<OpenWindow>, path: str) -> Option<u64> {
+    let roots: Vec<str> = []
+    let whose: Vec<u64> = []
+    for w in 0..all.len() { for h in all[w].has { roots.push(h.root.clone()); whose.push(w) } }
+    match home_among(roots, path) { .Some(i) => .Some(whose[i]), .None => .None }
+}
+
+/// Whether an answer is all there: it ends with an empty line, or is an older window's one letter.
+/// The end of the stream itself doesn't show: `readable` counts nothing then, as when there is nothing yet.
+priv fn is_whole(answer: str) -> bool { answer.ends_with("\n\n") || answer == "n" || answer == "y" }
+
+/// Says `lines` at a door and returns the whole answer.
+priv fn tell(door: str, lines: Vec<str>, patience: u64) -> Option<str> needs { std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    let .Some(fd) = (try std.sys.Unix.connect(door)).ok() else { return .None }
+    let answer = std.bytes.Bytes.new()
+    if (try std.sys.Net.send(fd, std.bytes.of_str("${std.text.join(lines, "\n")}\n\n"))) is .Ok(_) {
+        let until = std.sys.Clock.now() + patience
+        while std.sys.Clock.now() < until && !is_whole(std.text.from_utf8_lossy(answer.view_of())) {
+            if ((try std.sys.Net.readable(fd)).ok() ?? 0) > 0 { if ((try std.sys.Net.recv(fd, mut answer)).ok() ?? 0) == 0 { break } } else { std.sys.Clock.sleep(std.time.millis(2)) }
+        }
+    }
+    std.sys.Net.close_quiet(move fd)
+    let text = std.text.from_utf8_lossy(answer.view_of())
+    // Only its end comes off: a row can end in a tab, with nothing after it.
+    if !is_whole(text) { return .None }
+    .Some(if text.ends_with("\n\n") { text[0..text.len() - 2].clone() } else { text })
+}
+
+/// The open windows, the first opened first. Says so if one is too old to be asked.
+priv fn windows() -> Vec<OpenWindow> needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio } {
+    let list: Vec<(i64, str)> = []
+    for door in doors() { if stamp_of(door) is .Some(s) { list.push((s.mtime, door.clone())) } }
+    list.sort_by { a, b => a.0.cmp(b.0) }
+    let out: Vec<OpenWindow> = []
+    for (_, door) in list {
+        let .Some(text) = tell(door, ["@list"], 5_000_000_000) else {
+            // One that was killed left its door behind.
+            if (try std.sys.Unix.connect(door)) is .Ok(fd) { std.sys.Net.close_quiet(move fd); std.sys.Stdio.eprintln("ycode: a window doesn't answer, so it is left out") }
+            continue
+        }
+        match read_window(door, text) { .Some(w) => out.push(w), .None => std.sys.Stdio.eprintln("ycode: a window of an older ycode is open; close it and open it again to use it here") }
+    }
+    out
+}
+
+priv fn change_window(door: str, lines: Vec<str>) needs { std.sys.Unix, std.sys.Net, std.sys.Clock } fails { Lost } {
+    let .Some(text) = tell(door, lines, 60_000_000_000) else { fail Lost.Because("the window didn't answer") }
+    if !text.starts_with("+") { fail Lost.Because(if text.starts_with("-") { text[1..].clone() } else { "the window is of an older ycode" }) }
+}
+
+pub const PROJECTS_HELP: str = "ycode ls                        list the open windows and their projects
+ycode attach FOLDER...          add projects to this window, or HOST:FOLDER over SSH
+  --to PROJECT                  to the window that has PROJECT instead
+  --move                        take a project from the window that has it now
+ycode detach PROJECT...         take projects out of their window, by name or folder
+"
+
+priv fn list_windows() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio } {
+    let all = windows()
+    let rows: Vec<(str, str, str, str)> = [("WINDOW", "PROJECT", "BRANCH", "FOLDER")]
+    for w in 0..all.len() {
+        for p in 0..all[w].has.len() {
+            let h = all[w].has[p].clone()
+            rows.push(("${w + 1}", all[w].labels[p].clone(), if h.branch.is_empty() { "-" } else { h.branch.clone() }, h.root.clone()))
+        }
+    }
+    let wide: (u64, u64, u64) = (0, 0, 0)
+    for r in rows { wide = (greater(wide.0, r.0.len()), greater(wide.1, r.1.len()), greater(wide.2, r.2.len())) }
+    let pad: fn(str, u64) -> str = { t, n => "$t${std.text.repeat(" ", n + 2 - t.len())}" }
+    let out = ""
+    for r in rows { out = "$out${pad(r.0, wide.0)}${pad(r.1, wide.1)}${pad(r.2, wide.2)}${r.3}\n" }
+    let _ = try std.sys.Stdio.write_out(out)
+    0
+}
+
+/// `ycode ls`, `ycode attach` and `ycode detach`.
+pub fn projects_command(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    if args[0] == "ls" && args.len() == 1 { return list_windows() }
+    let names: Vec<str> = []
+    let to = ""
+    let moves = false
+    let i: u64 = 1
+    while i < args.len() {
+        if args[i] == "--to" && i + 1 < args.len() { to = args[i + 1].clone(); i += 1 } else if args[i] == "--move" { moves = true } else if args[i].starts_with("--") { names.clear(); break } else { names.push(args[i].clone()) }
+        i += 1
+    }
+    if names.is_empty() || args[0] == "ls" { let _ = try std.sys.Stdio.write_out(PROJECTS_HELP); return 2 }
+    let code: u8 = 0
+    for name in names {
+        let done = if args[0] == "attach" { try attach_one(name, to, moves) } else { try detach_one(name) }
+        if done is .Err(Lost.Because(why)) { std.sys.Stdio.eprintln("ycode: $why"); code = 1 }
+    }
+    code
+}
+
+/// The only project that goes by `name`.
+priv fn only_one(all: Vec<OpenWindow>, name: str) -> (u64, u64) needs { std.sys.Fs } fails { Lost } {
+    let found = named(all, name)
+    if found.is_empty() && (try std.sys.Fs.resolve(name)).ok() is .Some(path) { found = named(all, path) }
+    if found.is_empty() { fail Lost.Because("no window has a project $name; `ycode ls` lists them") }
+    if found.len() > 1 {
+        let list = ""
+        for (w, p) in found { list = "$list\n  ${all[w].has[p].root}" }
+        fail Lost.Because("$name matches ${found.len()} projects, say which:$list")
+    }
+    found[0]
+}
+
+priv fn attach_one(name: str, to: str, moves: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Lost } {
+    let all = windows()
+    if all.is_empty() { fail Lost.Because("no window to attach to; `ycode $name` opens one") }
+    // The window this was typed in: its terminals say which project they are of, and may have gone elsewhere since.
+    let own = std.sys.Env.var("YCODE_PROJECT") ?? ""
+    let cwd = (try std.sys.Fs.resolve(".")).ok() ?? "."
+    let dest: Option<u64> = if !to.is_empty() { .Some(only_one(all, to)?.0) } else { match window_of(all, own) { .Some(w) => .Some(w), .None => window_of(all, cwd) } }
+    if dest is .None && all.len() == 1 { dest = .Some(0) }
+    let .Some(w) = dest else { fail Lost.Because("${all.len()} windows are open; say which with --to PROJECT") }
+    let root = if !here(name) && far_place(name) is .Some(_) { far_root(name)? } else {
+        let .Some(path) = (try std.sys.Fs.resolve(name)).ok() else { fail Lost.Because("no folder at $name") }
+        let .Some(st) = (try std.sys.Fs.stat(path)).ok() else { fail Lost.Because("no folder at $name") }
+        if !(st.kind is .Dir) { fail Lost.Because("$name is a file; `ycode $name` opens it") }
+        path
+    }
+    let had = named(all, root)
+    if !had.is_empty() && all[had[0].0].has[had[0].1].root == root {
+        let from = had[0].0
+        if from == w { let _ = knock(root, 0, 0, false); std.sys.Stdio.eprintln("ycode: ${base_name(root)} is in this window already"); return }
+        if !moves { fail Lost.Because("${base_name(root)} is open in window ${from + 1}; --move brings it here") }
+        change_window(all[from].door, ["@detach", root.clone(), "last"])?
+        // A window that goes with its last project saves first.
+        let until = std.sys.Clock.now() + 10_000_000_000
+        while all[from].has.len() == 1 && here(all[from].door) && std.sys.Clock.now() < until { std.sys.Clock.sleep(std.time.millis(20)) }
+    }
+    change_window(all[w].door, ["@attach", root.clone()])?
+    let _ = try std.sys.Stdio.write_out("attached ${base_name(root)}\n")
+}
+
+priv fn detach_one(name: str) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { Lost } {
+    let all = windows()
+    let (w, p) = only_one(all, name)?
+    change_window(all[w].door, ["@detach", all[w].has[p].root.clone()])?
+    let _ = try std.sys.Stdio.write_out("detached ${all[w].labels[p]}\n")
+}

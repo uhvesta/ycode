@@ -23,12 +23,13 @@ pub fn State.term_corner(s: State, side: bool) -> (f32, f32) {
     if side { (left + s.editor_width() + 1.0, s.toolbar() + TERM_BAR) } else { (left, s.height - STATUS - s.low_room() + TERM_BAR) }
 }
 
+/// None goes up into the toolbar: there, macOS takes a drag as one of the window.
 priv fn State.seams(s: State) -> Vec<Seam> {
     let out: Vec<Seam> = []
     let left = if s.show_navigator { s.nav_width } else { 0.0 }
     let right = left + s.editor_width()
-    if s.show_navigator { out.push(Seam { edge: .Navigator, x: left, y: 0.0, long: s.height }) }
-    if s.show_inspector { out.push(Seam { edge: .Inspector, x: s.width - s.inspector_width, y: 0.0, long: s.height }) }
+    if s.show_navigator { out.push(Seam { edge: .Navigator, x: left, y: s.toolbar(), long: s.height - s.toolbar() }) }
+    if s.show_inspector { out.push(Seam { edge: .Inspector, x: s.width - s.inspector_width, y: s.toolbar(), long: s.height - s.toolbar() }) }
     if s.shows_terms(true) { out.push(Seam { edge: .Side, x: right, y: s.toolbar(), long: s.height - s.toolbar() }) }
     if !(s.low_tab() is .None) { out.push(Seam { edge: .Low, x: left, y: s.height - STATUS - s.low_room(), long: s.editor_width() }) }
     for side in [false, true] {

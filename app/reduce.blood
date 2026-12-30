@@ -169,6 +169,9 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             let to = if by < 0.0 { s.docs[i].across.saturating_sub(step) } else { s.docs[i].across + step }
             s.docs[i].across = lesser(to, (widest + 4).saturating_sub(s.columns()))
         }
+        .Branch(name) => s.branch = name
+        .ToProject(root) => fx.run(.ToProject(root))
+        .Peers(list) => { s.peers = move list; s.tree_scroll = clamp_scroll(s.tree_scroll, s.tree_height(), s.tree_room()); if s.palette is .Some(p) && p.mode is .Projects { refill(mut s) } }
         .ScrollTree(dy) => s.tree_scroll = clamp_scroll(s.tree_scroll + dy, s.tree_height(), s.tree_room())
         .ScrollConsole(dy) => s.console_scroll = clamp_scroll(s.console_scroll + dy, s.console.len().to_f32() * 17.0 + 12.0, s.console_room())
         .SelectTab(i) => {
@@ -1572,6 +1575,16 @@ priv fn refill(mut s: State) {
                 picks.push(Pick { title: "Rename “$old” to “$query”", detail: "Everywhere in the project", kind: .Text, matched: [], score: 0, does: .Rename(query.clone()) })
             }
         }
+        .Projects => {
+            let repo = ""
+            for p in s.peers {
+                if p.root.is_empty() { repo = p.label.clone(); continue }
+                let title = if p.under { "$repo  ${p.label}" } else { p.label.clone() }
+                let pill = if p.front { "In front" } else { p.says.clone() }
+                rank(mut picks, query, limit, mut more, Pick { title, detail: p.root.clone(), kind: .Target, matched: [], score: 0, does: .Project(p.root.clone()), pill })
+            }
+            if s.peers.is_empty() { rank(mut picks, query, limit, mut more, Pick { title: s.project.clone(), detail: "The only project here; `ycode attach FOLDER` in a terminal adds another", kind: .Target, matched: [], score: 0, does: .Project(s.root.clone()) }) }
+        }
         .TermName => picks.push(Pick { title: if query.trim().is_empty() { "Use the name its program gives" } else { "Name this terminal “$query”" }, detail: "", kind: .Text, matched: [], score: 0, does: .TermName(query.clone()) })
         .Refs(head) => {
             let at = if head { "Working Changes" } else { "" }
@@ -1633,6 +1646,7 @@ priv fn pick(mut s: State, mut fx: tca.Effect<Action, Request, Slot>) {
         .TermName(to) => name_term(mut s, to, mut fx)
         .Ref { name, head } => change(mut s.sheet) { mut p => if head { p.head = name.clone() } else { p.base = name.clone() } }
         .Resume(name) => fx.run(.TermResume(name))
+        .Project(root) => fx.run(.ToProject(root))
         .Rename(to) => if s.active < s.docs.len() { fx.run(.Rename { path: s.docs[s.active].path.clone(), at: s.docs[s.active].buffer.cursor, to }) }
         .DiffBase(base) => fx.send(.SetDiffBase(base))
         .Line { line, col } => {
@@ -2073,6 +2087,9 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request, Slot
         .Part(way) => { let _ = go_part(mut s, way) }
         .NextWindow => fx.run(.OtherWindow(true))
         .PrevWindow => fx.run(.OtherWindow(false))
+        .NextProject => if s.next_project(true) is .Some(root) { fx.run(.ToProject(root)) }
+        .PrevProject => if s.next_project(false) is .Some(root) { fx.run(.ToProject(root)) }
+        .Projects => summon(mut s, .Projects)
         .TogglePanel => toggle_panel(mut s, mut fx)
         .FullPanel => if s.low_tab() is .None { toggle_panel(mut s, mut fx); s.low_full = true } else { s.low_full = !s.low_full }
         .Problems => if s.low_tab() is .Some(.Problems) { hide_panel(mut s) } else { show_tab(mut s, .Problems, mut fx) }

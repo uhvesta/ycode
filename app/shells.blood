@@ -59,7 +59,7 @@ pub fn Driver.new_term(mut d: Driver, place: Dock, host: str, from: str) needs {
         spot.group = name.clone()
         while d.store.state.terms.find_index({ t => t.group == spot.group }) is .Some(_) { spot.group = "${spot.group}+" }
     }
-    let a = hold.About { name, cwd, group: d.store.state.root.clone(), note: note_of(spot), env: [hold.Setting { key: "YCODE_TERM", value: "1" }] }
+    let a = hold.About { name, cwd, group: d.store.state.root.clone(), note: note_of(spot), env: [hold.Setting { key: "YCODE_TERM", value: "1" }, hold.Setting { key: "YCODE_PROJECT", value: d.store.state.root.clone() }] }
     if !at.is_empty() {
         make_folders(d.far)
         a.args = remote_shell(d.far, at, a.name, if at == own { d.store.state.far_root.clone() } else { "" })

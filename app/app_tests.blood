@@ -2363,3 +2363,102 @@ test "gutter test and benchmark diamonds run, debug on Option-click, and update 
     assert st.state.docs[0].test_lenses[1].state == .Running
     assert st.next_request(0xFFFF_FFFF_FFFF) == .Some(.ExecuteCommand { command: "langserve.runBench", arguments_json: r#"["BenchmarkAdd"]"# })
 }
+
+test "projects of one name are told apart by machine, then by the nearest folder that differs" {
+    let all: Vec<Held> = [Held { root: "/w/loom" }, Held { root: "/o/loom" }, Held { root: "/far/box/src/loom", host: "box" }, Held { root: "/w/ember" }]
+    assert label_of(all, 0) == "loom (w)"
+    assert label_of(all, 1) == "loom (o)"
+    assert label_of(all, 2) == "loom on box"
+    assert label_of(all, 3) == "ember"
+    let deep: Vec<Held> = [Held { root: "/a/src/loom" }, Held { root: "/b/src/loom" }]
+    assert label_of(deep, 0) == "loom (a)" && label_of(deep, 1) == "loom (b)"
+}
+
+test "worktrees of a repository stand together under its name" {
+    let git = "/r/langserve/.git"
+    let rows = peers_of([Held { root: "/r/langserve", branch: "main", git: git.clone() }, Held { root: "/r/ycode", branch: "main", git: "/r/ycode/.git", front: true }, Held { root: "/r/langserve-go", branch: "work/go", git: git.clone() }, Held { root: "/r/langserve-fast0", git }])
+    let names: Vec<str> = []
+    for r in rows { names.push(r.label.clone()) }
+    assert names == ["langserve", "main", "work/go", "langserve-fast0", "ycode"]
+    assert rows[0].root.is_empty() && rows[2].under && rows[2].detail == "langserve-go" && rows[0].hue == rows[3].hue
+    assert !rows[4].under && rows[4].front && rows[4].hue != rows[0].hue
+}
+
+test "a file belongs to the innermost project around it" {
+    let roots: Vec<str> = ["/r/a", "/r/a/samples/b", "/r/ab"]
+    assert home_among(roots, "/r/a/x.go") == .Some(0)
+    assert home_among(roots, "/r/a/samples/b/x.go") == .Some(1)
+    assert home_among(roots, "/r/ab") == .Some(2)
+    assert home_among(roots, "/r/abc/x.go") is .None
+}
+
+test "next project goes round, and past the names of repositories" {
+    let s = sample()
+    assert s.next_project(true) is .None && s.peers_room() == 0.0
+    s.peers = [Peer { root: "", label: "r" }, Peer { root: "/a", label: "a", under: true }, Peer { root: "/b", label: "b", under: true, front: true }, Peer { root: "/c", label: "c" }]
+    assert s.next_project(true) == .Some("/c")
+    assert s.next_project(false) == .Some("/a")
+    s.peers[2].front = false
+    s.peers[3].front = true
+    assert s.next_project(true) == .Some("/a")
+}
+
+test "a long list of projects keeps the one in front in sight" {
+    let s = sample()
+    for i in 0..30 { s.peers.push(Peer { root: "/p$i", label: "p$i", front: i == 27 }) }
+    let (from, to) = s.peer_span()
+    assert to - from == 10 && from <= 27 && to > 27 && to <= 30
+    assert s.tree_room() < s.height - 300.0
+}
+
+test "a project in a window is named by folder, label or name, and all that match are found" {
+    let .Some(one) = read_window("1", "+\n/w/loom\tloom (w)\tmain\t\n/o/loom\tloom (o)\t\t") else { assert false; return }
+    let .Some(two) = read_window("2", "+\n/o/ember\tember\tmain\t") else { assert false; return }
+    assert read_window("3", "n") is .None
+    let all: Vec<OpenWindow> = [one, two]
+    assert named(all, "loom") == [(0, 0), (0, 1)]
+    assert named(all, "loom (o)") == [(0, 1)]
+    assert named(all, "/w/loom") == [(0, 0)]
+    assert named(all, "ember") == [(1, 0)]
+    assert named(all, "nothing").is_empty()
+    assert window_of(all, "/o/ember/src") == .Some(1) && window_of(all, "/o") is .None
+}
+
+test "no edge can be taken in the toolbar, where macOS drags the window" {
+    let s = sample()
+    s.show_inspector = true
+    let right = s.width - s.inspector_width
+    assert s.edge_pointer(s.nav_width, 20.0) is .None && s.edge_pointer(right, 20.0) is .None
+    assert s.edge_pointer(s.nav_width, TOOLBAR + 10.0) is .Some(.ResizeEW) && s.edge_pointer(right, TOOLBAR + 10.0) is .Some(.ResizeEW)
+}
+
+test "a window takes in projects, brings one in front, and lets them go" {
+    provide { ts.Sys, std.sys.Host } {
+        let ember = (try std.sys.Fs.resolve("samples/ember")).ok() ?? ""
+        let beacon = (try std.sys.Fs.resolve("samples/beacon")).ok() ?? ""
+        let .Ok(d) = try prepare(Options { project: ember.clone(), resources: "resources", snapshot: "x" }) else { assert false; return }
+        d.store.state.nav_width = 300.0
+        let alone = (try d.detach(ember)) is .Err(_)
+        let said = d.answer_shell(["@attach", beacon.clone(), "", ""])
+        // The one in front stays there.
+        let stayed = d.store.state.root == ember && d.store.state.peers.len() >= 2
+        let wrong = d.answer_shell(["@detach", "/nowhere", "", ""]).starts_with("-")
+        let home = d.home_of("$beacon/values.yaml")
+        d.send(.Command(.NextProject))
+        d.settle(std.sys.Clock.now())
+        let _ = d.tend(0)
+        let fronted = d.store.state.root == beacon && d.store.state.nav_width == 300.0 && d.holds(ember) && d.store.state.peers.len() >= 2
+        let list = d.answer_shell(["@list", "", ""])
+        // Taking the front one out puts the other there, alone again.
+        let left = d.answer_shell(["@detach", beacon.clone(), "", ""])
+        let back = d.store.state.root == ember && !d.holds(beacon) && d.store.state.peers.is_empty()
+        d.shut_down()
+        assert alone && said == "+" && stayed && wrong && home == .Some(beacon.clone())
+        assert fronted && list.contains("$ember\tember\t") && list.contains("$beacon\tbeacon\t")
+        assert left == "+" && back
+    }
+}
+
+test "a commit checked out without a branch isn't taken for one" {
+    assert is_bare_commit("38ffa13") && !is_bare_commit("main") && !is_bare_commit("feature") && !is_bare_commit("38ffa13a")
+}
