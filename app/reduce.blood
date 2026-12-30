@@ -1561,6 +1561,28 @@ priv fn request_workspace_symbols(s: State, mut fx: tca.Effect<Action, Request, 
     fx.debounce(.WorkspaceSymbols, SYNC_AFTER, .WorkspaceSymbols(q))
 }
 
+priv const MAX_SYMBOL_BIAS: i64 = 10
+
+/// Score adjustment by symbol kind in Open Quickly so files and type declarations outrank build targets.
+priv fn symbol_kind_bias(kind: Kind) -> i64 {
+    match kind {
+        .Struct | .Class | .Enum | .Protocol | .Type => 10
+        .Function | .Method | .Extension | .Module => 0
+        .Property | .Case | .Constant => -4
+        .Target => -40
+        _ => 0
+    }
+}
+
+priv fn is_build_path(path: str) -> bool {
+    let start: u64 = 0
+    for i in 0..path.len() {
+        if path.byte(i) == '/' { start = i + 1 }
+    }
+    let base = path[start..]
+    base == "BUILD" || base == "BUILD.bazel" || base.starts_with("BUILD.")
+}
+
 priv fn fill_workspace_symbols(s: State, sym_query: str, limit: u64, mut picks: Vec<Pick>, mut more: bool) {
     let root_prefix = "${s.root}/"
     if sym_query.is_empty() {
@@ -1579,8 +1601,9 @@ priv fn fill_workspace_symbols(s: State, sym_query: str, limit: u64, mut picks: 
     for sym in s.workspace_symbols {
         let rel = if sym.path.starts_with(root_prefix) { sym.path[root_prefix.len()..].clone() } else { sym.path.clone() }
         let detail = if !sym.fqn.is_empty() { sym.fqn.clone() } else if rel.is_empty() { "" } else { "$rel:${sym.at.line + 1}" }
+        let bias = if is_build_path(sym.path) { -40 } else { symbol_kind_bias(sym.kind) }
         rank_low(mut picks, low, limit, mut more, Pick {
-            title: sym.name.clone(), detail, kind: sym.kind, matched: [], score: 0,
+            title: sym.name.clone(), detail, kind: sym.kind, matched: [], score: bias,
             does: .Open { path: sym.path.clone(), at: .Some(sym.at) }, pill: sym.container.clone(),
         })
     }
@@ -1697,17 +1720,19 @@ priv fn refill(mut s: State) {
                 for ei in 0..s.entries.len() {
                     if s.entries[ei].is_dir { continue }
                     let .Some(sc) = fuzzy_score(low, s.entries[ei].name) else { continue }
-                    let total = sc + 6
+                    let total = sc + 14
                     if top.len() >= want && total <= top[top.len() - 1].0 { continue }
                     top.insert_top_k((total, true, ei), want, { a, b => a.0 > b.0 })
                 }
-                let floor: i64 = if top.len() >= want { top[top.len() - 1].0 } else { NO_SCORE }
+                let floor: i64 = if top.len() >= want { top[top.len() - 1].0 - MAX_SYMBOL_BIAS } else { NO_SCORE }
                 let scores = s.index.scores_above(low, floor)
                 for ri in 0..s.index.rows.len() {
-                    let sc = scores[s.index.rows[ri].name.to_u64()]
+                    let row = s.index.rows[ri]
+                    let sc = scores[row.name.to_u64()]
                     if sc == NO_SCORE { continue }
-                    if top.len() >= want && sc <= top[top.len() - 1].0 { continue }
-                    top.insert_top_k((sc, false, ri), want, { a, b => a.0 > b.0 })
+                    let total = sc + symbol_kind_bias(row.kind)
+                    if top.len() >= want && total <= top[top.len() - 1].0 { continue }
+                    top.insert_top_k((total, false, ri), want, { a, b => a.0 > b.0 })
                 }
                 if top.len() > limit {
                     more = true

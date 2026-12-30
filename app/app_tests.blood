@@ -3317,3 +3317,34 @@ test "multi-project workspace renders attached projects inline in the file explo
     send(mut st, .ToProject("/r/redeye"))
     assert st.next_request(0) == .Some(.ToProject("/r/redeye"))
 }
+
+test "Open Quickly ranks files and class types above BUILD target symbols" {
+    let st = opened("")
+    st.state.entries = [
+        Entry { path: "/demo/src/BazelJavaBuilder.java", name: "BazelJavaBuilder.java", depth: 1, is_dir: false },
+        Entry { path: "/demo/src/VanillaJavaBuilder.java", name: "VanillaJavaBuilder.java", depth: 1, is_dir: false },
+        Entry { path: "/demo/src/BUILD.bazel", name: "BUILD.bazel", depth: 1, is_dir: false },
+    ]
+    let b = Batch.new()
+    b.open("/demo/src/BUILD.bazel")
+    b.push("JavaBuilder", .Target, 10, 0)
+    b.push("BazelJavaBuilder", .Target, 20, 0)
+    b.open("/demo/src/BazelJavaBuilder.java")
+    b.push("BazelJavaBuilder", .Class, 5, 0)
+    st.state.index.take(b)
+    send(mut st, .WorkspaceSymbols {
+        query: "JavaBuilder",
+        items: [
+            WorkspaceSymbol { name: "JavaBuilder", container: "", fqn: "", kind: .Constant, path: "/demo/src/BUILD.bazel", at: Pos { line: 10, col: 0 } },
+            WorkspaceSymbol { name: "VanillaJavaBuilder", container: "", fqn: "com.example.VanillaJavaBuilder", kind: .Class, path: "/demo/src/VanillaJavaBuilder.java", at: Pos { line: 3, col: 0 } },
+        ],
+    })
+    send(mut st, .Command(.OpenQuickly))
+    send(mut st, .Text("JavaBuilder"))
+    let .Some(p) = st.state.palette else { assert false; return }
+    assert p.picks.len() >= 4
+    // Top 4 should be the two classes and two .java files, before any BUILD.bazel target.
+    for i in 0..4 {
+        assert !(p.picks[i].kind is .Target) && !p.picks[i].detail.contains("BUILD.bazel")
+    }
+}
