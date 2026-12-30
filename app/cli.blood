@@ -285,7 +285,8 @@ pub fn Driver.greet(mut d: Driver, door: Door, mut guests: Vec<Guest>, mut calls
     let i: u64 = 0
     while i < guests.len_linear() {
         if !guests[i].pending { i += 1; continue }
-        let eof = drain_door_fd(guests[i].fd, mut guests[i].said)
+        let fd = guests[i].fd
+        let eof = drain_door_fd(fd, mut guests[i].said)
         match classify_door_bytes(guests[i].said, eof, now >= guests[i].until) {
             .Incomplete => {
                 pending_count += 1
