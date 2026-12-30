@@ -1,0 +1,178 @@
+/// Pasting images and files from the clipboard into a terminal, locally or over SSH.
+namespace ycode
+
+/// Extensions accepted as pasted image files.
+priv const IMAGE_EXTS: [str; 5] = [".png", ".jpg", ".jpeg", ".gif", ".webp"]
+
+/// Maximum size of a single image uploaded over SSH (30 MB).
+pub const MOST_PASTE: u64 = 30_000_000
+
+priv fn ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        out.push_byte(if b >= 'A' && b <= 'Z' { b + 32 } else { b })
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Whether `path` ends with a known image extension (ASCII case-insensitive).
+pub fn is_image_path(path: str) -> bool {
+    let lower = ascii_lower(path.trim())
+    for ext in IMAGE_EXTS { if lower.ends_with(ext) && lower.len() > ext.len() { return true } }
+    false
+}
+
+/// The normalized lowercase image extension of `path` (including leading dot), defaulting to `.png`.
+pub fn image_ext_of(path: str) -> str {
+    let lower = ascii_lower(path.trim())
+    for ext in IMAGE_EXTS { if lower.ends_with(ext) { return ext.clone() } }
+    ".png"
+}
+
+/// Whether clipboard plain text looks like Finder's bare filename string for copied image file(s)
+/// (no path separators, every non-empty line ends in an image extension).
+pub fn looks_like_copied_image_names(text: str) -> bool {
+    let found = false
+    for line in text.split("\n") {
+        let t = line.trim()
+        if t.is_empty() { continue }
+        if t.contains("/") || t.contains("\\") { return false }
+        if !is_image_path(t) { return false }
+        found = true
+    }
+    found
+}
+
+/// Parses a `text/uri-list` payload (`file://...` lines) into local file paths.
+pub fn parse_uri_list(list: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in list.split("\n") {
+        let t = line.trim()
+        if t.starts_with("file://") {
+            let path = ""
+            std.enc.push_percent_decode_lossy(mut path, t[7..])
+            if !path.is_empty() { out.push(path) }
+        }
+    }
+    out
+}
+
+/// Whether `path` can be pasted into a terminal without quoting.
+priv fn plain_paste_path(path: str) -> bool {
+    if path.is_empty() { return false }
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+            || b == '/' || b == '.' || b == '-' || b == '_' || b == '+' || b == '@' || b == ':'
+        if !ok { return false }
+    }
+    true
+}
+
+/// Formats one or more file paths for bracketed paste into a terminal.
+pub fn format_paste_paths(paths: Vec<str>) -> str {
+    let parts: Vec<str> = []
+    for p in paths {
+        let t = p.trim()
+        if t.is_empty() { continue }
+        if plain_paste_path(t) { parts.push(t.clone()) } else { parts.push(shell_quoted(t)) }
+    }
+    std.text.join(parts, " ")
+}
+
+/// Remote temporary filename for a pasted image uploaded over SSH.
+pub fn remote_paste_name(ms: u64, index: u64, local_path: str) -> str {
+    "ycode-paste-$ms-$index${image_ext_of(local_path)}"
+}
+
+/// JXA script on macOS: returns copied file URLs (one per line) or writes PNG/TIFF image data to `argv[0]`.
+priv const MAC_CLIPBOARD_SCRIPT: [str; 20] = [
+    "function run(argv) {"
+    "  ObjC.import(\"AppKit\");"
+    "  const board = $$.NSPasteboard.generalPasteboard;"
+    "  const kinds = $$.NSArray.arrayWithObject($$.NSClassFromString(\"NSURL\"));"
+    "  const only = $$.NSDictionary.dictionaryWithObjectForKey(true, $$.NSPasteboardURLReadingFileURLsOnlyKey);"
+    "  const files = board.readObjectsForClassesOptions(kinds, only);"
+    "  if (!files.isNil() && files.count > 0) {"
+    "    const all = [];"
+    "    for (let i = 0; i < files.count; i++) all.push(ObjC.unwrap(files.objectAtIndex(i).path));"
+    "    return all.join(\"\\n\");"
+    "  }"
+    "  let data = board.dataForType(\"public.png\");"
+    "  if (data.isNil()) {"
+    "    const other = board.dataForType(\"public.tiff\");"
+    "    const image = $$.NSBitmapImageRep.imageRepWithData(other.isNil() ? $$.NSData.data : other);"
+    "    if (image.isNil()) return \"\";"
+    "    data = image.representationUsingTypeProperties(4, $$.NSDictionary.dictionary);"
+    "  }"
+    "  return data.writeToFileAtomically(argv[0], true) ? argv[0] : \"\";"
+    "}"
+]
+
+priv fn run_capture(args: Vec<str>) -> Option<std.bytes.Bytes> needs { std.sys.Process } {
+    let cmd = std.sys.argv_command(args)
+    match try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true }) {
+        .Err(_) => .None
+        .Ok(child) => {
+            let said = std.bytes.Bytes.new()
+            while (try child.read_stdout_some(mut said)) is .Ok(n) && n > 0 {}
+            let done = try std.sys.IoChild.close_exit(move child)
+            if done is .Ok(.Code { code: 0 }) && !said.is_empty() { .Some(said) } else { .None }
+        }
+    }
+}
+
+priv fn linux_clipboard_type(kind: str) -> Option<std.bytes.Bytes> needs { std.sys.Process } {
+    if run_capture(["wl-paste", "-n", "-t", kind.clone()]) is .Some(b) { return .Some(b) }
+    run_capture(["xclip", "-selection", "clipboard", "-t", kind.clone(), "-o"])
+}
+
+/// Reads copied file paths or image data from the OS clipboard, writing raw image data to a temp PNG.
+pub fn clipboard_files() -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let now_ms = (std.sys.Clock.wall().ns / 1_000_000).to_u64()
+    let tmp = std.sys.Env.var("TMPDIR") ?? "/tmp"
+    let dir = if tmp.ends_with("/") { tmp[0..tmp.len() - 1].clone() } else { tmp }
+    let to = "$dir/ycode-paste-$now_ms.png"
+    if std.os.macos() {
+        let script: Vec<str> = []
+        for l in MAC_CLIPBOARD_SCRIPT { script.push(l.clone()) }
+        let .Some(said) = run_capture(["osascript", "-l", "JavaScript", "-e", std.text.join(script, "\n"), to]) else { return [] }
+        let text = std.text.from_utf8_lossy(said.view_of())
+        let out: Vec<str> = []
+        for line in text.split("\n") {
+            let t = line.trim()
+            if !t.is_empty() { out.push(t.clone()) }
+        }
+        return out
+    }
+    if linux_clipboard_type("text/uri-list") is .Some(b) {
+        let all = parse_uri_list(std.text.from_utf8_lossy(b.view_of()))
+        if !all.is_empty() { return all }
+    }
+    let .Some(picture) = linux_clipboard_type("image/png") else { return [] }
+    if !picture.view_of().starts_with(b"\x89PNG") { return [] }
+    if (try std.sys.Fs.write_atomic(to, picture.view_of())).is_ok() { [to] } else { [] }
+}
+
+/// Resolves image file paths from the clipboard when pasting into a terminal.
+/// Fast-paths plain text pastes without spawning any subprocess.
+pub fn clipboard_images_for_term(plain: Option<str>) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let had_plain = match plain {
+        .Some(t) => !t.is_empty()
+        .None => false
+    }
+    if had_plain {
+        let text = plain ?? ""
+        if !looks_like_copied_image_names(text) { return [] }
+    }
+    let all = clipboard_files()
+    if all.is_empty() { return [] }
+    if had_plain {
+        // Only override plain text if the clipboard actually holds image file(s).
+        let images: Vec<str> = []
+        for p in all { if is_image_path(p) { images.push(p.clone()) } }
+        return images
+    }
+    all
+}

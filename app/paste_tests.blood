@@ -1,0 +1,55 @@
+namespace ycode
+
+test "image paste helpers recognize extensions, Finder names, and URI lists" {
+    assert is_image_path("/tmp/shot.png")
+    assert is_image_path("/tmp/PHOTO.JPEG")
+    assert is_image_path("a.webp")
+    assert !is_image_path(".png")
+    assert !is_image_path("/tmp/notes.txt")
+
+    assert image_ext_of("/tmp/PHOTO.JPG") == ".jpg"
+    assert image_ext_of("/tmp/noext") == ".png"
+
+    assert looks_like_copied_image_names("screenshot.png")
+    assert looks_like_copied_image_names("one.png\ntwo.webp\n")
+    assert !looks_like_copied_image_names("/tmp/screenshot.png")
+    assert !looks_like_copied_image_names("echo hello")
+    assert !looks_like_copied_image_names("")
+
+    let uris = parse_uri_list("file:///tmp/my%20shot.png\nfile:///var/a.jpg\nhttps://example.com/x.png\n")
+    assert uris == ["/tmp/my shot.png", "/var/a.jpg"]
+}
+
+test "format_paste_paths quotes spaces and keeps plain paths clean" {
+    assert format_paste_paths(["/tmp/ycode-paste-1.png"]) == "/tmp/ycode-paste-1.png"
+    assert format_paste_paths(["/tmp/my shot.png", "/tmp/a.jpg"]) == "'/tmp/my shot.png' /tmp/a.jpg"
+    assert remote_paste_name(12345, 0, "/Users/me/Shot.WEBP") == "ycode-paste-12345-0.webp"
+}
+
+test "selection_snapshot emits generic JSON for local and remote selections" {
+    let st = opened("alpha\nbeta gamma\ndelta")
+    // Nothing selected initially.
+    let (k0, j0) = selection_snapshot(st.state, "", 42, 1000)
+    assert k0.starts_with("none\t")
+    assert j0.contains("\"text\":\"\"")
+
+    // Select "beta gamma" on line 2 (1-based).
+    st.state.docs[0].buffer.place(Pos { line: 1, col: 0 }, false)
+    st.state.docs[0].buffer.place(Pos { line: 1, col: 10 }, true)
+    let (k1, j1) = selection_snapshot(st.state, "", 42, 2000)
+    assert !k1.starts_with("none\t")
+    assert j1.contains("\"ide\":\"ycode\"")
+    assert j1.contains("\"pid\":42")
+    assert j1.contains("\"file\":\"/demo/a.txt\"")
+    assert j1.contains("\"line\":2,\"col\":1,\"end_line\":2,\"end_col\":11")
+    assert j1.contains("\"text\":\"beta gamma\"")
+
+    // Remote project maps mirror path back to remote host/root/file.
+    st.state.far_host = "devbox"
+    st.state.far_root = "/srv/proj"
+    st.state.docs[0].path = "/far/devbox/srv/proj/src/lib.blood"
+    let (_, j2) = selection_snapshot(st.state, "/far", 42, 3000)
+    assert j2.contains("\"host\":\"devbox\"")
+    assert j2.contains("\"root\":\"/srv/proj\"")
+    assert j2.contains("\"file\":\"/srv/proj/src/lib.blood\"")
+}

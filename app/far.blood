@@ -614,7 +614,27 @@ pub fn connect(host: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fai
     if !(exit is .Some(e) && e == (.Code { code: 0 })) { fail Lost.Because("can't connect to $host") }
 }
 
-/// The helper: `follow HOST ROOT PID`, `send PATH` and `fetch HOST PATH`, run as `ycode far …`.
+/// Uploads local pasted image file(s) to a temporary path on `host` and returns their remote paths.
+pub fn paste_files(host: str, paths: Vec<str>) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Lost } {
+    if !is_host(host) { fail Lost.Because("can't paste to $host") }
+    let folder = far_folder()
+    let now_ms = (std.sys.Clock.wall().ns / 1_000_000).to_u64()
+    let out: Vec<str> = []
+    for i in 0..paths.len() {
+        let path = paths[i].clone()
+        let .Some(body) = (try std.sys.Fs.read(path)).ok() else { fail Lost.Because("can't read $path") }
+        if body.len() > MOST_PASTE { fail Lost.Because("$path is larger than 30 MB") }
+        let name = remote_paste_name(now_ms, i, path)
+        let script = "umask 077; d=\"$${TMPDIR:-/tmp}\"; f=\"$$d/$name\"; cat > \"$$f\" && printf '%s\\n' \"$$f\""
+        let got = over(folder, host, script, body.view_of())?
+        let remote = std.text.from_utf8_lossy(got.view_of()).trim().clone()
+        if remote.is_empty() { fail Lost.Because("$host: couldn't write $name") }
+        out.push(remote)
+    }
+    out
+}
+
+/// The helper: `follow HOST ROOT PID`, `send PATH`, `fetch HOST PATH`, and `paste HOST PATH...`, run as `ycode far …`.
 pub fn far_command(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     match try far_run(args) { .Ok(_) => 0, .Err(Lost.Because(why)) => { std.sys.Stdio.eprintln(why); 1 } }
 }
@@ -622,6 +642,12 @@ pub fn far_command(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sy
 priv fn far_run(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Lost } {
     if args.len() == 2 && args[0] == "send" { return send_copy(far_folder(), args[1])? }
     if args.len() == 3 && args[0] == "fetch" { std.sys.Stdio.eprintln(fetch_copy(args[1], args[2])?); return }
+    if args.len() >= 3 && args[0] == "paste" {
+        let files: Vec<str> = []
+        for i in 2..args.len() { files.push(args[i].clone()) }
+        for remote in paste_files(args[1], files)? { let _ = try std.sys.Stdio.write_out(std.bytes.of_str("$remote\n")) }
+        return
+    }
     if args.len() != 4 { fail Lost.Because("ycode far is for the editor's own use") }
     let m = Mirror.open(args[1], args[2])?
     let lost = false

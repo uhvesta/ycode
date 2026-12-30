@@ -180,7 +180,11 @@ priv fn carry_out(mut st: tca.Store<State, Action, Request, Slot>, mut c: Caller
         }
         "running" => { send(mut st, .VisitOver(c.name.clone())); return "{}" }
         "sync" => return sync_debug(mut st, mut c, v)?
-        _ => fail Lost.Because("there is no method $method; there is: hello, breakpoints, add, remove, clear, watch, stopped, running, sync, open, comments, comment, resolve")
+        "selection" => {
+            let (_, json) = selection_snapshot(st.state, "", 0, 0)
+            return json.trim().clone()
+        }
+        _ => fail Lost.Because("there is no method $method; there is: hello, breakpoints, add, remove, clear, watch, stopped, running, sync, open, comments, comment, resolve, selection")
     }
     breakpoints_json(st.state)
 }

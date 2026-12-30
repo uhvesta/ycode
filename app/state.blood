@@ -759,6 +759,7 @@ pub enum Action {
     /// Shows an old run's output again.
     ShowReport(u64)
     Pasted(str)
+    TermPaste { name: str, text: str }
     Printed(str)
     Ended { ok: bool, at: str }
     Server { lang: str, name: str }

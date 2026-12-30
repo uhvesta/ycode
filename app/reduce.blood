@@ -629,7 +629,10 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         .Pasted(text) => if s.paste_patch {
             s.paste_patch = false
             reduce(mut s, .Patch { name: "Clipboard", text }, mut fx)
+        } else if s.focus is .Terminal(_) {
+            if s.keyed_term() is .Some(i) { act(mut s, i, .Paste(text.clone()), mut fx) }
         } else { typed(mut s, text, mut fx) }
+        .TermPaste { name, text } => if s.term(name) is .Some(i) { act(mut s, i, .Paste(text.clone()), mut fx) }
         .Tick => ()
         .Printed(text) => {
             s.console.push(printable(text))

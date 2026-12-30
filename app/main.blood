@@ -230,6 +230,8 @@ pub struct Driver {
     priv debuggers: Vec<Debugger>
     priv plan: Option<Plan> = .None
     priv clip: Option<str> = .None
+    /// Last published generic IDE selection fingerprint.
+    priv sel_key: str = ""
     /// Files saved since the host last asked, for a host that embeds the editor.
     pub saved: Vec<str> = []
     /// Code the user asked the host about, as JSON events.
@@ -433,7 +435,7 @@ priv fn Driver.hear_git(mut d: Driver) -> bool needs { std.sys.Process } {
 pub struct Job { child: std.sys.IoChild, out: std.bytes.Bytes, what: JobKind }
 
 @derive(Eq, Show)
-pub enum JobKind { Diff(Source), Commit, Send(str), Window, Fetch { path: str, at: Option<ycode.Pos> }, Log(u64), Refs, Merge(u64), Show { path: str, of: Source } }
+pub enum JobKind { Diff(Source), Commit, Send(str), Window, Fetch { path: str, at: Option<ycode.Pos> }, TermPaste { name: str, host: str }, Log(u64), Refs, Merge(u64), Show { path: str, of: Source } }
 
 /// The tree with no files in it, which every repository knows.
 priv const NOTHING: str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
@@ -619,6 +621,15 @@ priv fn Driver.hear_jobs(mut d: Driver) -> bool needs { ts.Sys, std.sys.Clock, s
                 if !ok { d.store.state.show_console(); d.send(.Printed(said.trim())); continue }
                 if at is .Some(p) { d.send(.Keep(path.clone())); d.send(.OpenAt { path: path.clone(), at: p }) }
                 if (try std.sys.Fs.read_text(path)).ok() is .Some(text) { d.send(.Loaded { path: path.clone(), text }) } else { d.send(.Printed("can't read $path as text")) }
+            }
+            .TermPaste { name, host } => {
+                if !ok { d.store.state.show_console(); d.send(.Printed("paste to $host failed: ${said.trim()}")); continue }
+                let paths: Vec<str> = []
+                for line in said.split("\n") {
+                    let t = line.trim()
+                    if !t.is_empty() { paths.push(t.clone()) }
+                }
+                if !paths.is_empty() { d.send(.TermPaste { name, text: format_paste_paths(paths) }) }
             }
             .Refs => { let (names, now) = read_refs(if ok { said } else { "" }); d.send(.Refs { names, now }) }
             .Log(number) => if ok {
@@ -2158,6 +2169,7 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { std.sys.Stdio, ui.WindowHo
         }
         if !open || d.leaving {
             // Closing keeps the work, as Xcode does.
+            d.clear_selection_file()
             d.keep_work()
             return 0
         }
@@ -2193,9 +2205,30 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { std.sys.Stdio, ui.WindowHo
         d.clip = .None
         if d.want_paste {
             d.want_paste = false
-            if ui.engine.host_clipboard_read(host) is .Some(text) { d.send(.Pasted(text)) }
+            let plain = ui.engine.host_clipboard_read(host)
+            if d.store.state.focus is .Terminal(_) && d.store.state.keyed_term() is .Some(ti) {
+                let images = clipboard_images_for_term(plain.clone())
+                if !images.is_empty() {
+                    let term_name = d.store.state.terms[ti].name.clone()
+                    let term_host = d.store.state.terms[ti].host.clone()
+                    if term_host.is_empty() {
+                        d.send(.TermPaste { name: term_name, text: format_paste_paths(images) })
+                    } else {
+                        let args: Vec<str> = ["far", "paste", term_host.clone()]
+                        for p in images { args.push(p.clone()) }
+                        d.begin_job(.TermPaste { name: term_name, host: term_host }, std.sys.Command { args, ..std.sys.command(d.launcher[0]) })
+                    }
+                } else if plain is .Some(text) {
+                    d.send(.Pasted(text))
+                }
+            } else if plain is .Some(text) {
+                d.send(.Pasted(text))
+            }
         }
-        if d.store.rev != drawn { r.invalidate(.Main) }
+        if d.store.rev != drawn {
+            d.publish_selection()
+            r.invalidate(.Main)
+        }
     }
 }
 
