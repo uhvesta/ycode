@@ -762,6 +762,26 @@ pub fn target_heading(s: State, path: str, fragment: str) -> Option<u64> {
     .None
 }
 
+/// Resolves a Markdown file link target relative to `doc_path` and `s.root`, allowing
+/// existing or external paths outside `s.entries` while rejecting directory links.
+pub fn resolve_link_path(s: State, doc_path: str, file: str) -> Option<str> {
+    if file.is_empty() || file.ends_with("/") { return .None }
+    if file.starts_with("/") {
+        let direct = std.path.normalize_in(.Posix, file)
+        let rooted = std.path.normalize_in(.Posix, "${s.root}$file")
+        if s.entries.find_index({ e => e.path == rooted && !e.is_dir }) is .Some(_) || s.find_doc(rooted) is .Some(_) {
+            return .Some(rooted)
+        }
+        if s.entries.find_index({ e => e.path == rooted && e.is_dir }) is .Some(_) { return .None }
+        if s.entries.find_index({ e => e.path == direct && e.is_dir }) is .Some(_) { return .None }
+        return .Some(direct)
+    }
+    let folder = doc_path[0..(try doc_path.rfind("/")).ok() ?? 0].clone()
+    let path = std.path.normalize_in(.Posix, "$folder/$file")
+    if s.entries.find_index({ e => e.path == path && e.is_dir }) is .Some(_) { return .None }
+    .Some(path)
+}
+
 /// Follows a link on the page: to the web, to a file, or to a heading here.
 pub fn follow_link(mut s: State, link: str, mut fx: tca.Effect<Action, Request, Slot>) {
     let i = s.active
@@ -777,24 +797,19 @@ pub fn follow_link(mut s: State, link: str, mut fx: tca.Effect<Action, Request, 
     }
     if link.contains("://") { return }
     let (file, fragment) = split_link(link)
-    if file.is_empty() { return }
-    let folder = s.docs[i].path[0..(try s.docs[i].path.rfind("/")).ok() ?? 0].clone()
-    let path = if file.starts_with("/") { "${s.root}$file" } else { "$folder/$file" }
-    path = std.path.normalize_in(.Posix, path)
-    if s.entries.find_index({ e => e.path == path && !e.is_dir }) is .Some(_) || s.find_doc(path) is .Some(_) {
-        let target: Option<Pos> = if fragment.is_empty() {
-            .None
-        } else {
-            match target_heading(s, path, fragment) {
-                .Some(line) => .Some(Pos { line, col: 0 })
-                .None => .None
-            }
+    let .Some(path) = resolve_link_path(s, s.docs[i].path, file) else { return }
+    let target: Option<Pos> = if fragment.is_empty() {
+        .None
+    } else {
+        match target_heading(s, path, fragment) {
+            .Some(line) => .Some(Pos { line, col: 0 })
+            .None => .None
         }
-        remember(mut s)
-        open(mut s, path.clone(), target, mut fx)
-        if target is .Some(pos) && s.find_doc(path) is .Some(j) && s.docs[j].page is .Some(_) {
-            change(mut s.docs[j].page) { mut p => p.seek = .Some(pos.line) }
-        }
+    }
+    remember(mut s)
+    open(mut s, path.clone(), target, mut fx)
+    if target is .Some(pos) && s.find_doc(path) is .Some(j) && s.docs[j].page is .Some(_) {
+        change(mut s.docs[j].page) { mut p => p.seek = .Some(pos.line) }
     }
 }
 

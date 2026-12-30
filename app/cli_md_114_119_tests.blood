@@ -139,3 +139,127 @@ test "bug 119: follow_link on guide.md#setup resolves indexed heading and lands 
     assert st.state.docs[st.state.active].path == "/demo/guide.md"
     assert st.state.docs[st.state.active].buffer.cursor.line == 4
 }
+
+test "bug 24: resolve_link_path and follow_link open Markdown links outside indexed s.entries" {
+    let st = tca.Store.new<State, Action, Request, Slot>(md_sample())
+    st.state.entries = [
+        Entry { path: "/demo/docs", name: "docs", is_dir: true, depth: 0 },
+        Entry { path: "/demo/docs/README.md", name: "README.md", is_dir: false, depth: 1 },
+        Entry { path: "/demo/docs/guide.md", name: "guide.md", is_dir: false, depth: 1 },
+    ]
+
+    // Repo-root-relative link resolves inside s.root when present in s.entries.
+    assert resolve_link_path(st.state, "/demo/docs/README.md", "/docs/guide.md") == .Some("/demo/docs/guide.md")
+    // Relative parent-dir link outside s.root resolves cleanly.
+    assert resolve_link_path(st.state, "/demo/docs/README.md", "../../outside/notes.md") == .Some("/outside/notes.md")
+    // Absolute filesystem link outside s.root resolves directly instead of being prefixed with s.root.
+    assert resolve_link_path(st.state, "/demo/docs/README.md", "/abs/path/doc.md") == .Some("/abs/path/doc.md")
+    // Directory links are rejected.
+    assert resolve_link_path(st.state, "/demo/docs/README.md", "/docs") is .None
+    assert resolve_link_path(st.state, "/demo/docs/README.md", "sub/") is .None
+
+    send(mut st, .OpenAt { path: "/demo/docs/README.md", at: Pos {} })
+    while st.next_request(0) is .Some(_) {}
+    send(mut st, .Loaded { path: "/demo/docs/README.md", text: "# README\n\n[Notes](../../outside/notes.md)\n[Abs](/abs/path/doc.md)\n" })
+    while st.next_request(0) is .Some(_) {}
+    send(mut st, .Command(.Page))
+    assert st.state.on_page()
+
+    // Clicking a parent-dir link outside s.entries emits Request.Load for the resolved external path.
+    click_page_link(mut st, "../../outside/notes.md")
+    assert st.next_request(0) == .Some(.Load("/outside/notes.md"))
+
+    // Clicking an absolute external link emits Request.Load for the absolute path.
+    click_page_link(mut st, "/abs/path/doc.md")
+    assert st.next_request(0) == .Some(.Load("/abs/path/doc.md"))
+
+    // Clicking a directory link emits no Load request.
+    click_page_link(mut st, "/docs")
+    assert st.next_request(0) is .None
+}
+
+test "bug 26: classify_door_bytes handles incremental, API, EOF, timeout, and oversized buffers" {
+    let buf = std.bytes.Bytes.new()
+    assert classify_door_bytes(buf, false, false) == .Incomplete
+    assert classify_door_bytes(buf, true, false) == .Drop
+    assert classify_door_bytes(buf, false, true) == .Drop
+
+    // Partial request stays Incomplete across ticks until \n\n arrives.
+    buf.push_str("/proj/a.txt\n1\n0\n")
+    assert classify_door_bytes(buf, false, false) == .Incomplete
+    assert classify_door_bytes(buf, true, false) == .Drop
+    assert classify_door_bytes(buf, false, true) == .Drop
+
+    buf.push_str("go\n\n")
+    assert classify_door_bytes(buf, false, false) == .Ready
+    // Complete data arriving right at EOF or timeout is still accepted.
+    assert classify_door_bytes(buf, true, false) == .Ready
+    assert classify_door_bytes(buf, false, true) == .Ready
+
+    // JSON API connection is classified immediately on leading '{'.
+    let api_buf = std.bytes.Bytes.new()
+    api_buf.push_str("{\"id\":0")
+    assert classify_door_bytes(api_buf, false, false) == .Api
+
+    // Oversized incomplete buffer is dropped.
+    let big = std.bytes.Bytes.new()
+    let chunk = std.text.repeat("a", 1024)
+    for _ in 0..65 { big.push_str(chunk) }
+    assert classify_door_bytes(big, false, false) == .Drop
+}
+
+test "bug 26: drain_door_fd never blocks on multiple incomplete clients and resumes when rest arrives" {
+    provide { std.sys.Host } {
+        let sock = "/tmp/ycode_door_bug26_${std.sys.Process.pid()}.sock"
+        let _ = try std.sys.Fs.remove(sock)
+        let .Some(listener) = (try std.sys.Unix.listen_with_mode(sock, 8, 0o600)).ok() else { assert false; return }
+        let _ = try std.sys.Net.set_nonblocking(listener, true)
+        defer {
+            std.sys.Net.close_quiet(move listener)
+            let _ = try std.sys.Fs.remove(sock)
+        }
+
+        // Connect 4 clients that each send only a partial request (no \n\n).
+        let clients: Vec<std.os.Fd> = Vec.new_linear()
+        let servers: Vec<std.os.Fd> = Vec.new_linear()
+        let bufs: Vec<std.bytes.Bytes> = []
+        defer {
+            for c in move clients { std.sys.Net.close_quiet(move c) }
+            for s in move servers { std.sys.Net.close_quiet(move s) }
+        }
+
+        for k in 0..4 {
+            let .Some(c) = (try std.sys.Unix.connect(sock)).ok() else { assert false; return }
+            if k % 2 == 0 {
+                let _ = try std.sys.Net.send(c, std.bytes.of_str("/proj/file_$k.md\n"))
+            }
+            clients.push_linear(move c)
+        }
+
+        let started = std.sys.Clock.now()
+        while move (try std.sys.Net.accept_nonblocking(listener)).ok() is .Some(s) {
+            let _ = try std.sys.Net.set_nonblocking(s, true)
+            let b = std.bytes.Bytes.new()
+            let eof = drain_door_fd(s, mut b)
+            assert !eof
+            assert classify_door_bytes(b, eof, false) == .Incomplete
+            servers.push_linear(move s)
+            bufs.push(move b)
+        }
+        let elapsed_ns = std.sys.Clock.now() - started
+        assert servers.len_linear() == 4
+        // Must complete non-blockingly in well under 50ms (previously 4 * 100ms = 400ms).
+        assert elapsed_ns < 50_000_000
+
+        // Finish client 0's request on a later tick and verify incremental accumulation succeeds.
+        let _ = try std.sys.Net.send(clients[0], std.bytes.of_str("1\n0\ngo\n\n"))
+        let ready = false
+        for _ in 0..20 {
+            let eof = drain_door_fd(servers[0], mut bufs[0])
+            if classify_door_bytes(bufs[0], eof, false) == .Ready { ready = true; break }
+            std.sys.Clock.sleep(std.time.millis(1))
+        }
+        assert ready
+        assert std.text.from_utf8_lossy(bufs[0].view_of()) == "/proj/file_0.md\n1\n0\ngo\n\n"
+    }
+}
