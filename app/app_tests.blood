@@ -33,10 +33,13 @@ test "closing an edited tab saves it" {
     send(mut st, .Text("x"))
     while st.next_request(0xFFFF_FFFF_FFFF) is .Some(_) {}
     send(mut st, .Command(.CloseTab))
-    assert st.state.docs.is_empty()
+    assert st.state.docs.len() == 1 && st.state.docs[0].closing
     let saved = ""
-    while st.next_request(0xFFFF_FFFF_FFFF) is .Some(r) { if r is .Save { text, .. } { saved = text.clone() } }
+    let saved_rev: u64 = 0
+    while st.next_request(0xFFFF_FFFF_FFFF) is .Some(r) { if r is .Save { text, rev, .. } { saved = text.clone(); saved_rev = rev } }
     assert saved == "xone"
+    send(mut st, .Saved { path: "/demo/a.txt", rev: saved_rev })
+    assert st.state.docs.is_empty()
 }
 
 test "find counts every match and wraps round" {
@@ -2738,4 +2741,182 @@ test "DAP setBreakpoints reply marks unverified breakpoints and reflects line ad
     // 3. Ending the debug session clears unverified markers.
     send(mut st, .Ended { ok: true, at: "" })
     assert st.state.docs[0].unverified.is_empty()
+}
+
+test "bug 41: DiskChanged updates buffer in Markdown page mode and while call graph is open" {
+    // 1. Markdown file shown as a page receives external DiskChanged edits.
+    let st = opened("# Old\n\nhello\n")
+    st.state.langs = (try parse_languages("[{\"id\":\"markdown\",\"name\":\"Markdown\",\"extensions\":[\"md\"],\"prose\":true}]")).ok() ?? []
+    st.state.docs[0].lang = .Some(0)
+    send(mut st, .Command(.Page))
+    assert st.state.on_page()
+    send(mut st, .DiskChanged { path: "/demo/a.txt", text: "# New\n\nupdated by agent\n" })
+    assert st.state.docs[0].buffer.text() == "# New\n\nupdated by agent\n"
+    assert st.state.on_page()
+
+    // 2. Any open file receives DiskChanged edits while the call graph is open.
+    let st2 = opened("fn a() {}\n")
+    st2.state.graph = .Some(Graph { path: "/demo/a.txt", rev: 0 })
+    assert st2.state.graph is .Some(_)
+    send(mut st2, .DiskChanged { path: "/demo/a.txt", text: "fn a() { updated() }\n" })
+    assert st2.state.docs[0].buffer.text() == "fn a() { updated() }\n"
+}
+
+test "bug 42: failed save while closing dirty tab keeps tab open and preserves edits" {
+    let st = opened("one")
+    send(mut st, .Text("edited "))
+    assert st.state.docs[0].buffer.text() == "edited one"
+    while st.next_request(0xFFFF_FFFF_FFFF) is .Some(_) {}
+
+    // Close emits Save and defers removal until Saved arrives.
+    send(mut st, .Command(.CloseTab))
+    assert st.state.docs.len() == 1 && st.state.docs[0].closing
+    let save_rev: u64 = 0
+    while st.next_request(0xFFFF_FFFF_FFFF) is .Some(r) {
+        if r is .Save { rev, .. } { save_rev = rev }
+    }
+    assert save_rev > 0
+
+    // SaveFailed clears closing, keeps edits intact, and sets an error notice.
+    send(mut st, .SaveFailed { path: "/demo/a.txt", reason: "permission denied" })
+    assert st.state.docs.len() == 1
+    assert !st.state.docs[0].closing
+    assert st.state.docs[0].buffer.text() == "edited one"
+    assert st.state.notice.contains("permission denied")
+
+    // Retrying close and receiving Saved removes the tab cleanly.
+    send(mut st, .Command(.CloseTab))
+    assert st.state.docs.len() == 1 && st.state.docs[0].closing
+    send(mut st, .Saved { path: "/demo/a.txt", rev: save_rev })
+    assert st.state.docs.is_empty()
+}
+
+test "bug 43: shift_line_by_diff and DiskChanged shift breakpoints and remarks by actual diff" {
+    let old_lines: Vec<str> = ["a", "b", "c", "d", "e"]
+    let inserted_top: Vec<str> = ["x1", "x2", "a", "b", "c", "d", "e"]
+    assert shift_line_by_diff(old_lines, inserted_top, 0) == 2
+    assert shift_line_by_diff(old_lines, inserted_top, 3) == 5
+
+    let inserted_mid: Vec<str> = ["a", "b", "x1", "x2", "c", "d", "e"]
+    assert shift_line_by_diff(old_lines, inserted_mid, 1) == 1
+    assert shift_line_by_diff(old_lines, inserted_mid, 2) == 4
+    assert shift_line_by_diff(old_lines, inserted_mid, 4) == 6
+
+    let deleted_mid: Vec<str> = ["a", "d", "e"]
+    assert shift_line_by_diff(old_lines, deleted_mid, 0) == 0
+    assert shift_line_by_diff(old_lines, deleted_mid, 3) == 1
+    assert shift_line_by_diff(old_lines, deleted_mid, 4) == 2
+
+    // Caret sits on line 4 (bottom), but DiskChanged inserts 2 lines at the top:
+    // breakpoints and remarks at lines 1 and 3 must shift down by 2 to lines 3 and 5!
+    let st = opened("a\nb\nc\nd\ne")
+    st.state.docs[0].buffer.place(Pos { line: 4, col: 0 }, false)
+    st.state.docs[0].breakpoints = [1, 3]
+    st.state.remarks.push(Remark { path: "/demo/a.txt", line: 3, count: 2, text: "check c-d" })
+    send(mut st, .DiskChanged { path: "/demo/a.txt", text: "x1\nx2\na\nb\nc\nd\ne" })
+    assert st.state.docs[0].breakpoints == [3, 5]
+    assert st.state.remarks[0].line == 5 && st.state.remarks[0].count == 2
+}
+
+test "bug 44: review draft survives switching files, hunks, closing review, and Split/Unified toggle" {
+    let diff = "--- a/a.go\n+++ b/a.go\n@@ -1,3 +1,4 @@\n one\n+added_a\n two\n three\n--- a/b.go\n+++ b/b.go\n@@ -1,2 +1,3 @@\n alpha\n+added_b\n beta\n"
+    let st = tca.Store.new<State, Action, Request, Slot>(sample())
+    send(mut st, .Patch { name: "multi.patch", text: diff })
+    send(mut st, .ReviewFile(0))
+    // Start a draft on a.go's added line.
+    send(mut st, .Text("c"))
+    send(mut st, .Text("half written"))
+    let draft_now: Option<str> = match st.state.review { .Some(r) => r.draft.clone(), .None => .None }
+    assert draft_now == .Some("half written")
+
+    // Toggle Split <-> Unified: draft and its anchor survive.
+    send(mut st, .ReviewSplit(true))
+    assert (match st.state.review { .Some(r) => r.draft == .Some("half written") && r.draft_at is .Some(_), .None => false })
+    send(mut st, .ReviewSplit(false))
+    assert (match st.state.review { .Some(r) => r.draft == .Some("half written") && r.draft_at is .Some(_), .None => false })
+
+    // Switch to another file and back: draft is parked and restored!
+    send(mut st, .ReviewFile(1))
+    assert (match st.state.review { .Some(r) => r.file == 1 && r.saved_drafts.len() == 1, .None => false })
+    send(mut st, .ReviewFile(0))
+    assert (match st.state.review { .Some(r) => r.file == 0 && r.draft == .Some("half written"), .None => false })
+
+    // Close the review with 0 submitted notes: review is preserved because of the draft!
+    send(mut st, .Command(.CloseTab))
+    assert !st.state.reviewing
+    assert (match st.state.review { .Some(r) => r.draft == .Some("half written"), .None => false })
+}
+
+test "bug 45: review comment stays anchored after refresh or next-change while writing" {
+    let diff = "--- a/a.go\n+++ b/a.go\n@@ -1,3 +1,4 @@\n one\n+first_change\n two\n three\n@@ -10,2 +11,3 @@\n ten\n+second_change\n eleven\n"
+    let st = tca.Store.new<State, Action, Request, Slot>(sample())
+    send(mut st, .Patch { name: "two.patch", text: diff })
+    // Start drafting on first_change (line 2).
+    send(mut st, .Text("c"))
+    send(mut st, .Text("on first"))
+
+    // Jump to the next change while writing: draft anchor must still point to line 2 (first_change).
+    send(mut st, .Command(.NextIssue))
+    send(mut st, .Command(.Submit))
+    let note1 = match st.state.review { .Some(r) => r.notes[0].clone(), .None => Note { path: "", line: 0, quoted: "", text: "", old_side: false } }
+    assert note1.line == 2 && note1.quoted == "first_change" && note1.text == "on first"
+
+    // Start another draft on second_change (line 12), then refresh with 2 lines inserted above it.
+    send(mut st, .Text("c"))
+    send(mut st, .Text("on second"))
+    let refreshed = "--- a/a.go\n+++ b/a.go\n@@ -1,3 +1,6 @@\n one\n+pad1\n+pad2\n+first_change\n two\n three\n@@ -10,2 +13,3 @@\n ten\n+second_change\n eleven\n"
+    send(mut st, .Patch { name: "two.patch", text: refreshed })
+    send(mut st, .Command(.Submit))
+    let note2 = match st.state.review { .Some(r) => r.notes[1].clone(), .None => Note { path: "", line: 0, quoted: "", text: "", old_side: false } }
+    assert note2.line == 14 && note2.quoted == "second_change" && note2.text == "on second"
+}
+
+test "bug 46: remarks_json persists unfinished drafts and updated line numbers without Cmd+S" {
+    let st = opened("one\ntwo\nthree\nfour")
+    // Add a remark on line 2 ("three"), then insert a line at the top without Cmd+S.
+    st.state.remarks.push(Remark { path: "/demo/a.txt", line: 2, count: 1, text: "existing" })
+    st.state.docs[0].buffer.place(Pos { line: 0, col: 0 }, false)
+    send(mut st, .Text("\n"))
+    assert st.state.remarks[0].line == 3
+
+    // Also start an unfinished draft on line 1 without submitting it.
+    st.state.docs[0].buffer.place(Pos { line: 1, col: 0 }, false)
+    send(mut st, .Command(.Remark))
+    send(mut st, .Text("wip note"))
+
+    // remarks_json includes both the shifted remark (line 3) and the unfinished draft (line 1).
+    let restored = remarks_from(remarks_json(st.state))
+    assert restored.len() == 2
+    assert restored[0].line == 1 && restored[0].text == "wip note"
+    assert restored[1].line == 3 && restored[1].text == "existing"
+
+    // Saving the doc emits KeepRemarks so remarks stay in sync on disk.
+    while st.next_request(0xFFFF_FFFF_FFFF) is .Some(_) {}
+    send(mut st, .Saved { path: "/demo/a.txt", rev: st.state.docs[0].buffer.rev })
+    let kept = false
+    while st.next_request(0xFFFF_FFFF_FFFF) is .Some(r) {
+        if r is .KeepRemarks { kept = true }
+    }
+    assert kept
+}
+
+test "bug 47: multi-line remark adjusts span when lines are inserted or deleted inside it" {
+    let st = opened("l0\nl1\nl2\nl3\nl4\nl5")
+    // Multi-line comment covering lines 1..=3 (line=3, count=3).
+    st.state.remarks.push(Remark { path: "/demo/a.txt", line: 3, count: 3, text: "span" })
+
+    // Insert a newline at the end of line 1 (inside the span): span grows to 1..=4 (line=4, count=4).
+    st.state.docs[0].buffer.place(Pos { line: 1, col: 2 }, false)
+    send(mut st, .Text("\n"))
+    assert st.state.remarks[0].line == 4 && st.state.remarks[0].count == 4
+
+    // Delete that empty line 2 (inside the span): span shrinks back to 1..=3 (line=3, count=3).
+    st.state.docs[0].buffer.place(Pos { line: 2, col: 0 }, false)
+    send(mut st, .Command(.Delete(.Left)))
+    assert st.state.remarks[0].line == 3 && st.state.remarks[0].count == 3
+
+    // Insert a line after the span (line 4): span stays 1..=3.
+    st.state.docs[0].buffer.place(Pos { line: 4, col: 2 }, false)
+    send(mut st, .Text("\n"))
+    assert st.state.remarks[0].line == 3 && st.state.remarks[0].count == 3
 }

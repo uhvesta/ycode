@@ -37,6 +37,8 @@ priv fn take_review(mut s: State, move source: Source, move files: Vec<FileDiff>
             if same { r.file = r.files.find_index({ x => x.path == o.files[o.file].path }) ?? 0 }
             if !(r.source is .Pull(_)) { r.notes = o.notes.clone() }
             r.draft = o.draft.clone()
+            r.draft_at = o.draft_at.clone()
+            r.saved_drafts = o.saved_drafts.clone()
             r.about = o.about.clone()
             if same { r.pick = o.pick }
             r.reply = o.reply
@@ -80,7 +82,18 @@ priv fn show_alone(mut s: State, f: u64, mut fx: tca.Effect<Action, Request, Slo
     let n = match s.review { .Some(r) => r.files.len(), .None => 0 }
     if f >= n { regrow(mut s); return }
     drop_cards(mut s)
-    rework(mut s) { mut r => r.draft = .None; r.reply = .None; r.pick = .None; r.file = f; r.at = 0; r.scroll = 0.0 }
+    rework(mut s) { mut r =>
+        if r.file == f {
+            if r.draft is .Some(d) && d.trim().is_empty() { r.draft = .None; r.draft_at = .None; r.reply = .None }
+        } else {
+            r.park_draft()
+            r.file = f
+            r.restore_draft_for(r.files[f].path.clone())
+        }
+        r.pick = .None
+        r.at = 0
+        r.scroll = 0.0
+    }
     rework(mut s) { mut r => first_change(mut r) }
     fx.run(.WholeFile(f))
     regrow(mut s)
@@ -194,7 +207,17 @@ priv fn review_typed(mut s: State, text: str, mut fx: tca.Effect<Action, Request
         return
     } else if text == "j" || text == "k" {
         change(mut s.review) { mut r => r.step(text == "j") }
-    } else if text == "s" { rework(mut s) { mut r => r.split = !r.split; r.pick = .None; r.settle_side() } } else if text == "v" {
+    } else if text == "s" {
+        let lh = s.line_height()
+        rework(mut s) { mut r =>
+            let at = r.anchor()
+            r.split = !r.split
+            r.pick = .None
+            r.place(lh)
+            r.return_to(at)
+            r.settle_side()
+        }
+    } else if text == "v" {
         mark_viewed(mut s, mut fx)
         return
     } else if text == "]" || text == "[" {
@@ -220,7 +243,23 @@ priv fn mark_viewed(mut s: State, mut fx: tca.Effect<Action, Request, Slot>) {
 /// Starts an answer to a comment, under it.
 priv fn answer_here(mut s: State, id: u64) {
     s.focus = .Editor
-    rework(mut s) { mut r => r.reply = .Some(id); r.draft = .Some("") }
+    rework(mut s) { mut r =>
+        r.park_draft()
+        let path = ""
+        let old_side = false
+        let line: u64 = 0
+        for n in r.notes {
+            if n.id == id { path = n.path.clone(); old_side = n.old_side; line = n.line; break }
+        }
+        let existing = ""
+        if r.saved_drafts.find_index({ x => x.0.reply == .Some(id) }) is .Some(k) {
+            existing = r.saved_drafts[k].1.clone()
+            let _ = try r.saved_drafts.remove(k)
+        }
+        r.reply = .Some(id)
+        r.draft = .Some(existing)
+        r.draft_at = .Some(DraftAnchor { path, old_side, line, reply: .Some(id) })
+    }
     // The card may end below what is on show.
     let h = s.editor_height()
     change(mut s.review) { mut r =>
@@ -237,13 +276,22 @@ priv fn finish_draft(mut s: State, keep: bool, mut fx: tca.Effect<Action, Reques
     rework(mut s) { mut r =>
         let text = match r.draft { .Some(d) => d.trim().clone(), .None => "" }
         let to = r.reply
+        let anchor = r.draft_at.clone()
         r.draft = .None
+        r.draft_at = .None
         r.reply = .None
         if !keep || text.is_empty() { return }
         if to is .Some(id) { answer = .Some((id, text)); return }
+        if anchor is .Some(a) {
+            made = .Some(Note { path: a.path, old_side: a.old_side, line: a.line, quoted: a.quoted, text, about: a.about })
+            r.about = ""
+            r.pick = .None
+            return
+        }
         let .Some((f, i, old_side)) = r.selected() else { return }
         let row = r.rows(f)[i].clone()
         made = .Some(Note { path: r.files[f].path.clone(), old_side, line: if old_side { row.old } else { row.new }, quoted: row.text, text, about: r.about.clone() })
+        r.about = ""
         r.pick = .None
     }
     if s.pull_number() is .Some(n) {
@@ -286,7 +334,7 @@ priv fn press_down(mut s: State, x: f32, y: f32, clicks: u32, how: Click, mut fx
     if on_line && s.review is .Some(r) && r.draft is .Some(d) && d.trim().is_empty() {
         let at = r.band_at(y + r.scroll)
         let above = match r.placed.find_index({ p => p.what is .Draft }) { .Some(k) if k < at => r.placed[k].h, _ => 0.0 }
-        rework(mut s) { mut r => r.draft = .None; r.reply = .None; r.scroll = r.scroll - above }
+        rework(mut s) { mut r => r.draft = .None; r.draft_at = .None; r.reply = .None; r.scroll = r.scroll - above }
     }
     s.about = s.seen_at(x, y)
     let half = ((s.editor_width() - STRIP) * 0.5).round()
@@ -387,8 +435,8 @@ pub const STRIP: f32 = 13.0
 priv fn close_review(mut s: State) {
     s.reviewing = false
     if s.focus is .Talk { s.focus = .Editor }
-    // Comments are kept for when it opens again; without any, nothing is lost.
-    if s.review is .Some(r) && (r.notes.is_empty() || r.source is .Pull(_)) { s.review = .None; regrow(mut s) }
+    // Comments and half-written drafts are kept for when it opens again; without any, nothing is lost.
+    if s.review is .Some(r) && !r.has_draft() && (r.notes.is_empty() || r.source is .Pull(_)) { s.review = .None; regrow(mut s) }
 }
 
 /// The comments, for the host's session or the clipboard.

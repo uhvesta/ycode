@@ -229,6 +229,8 @@ pub fn Driver.keep_work(mut d: Driver) needs { ts.Sys, std.sys.Fs, std.sys.Clock
             d.perform(.Save { path: d.store.state.docs[i].path.clone(), text: d.store.state.docs[i].buffer.text(), rev: d.store.state.docs[i].buffer.rev })
         }
     }
+    finish_remark(mut d.store.state, true)
+    d.keep_remarks()
     for i in 0..d.others.len_linear() { d.others[i].keep_work() }
 }
 
