@@ -106,7 +106,9 @@ pub fn far_script(folder: str, host: str, script: str, how: How) -> std.sys.Comm
     for a in ssh_args(folder, host, false) { args.push(a.clone()) }
     args.push(if how.login { "exec \"$$SHELL\" -lc ${shell_quoted(script)}" } else { "exec /bin/sh -c ${shell_quoted(script)}" })
     if !how.settled { return std.sys.Command { args, ..std.sys.command("ssh") } }
-    let wait = "i=0; while [ $$i -lt 200 ] && [ -n \"$$(ls -A ${shell_quoted("$folder/.unsent/$host")} 2>/dev/null)\" ]; do sleep 0.05; i=$$((i+1)); done; exec ssh ${words(args)}"
+    let unsent = shell_quoted("$folder/.unsent/$host")
+    let failed = shell_quoted("$folder/.failed/$host")
+    let wait = "i=0; while [ $$i -lt 200 ] && [ -n \"$$(ls -A $unsent 2>/dev/null)\" ] && [ -z \"$$(ls -A $failed 2>/dev/null)\" ]; do sleep 0.05; i=$$((i+1)); done; if [ -n \"$$(ls -A $unsent 2>/dev/null)\" ] || [ -n \"$$(ls -A $failed 2>/dev/null)\" ]; then echo ${shell_quoted("ycode: unsent or failed remote saves pending for $host; refusing to run on stale remote code")} >&2; exit 1; fi; exec ssh ${words(args)}"
     std.sys.Command { args: ["-c", wait], ..std.sys.command("/bin/sh") }
 }
 
@@ -227,6 +229,8 @@ pub struct Mirror {
     priv folder: str
     /// Each file's size and time over there when it was last copied.
     priv known: Map<str, str>
+    /// Per-file send failures on this host, keyed by remote path.
+    pub failed: Map<str, str>
     /// What the last list came to, if every file in it is here.
     priv listed: str = ""
     priv pace: Pace = Pace {}
@@ -236,10 +240,10 @@ pub struct Mirror {
 
 priv const LIST: str = "pwd -P; t=$$(git rev-parse --show-toplevel 2>/dev/null); echo \"$$t\"; if [ -n \"$$t\" ]; then git symbolic-ref -q HEAD || git rev-parse HEAD; else echo; fi
 if [ -n \"$$t\" ]; then git ls-files -z -co --exclude-standard; else find . \\( -name .git -o -name .hg -o -name node_modules -o -name target -o -name .venv -o -name __pycache__ -o -name .cache \\) -prune -o -type f -print0; fi |
-if stat -c %s . >/dev/null 2>&1; then xargs -0 stat -c '%s %Y %F:%n'; else xargs -0 stat -f '%z %m %HT:%N'; fi 2>/dev/null"
+if LC_ALL=C stat -c %s . >/dev/null 2>&1; then xargs -0 env LC_ALL=C stat -c '%s %Y %F:%n'; else xargs -0 env LC_ALL=C stat -f '%z %m %HT:%N'; fi 2>/dev/null"
 
 /// Lists the folder, unless the list still comes to `was`. A long one is packed.
-priv fn list_script(root: str, was: str, tool: str) -> str {
+pub fn list_script(root: str, was: str, tool: str) -> str {
     "${packer(tool)}cd ${shell_quoted(root)} || exit 1
 d=$$(date +%s); l=$$($LIST
 )
@@ -265,10 +269,10 @@ pub fn Mirror.open(host: str, path: str) -> Mirror needs { std.sys.Env, std.sys.
     let tool = settle_in(folder, host)?
     make_folders(folder)
     let _ = try std.sys.Fs.write_atomic(tool_note(folder, host), std.bytes.of_str(tool))
-    let m = Mirror { host: host.clone(), root: whole, folder, known: Map.new(), tool }
+    let m = Mirror { host: host.clone(), root: whole, folder, known: Map.new(), failed: Map.new(), tool }
     for line in ((try std.sys.Fs.read_text(m.list_path())).ok() ?? "").split("\n") {
         let parts = line.split("\t")
-        if parts.len() == 2 { m.known.insert(parts[1].clone(), parts[0].clone()) }
+        if parts.len() == 2 && parts[0] != "#root" { m.known.insert(parts[1].clone(), parts[0].clone()) }
     }
     m
 }
@@ -282,7 +286,7 @@ priv fn is_inside(path: str) -> bool {
 
 /// Copies what changed over there, and says how many files that was.
 pub fn Mirror.sync(mut m: Mirror) -> u64 needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Lost } {
-    m.send_rest()?
+    m.send_rest()
     let head = "cd ${shell_quoted(m.root)} || exit 1\n"
     let got = std.text.from_utf8_lossy(unpacked(over(m.folder, m.host, list_script(m.root, m.listed, m.tool), [])?)?.view_of())
     if got == "same\n" { return 0 }
@@ -364,6 +368,7 @@ pub fn Mirror.sync(mut m: Mirror) -> u64 needs { std.sys.Env, std.sys.Clock, std
             let same = match old { .Some(o) => o.view_of() == f.body.view_of(), .None => false }
             if !same {
                 if (try std.sys.Fs.write_atomic(to, f.body.view_of())) is .Err(e) { fail Lost.Because("can't write $to: ${e.kind}") }
+                let _ = try std.sys.Fs.remove(synced_mark(m.folder, m.host, "${m.root}/$path"))
                 count += 1
             }
             if fresh.get_view(path) is .None && there.get_view(path) is .Some(stamp) { known.insert(path.clone(), stamp.to_owned()) }
@@ -373,6 +378,7 @@ pub fn Mirror.sync(mut m: Mirror) -> u64 needs { std.sys.Env, std.sys.Clock, std
     m.known = known
     if count > 0 || !fetch.is_empty() {
         let text = std.bytes.Bytes.new()
+        text.push_str("#root\t${m.root}\n")
         for path in m.known.keys_view() { if m.known.get_view(path) is .Some(stamp) { text.push_str("$stamp\t$path\n") } }
         let _ = try std.sys.Fs.write_atomic(m.list_path(), text.view_of())
     }
@@ -434,24 +440,96 @@ priv fn until_zero(b: [u8]) -> str {
 
 priv fn unsent_mark(folder: str, host: str, path: str) -> str { "$folder/.unsent/$host/${std.hash.xxh64(std.bytes.of_str(path), 0)}" }
 
+priv fn failed_mark(folder: str, host: str, path: str) -> str { "$folder/.failed/$host/${std.hash.xxh64(std.bytes.of_str(path), 0)}" }
+
+priv fn synced_mark(folder: str, host: str, path: str) -> str { "$folder/.synced/$host/${std.hash.xxh64(std.bytes.of_str(path), 0)}" }
+
 priv fn Mirror.is_unsent(m: Mirror, path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.exists(unsent_mark(m.folder, m.host, "${m.root}/$path"))).ok() ?? false }
+
+/// Looks up the last synced `(size mtime)` stamp for remote path `there` in a persisted list file.
+pub fn lookup_list_stamp(list_text: str, there: str) -> str {
+    let rel = ""
+    for line in list_text.split("\n") {
+        let parts = line.split("\t")
+        if parts.len() != 2 { continue }
+        if parts[0] == "#root" {
+            let root = parts[1].clone()
+            let prefix = if root == "/" { "/" } else { "$root/" }
+            if !there.starts_with(prefix) { return "" }
+            rel = there[prefix.len()..].clone()
+            continue
+        }
+        if !rel.is_empty() && parts[1] == rel { return parts[0].clone() }
+    }
+    ""
+}
+
+priv fn expected_stamp(folder: str, host: str, there: str) -> str needs { std.sys.Fs } {
+    let direct = ((try std.sys.Fs.read_text(synced_mark(folder, host, there))).ok() ?? "").trim().clone()
+    if !direct.is_empty() { return direct }
+    let .Some(entries) = (try std.sys.Fs.list(folder)).ok() else { return "" }
+    let prefix = ".list-$host-"
+    for e in entries {
+        if !e.name.starts_with(prefix) { continue }
+        let text = (try std.sys.Fs.read_text("$folder/${e.name}")).ok() ?? ""
+        let found = lookup_list_stamp(text, there)
+        if !found.is_empty() { return found }
+    }
+    ""
+}
+
+/// Whether a send failure message indicates a remote conflict (file changed since last sync).
+pub fn is_conflict_error(why: str) -> bool { why.contains("CONFLICT") }
+
+/// Builds the remote shell script for sending a file, with an atomic conflict guard when
+/// `expected_stamp` is non-empty, and printing the updated remote `(size mtime)` stamp on success.
+pub fn send_script(there: str, body_len: u64, packs: bool, tool: str, expected_stamp: str) -> str {
+    let stat_cmd = "if LC_ALL=C stat -c %s \"$$f\" >/dev/null 2>&1; then LC_ALL=C stat -c '%s %Y' \"$$f\"; else LC_ALL=C stat -f '%z %m' \"$$f\"; fi 2>/dev/null"
+    let unpack = if !packs { "cat" } else if tool.is_empty() { "gzip -dc" } else { "${shell_quoted(tool)} unpack" }
+    let guard = if expected_stamp.is_empty() {
+        ""
+    } else {
+        "if [ -f \"$$f\" ]; then cur=$$($stat_cmd); if [ -n \"$$cur\" ] && [ \"$$cur\" != ${shell_quoted(expected_stamp)} ]; then rm -f \"$$t\"; echo CONFLICT >&2; exit 42; fi; fi && "
+    }
+    "f=${shell_quoted(there)}; t=\"$$f.ycode~\"; mkdir -p \"$${f%/*}/\" && $unpack > \"$$t\" && [ \"$$(wc -c < \"$$t\")\" -eq $body_len ] && ${guard}cat \"$$t\" > \"$$f\" && rm -f \"$$t\" && $stat_cmd"
+}
 
 /// Notes that the copy at `path` is newer than its original, until [[send_copy]] has sent it.
 pub fn mark_unsent(folder: str, path: str, now: u64) needs { std.sys.Fs } {
     let .Some((host, there)) = far_of(folder, path) else { return }
     make_folders("$folder/.unsent/$host")
+    let _ = try std.sys.Fs.remove(failed_mark(folder, host, there))
     let _ = try std.sys.Fs.write_atomic(unsent_mark(folder, host, there), std.bytes.of_str("$now\n$there"))
 }
 
 /// Sends the copy at `path` to where it came from.
 pub fn send_copy(folder: str, path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Lost } {
-    let .Some((host, _)) = far_of(folder, path) else { return }
+    let .Some((host, there)) = far_of(folder, path) else { return }
     let note = tool_note(folder, host)
     let tool = (try std.sys.Fs.read_text(note)).ok() ?? ""
-    if !tool.is_empty() && (try send_with(folder, path, tool)) is .Ok(_) { return }
-    send_with(folder, path, "")?
-    // It works without the helper, so that has gone.
-    if !tool.is_empty() { let _ = try std.sys.Fs.write_atomic(note, []) }
+    if !tool.is_empty() {
+        match try send_with(folder, path, tool) {
+            .Ok(_) => return
+            .Err(Lost.Because(why)) => {
+                if is_conflict_error(why) {
+                    make_folders("$folder/.failed/$host")
+                    let _ = try std.sys.Fs.write_atomic(failed_mark(folder, host, there), std.bytes.of_str("$why\n$there"))
+                    fail Lost.Because(why)
+                }
+            }
+        }
+    }
+    match try send_with(folder, path, "") {
+        .Ok(_) => {
+            // It works without the helper, so that has gone.
+            if !tool.is_empty() { let _ = try std.sys.Fs.write_atomic(note, []) }
+        }
+        .Err(Lost.Because(why)) => {
+            make_folders("$folder/.failed/$host")
+            let _ = try std.sys.Fs.write_atomic(failed_mark(folder, host, there), std.bytes.of_str("$why\n$there"))
+            fail Lost.Because(why)
+        }
+    }
 }
 
 priv fn send_with(folder: str, path: str, tool: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Lost } {
@@ -461,21 +539,55 @@ priv fn send_with(folder: str, path: str, tool: str) needs { std.sys.Env, std.sy
     let .Some(body) = (try std.sys.Fs.read(path)).ok() else { fail Lost.Because("can't read $path") }
     let small: Vec<u8> = if body.len() < SMALL { [] } else if !tool.is_empty() { std.compress.zstd.compress(body.view_of()) } else { std.compress.gzip.compress_level(body.view_of(), 1) }
     let packs = small.len() > 0 && small.len() < body.len() / 10 * 9
-    // It arrives whole before it replaces anything, and the file keeps its owner and its mode.
-    let script = "f=${shell_quoted(there)}; t=\"$$f.ycode~\"; mkdir -p \"$${f%/*}/\" && ${if !packs { "cat" } else if tool.is_empty() { "gzip -dc" } else { "${shell_quoted(tool)} unpack" }} > \"$$t\" && [ \"$$(wc -c < \"$$t\")\" -eq ${body.len()} ] && cat \"$$t\" > \"$$f\" && rm -f \"$$t\""
-    let _ = over(folder, host, script, if packs { small.view_of() } else { body.view_of() })?
+    // It arrives whole before it replaces anything, checks against remote conflicts, and keeps owner and mode.
+    let expected = expected_stamp(folder, host, there)
+    let script = send_script(there, body.len(), packs, tool, expected)
+    let out = over(folder, host, script, if packs { small.view_of() } else { body.view_of() })?
+    let new_stamp = std.text.from_utf8_lossy(out.view_of()).trim().clone()
+    if !new_stamp.is_empty() {
+        make_folders("$folder/.synced/$host")
+        let _ = try std.sys.Fs.write_atomic(synced_mark(folder, host, there), std.bytes.of_str(new_stamp))
+    }
+    let _ = try std.sys.Fs.remove(failed_mark(folder, host, there))
     // Saved again since: that save's own sending is to come.
     if ((try std.sys.Fs.read_text(mark)).ok() ?? "") == before { let _ = try std.sys.Fs.remove(mark) }
 }
 
+/// Processes a batch of queued sends without stopping on the first failure.
+/// Returns the remote paths that succeeded, and updates `failed` with per-file errors.
+pub fn collect_send_batch(attempts: Vec<(str, Option<str>)>, mut failed: Map<str, str>) -> Vec<str> {
+    let sent: Vec<str> = []
+    for (there, err) in attempts {
+        match err {
+            .None => {
+                let _ = failed.remove(there)
+                sent.push(there.clone())
+            }
+            .Some(why) => {
+                failed.insert(there.clone(), why.clone())
+            }
+        }
+    }
+    sent
+}
+
 /// Sends what an earlier loss of the connection left behind.
-priv fn Mirror.send_rest(m: Mirror) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Lost } {
+/// A per-file error (e.g. conflict or read-only remote file) is recorded without blocking
+/// remaining queued files or preventing remote sync for projects on this host.
+priv fn Mirror.send_rest(mut m: Mirror) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let .Some(list) = (try std.sys.Fs.list("${m.folder}/.unsent/${m.host}")).ok() else { return }
+    let attempts: Vec<(str, Option<str>)> = []
     for e in list {
         let text = (try std.sys.Fs.read_text("${m.folder}/.unsent/${m.host}/${e.name}")).ok() ?? ""
         let .Some(at) = (try text.find("\n")).ok() else { continue }
-        send_copy(m.folder, "${m.folder}/${m.host}${text[at + 1..]}")?
+        let there = text[at + 1..].clone()
+        let err: Option<str> = match try send_copy(m.folder, "${m.folder}/${m.host}$there") {
+            .Ok(_) => .None
+            .Err(Lost.Because(why)) => .Some(why)
+        }
+        attempts.push((there, err))
     }
+    let _ = collect_send_batch(attempts, mut m.failed)
 }
 
 /// Fetches one file from outside a project, and returns where its copy is.

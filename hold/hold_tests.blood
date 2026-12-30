@@ -33,3 +33,10 @@ test "a full-screen program's screen lies over the shell's" {
     assert again.row_text(0).contains("under")
     assert last_row(again) == 1
 }
+
+test "bug #35: final viewer flush retries on WouldBlock until deadline" {
+    assert should_retry_flush(true, 100, 200)
+    assert !should_retry_flush(true, 200, 200)
+    assert !should_retry_flush(true, 250, 200)
+    assert !should_retry_flush(false, 100, 200)
+}
