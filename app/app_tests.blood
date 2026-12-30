@@ -2739,3 +2739,73 @@ test "DAP setBreakpoints reply marks unverified breakpoints and reflects line ad
     send(mut st, .Ended { ok: true, at: "" })
     assert st.state.docs[0].unverified.is_empty()
 }
+
+test "crashed language server restarts with bounded backoff and resets after healthy uptime" {
+    let t0: u64 = 10_000_000_000
+    let s = mark_server_ready(ServerCrash {}, t0)
+    assert can_start_server(false, .Some(s.clone()), t0)
+    assert !crash_due_for_restart(false, s.clone(), t0)
+
+    // Crash 1 -> 2s cooldown.
+    let (s1, a1) = record_server_crash(s, t0 + 1_000_000_000)
+    assert a1 == .Restart { attempt: 1, retry_after: t0 + 1_000_000_000 + LSP_RESTART_COOLDOWN_NS }
+    assert !can_start_server(false, .Some(s1.clone()), t0 + 2_000_000_000)
+    assert !crash_due_for_restart(false, s1.clone(), t0 + 2_000_000_000)
+    assert can_start_server(false, .Some(s1.clone()), t0 + 1_000_000_000 + LSP_RESTART_COOLDOWN_NS)
+    assert crash_due_for_restart(false, s1.clone(), t0 + 1_000_000_000 + LSP_RESTART_COOLDOWN_NS)
+
+    // Crash 2 (quickly after restart) -> 4s cooldown.
+    let r2 = mark_server_ready(s1, t0 + 4_000_000_000)
+    let (s2, a2) = record_server_crash(r2, t0 + 5_000_000_000)
+    assert a2 == .Restart { attempt: 2, retry_after: t0 + 5_000_000_000 + LSP_RESTART_COOLDOWN_NS * 2 }
+
+    // Crash 3 -> 8s cooldown.
+    let r3 = mark_server_ready(s2, t0 + 10_000_000_000)
+    let (s3, a3) = record_server_crash(r3, t0 + 11_000_000_000)
+    assert a3 == .Restart { attempt: 3, retry_after: t0 + 11_000_000_000 + LSP_RESTART_COOLDOWN_NS * 4 }
+
+    // Crash 4 (within healthy window) -> give up and mark absent.
+    let r4 = mark_server_ready(s3.clone(), t0 + 20_000_000_000)
+    let (s4, a4) = record_server_crash(r4, t0 + 21_000_000_000)
+    assert a4 == .GiveUp
+    assert !can_start_server(true, .Some(s4.clone()), t0 + 999_000_000_000)
+    assert !crash_due_for_restart(true, s4, t0 + 999_000_000_000)
+
+    // Healthy uptime >= LSP_HEALTHY_RESET_NS resets crash count back to attempt 1.
+    let healthy = mark_server_ready(s3, t0 + 20_000_000_000)
+    let (s_reset, a_reset) = record_server_crash(healthy, t0 + 20_000_000_000 + LSP_HEALTHY_RESET_NS)
+    assert s_reset.count == 1
+    assert a_reset == .Restart { attempt: 1, retry_after: t0 + 20_000_000_000 + LSP_HEALTHY_RESET_NS + LSP_RESTART_COOLDOWN_NS }
+}
+
+test "completing an in-flight remote send keeps a newer save queued" {
+    let q: Vec<str> = []
+    // Save 1 of a.rs starts in flight.
+    enqueue_send(mut q, .None, "/far/a.rs")
+    assert q == ["/far/a.rs"]
+
+    // Save 2 of a.rs arrives while Save 1 is in flight -> queued as follow-up.
+    enqueue_send(mut q, .Some("/far/a.rs"), "/far/a.rs")
+    assert q == ["/far/a.rs", "/far/a.rs"]
+
+    // Save 3 of a.rs while Save 1 is still in flight coalesces into the single follow-up.
+    enqueue_send(mut q, .Some("/far/a.rs"), "/far/a.rs")
+    assert q == ["/far/a.rs", "/far/a.rs"]
+
+    // Save of b.rs while a.rs is in flight queues once.
+    enqueue_send(mut q, .Some("/far/a.rs"), "/far/b.rs")
+    enqueue_send(mut q, .Some("/far/a.rs"), "/far/b.rs")
+    assert q == ["/far/a.rs", "/far/a.rs", "/far/b.rs"]
+
+    // Completing Save 1 removes only the first a.rs entry, preserving the newer save and b.rs.
+    complete_send(mut q, "/far/a.rs")
+    assert q == ["/far/a.rs", "/far/b.rs"]
+
+    // Completing Save 2 removes the second a.rs entry, leaving b.rs.
+    complete_send(mut q, "/far/a.rs")
+    assert q == ["/far/b.rs"]
+
+    // Completing b.rs drains the queue.
+    complete_send(mut q, "/far/b.rs")
+    assert q.is_empty()
+}

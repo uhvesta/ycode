@@ -168,7 +168,7 @@ pub fn prepare(o: Options) -> Driver needs { std.sys.Clock, ts.Sys, std.sys.Fs, 
     let far = far_folder()
     if far_of(far, state.root) is .Some((host, path)) { state.far_host = host; state.far_root = path }
     let top = state.top.clone()
-    let d = Driver { top, store: tca.Store.new(move state), syntax: ycode.syntax.Syntax.new("$resources/grammars"), resources, servers: Vec.new_linear(), running: Vec.new_linear(), partial: std.bytes.Bytes.new(), debuggers: Vec.new_linear(), bases: Map.new(), stamps: Map.new(), file_stamps: Map.new(), synced: Map.new(), git: Vec.new_linear(), git_out: std.bytes.Bytes.new(), crew: ts.Crew.new(), asked: Map.new(), jobs: Vec.new_linear(), wires: Vec.new_linear(), far, helpers: Vec.new_linear(), recall: Recall { noted: Map.new() }, others: Vec.new_linear() }
+    let d = Driver { top, store: tca.Store.new(move state), syntax: ycode.syntax.Syntax.new("$resources/grammars"), resources, servers: Vec.new_linear(), running: Vec.new_linear(), partial: std.bytes.Bytes.new(), debuggers: Vec.new_linear(), bases: Map.new(), stamps: Map.new(), file_stamps: Map.new(), synced: Map.new(), crashes: Map.new(), git: Vec.new_linear(), git_out: std.bytes.Bytes.new(), crew: ts.Crew.new(), asked: Map.new(), jobs: Vec.new_linear(), wires: Vec.new_linear(), far, helpers: Vec.new_linear(), recall: Recall { noted: Map.new() }, others: Vec.new_linear() }
     // A window goes on without colours; a picture waits for them.
     if o.snapshot.is_empty() { d.syntax.patience = 25 }
     // Reversed, because the next file comes off the end.
@@ -200,6 +200,8 @@ pub struct Driver {
     priv servers: Vec<Server>
     /// Languages whose server could not start, so it isn't tried on every keystroke.
     priv absent: Vec<str> = []
+    /// Restart backoff and crash count per language server key.
+    priv crashes: Map<str, ServerCrash>
     /// Each open file's lines in the last commit, once asked for; none for a file not in it.
     priv bases: Map<str, Vec<str>>
     /// The open files as they were on disk at the last look, and when that was.
@@ -535,6 +537,23 @@ priv fn Driver.begin_job(mut d: Driver, what: JobKind, cmd: std.sys.Command) nee
     }
 }
 
+/// Enqueues `path` for remote send, allowing one follow-up entry if `path` is currently in flight.
+pub fn enqueue_send(mut sends: Vec<str>, in_flight: Option<str>, path: str) {
+    let follow_up = match in_flight {
+        .Some(p) => p == path && sends.filter({ x => x == path }).len() < 2
+        .None => false
+    }
+    if !sends.contains(path) || follow_up { sends.push(path.clone()) }
+}
+
+/// Removes only the first queued entry for `path` once its in-flight send completes,
+/// preserving any newer save queued while the first send was in flight.
+pub fn complete_send(mut sends: Vec<str>, path: str) {
+    if sends.find_index({ x => x == path }) is .Some(idx) {
+        let _ = try sends.remove(idx)
+    }
+}
+
 /// Sends the next save to the machine that its file is from. One at a time, so that a file's saves
 /// arrive in order.
 priv fn Driver.send_next(mut d: Driver) needs { std.sys.Process } {
@@ -544,10 +563,10 @@ priv fn Driver.send_next(mut d: Driver) needs { std.sys.Process } {
     d.begin_job(.Send(path.clone()), std.sys.Command { args: ["far", "send", path], ..std.sys.command(d.launcher[0]) })
 }
 
-/// Whether `path` is being sent now, so that a newer save has to follow.
-priv fn Driver.jobs_send(d: Driver, path: str) -> bool {
-    for i in 0..d.jobs.len_linear() { if d.jobs[i].what is .Send(p) && p == path { return d.sends.filter({ x => x == path }).len() < 2 } }
-    false
+/// The path currently being sent to a remote machine, if any.
+priv fn Driver.in_flight_send(d: Driver) -> Option<str> {
+    for i in 0..d.jobs.len_linear() { if d.jobs[i].what is .Send(p) { return .Some(p.clone()) } }
+    .None
 }
 
 /// Starts the process that keeps a copied project in step.
@@ -590,7 +609,7 @@ priv fn Driver.hear_jobs(mut d: Driver) -> bool needs { ts.Sys, std.sys.Clock, s
             .Commit => d.send(.Committed { ok, said })
             .Send(path) => {
                 if !ok { d.store.state.show_console(); d.send(.Printed("${said.trim()}. ${base_name(path)} is kept here, and sent when the connection is back.")) }
-                d.sends.retain { x => x != path }
+                complete_send(mut d.sends, path)
                 d.send_next()
                 d.status()
             }
@@ -798,7 +817,7 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
                     d.walked = 0
                     if !(far_of(d.far, path) is .None) {
                         mark_unsent(d.far, path, std.sys.Clock.wall().ns.to_u64())
-                        if !d.sends.contains(path) || d.jobs_send(path) { d.sends.push(path.clone()) }
+                        enqueue_send(mut d.sends, d.in_flight_send(), path)
                         d.send_next()
                     }
                     d.send(.Saved { path: path.clone(), rev })
@@ -1139,19 +1158,72 @@ priv fn lang_uses_key(l: Lang, key: str) -> bool {
     false
 }
 
+pub const LSP_MAX_RESTARTS: u64 = 3
+/// Base cooldown before restarting a crashed language server (2s, 4s, 8s).
+pub const LSP_RESTART_COOLDOWN_NS: u64 = 2_000_000_000
+/// Healthy uptime after which a server's crash counter resets (60s).
+pub const LSP_HEALTHY_RESET_NS: u64 = 60_000_000_000
+
+@derive(Eq, Show)
+pub struct ServerCrash {
+    pub count: u64 = 0
+    pub ready_at: u64 = 0
+    pub retry_after: u64 = 0
+}
+
+@derive(Eq, Show)
+pub enum CrashAction {
+    Restart { attempt: u64, retry_after: u64 }
+    GiveUp
+}
+
+/// Records an unexpected crash of a previously ready language server and decides whether to restart.
+pub fn record_server_crash(prev: ServerCrash, now_ns: u64) -> (ServerCrash, CrashAction) {
+    let base_count = if prev.ready_at > 0 && now_ns.saturating_sub(prev.ready_at) >= LSP_HEALTHY_RESET_NS { 0 } else { prev.count }
+    let count = base_count + 1
+    if count > LSP_MAX_RESTARTS {
+        return (ServerCrash { count, ready_at: 0, retry_after: 0 }, .GiveUp)
+    }
+    let mult: u64 = if count <= 1 { 1 } else if count == 2 { 2 } else { 4 }
+    let retry_after = now_ns + LSP_RESTART_COOLDOWN_NS * mult
+    (ServerCrash { count, ready_at: 0, retry_after }, .Restart { attempt: count, retry_after })
+}
+
+/// Records that a language server became ready at `now_ns`.
+pub fn mark_server_ready(prev: ServerCrash, now_ns: u64) -> ServerCrash {
+    ServerCrash { count: prev.count, ready_at: now_ns, retry_after: 0 }
+}
+
+/// Whether a language server may be started now (not permanently absent and not in restart cooldown).
+pub fn can_start_server(is_absent: bool, crash: Option<ServerCrash>, now_ns: u64) -> bool {
+    if is_absent { return false }
+    match crash {
+        .Some(c) => c.retry_after == 0 || now_ns >= c.retry_after
+        .None => true
+    }
+}
+
+/// Whether a crashed language server's cooldown has elapsed so it should auto-restart now.
+pub fn crash_due_for_restart(is_absent: bool, crash: ServerCrash, now_ns: u64) -> bool {
+    !is_absent && crash.retry_after > 0 && now_ns >= crash.retry_after
+}
+
 /// The server for a file's language, started on first use. Languages that share a server command
 /// share one process, and unavailable commands fall through to the next candidate.
-priv fn Driver.server_of(mut d: Driver, path: str) -> Option<u64> needs { std.sys.Fs, std.sys.Process } {
+priv fn Driver.server_of(mut d: Driver, path: str) -> Option<u64> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let l_opt: Option<u64> = match d.store.state.find_doc(path) {
         .Some(k) => d.store.state.docs[k].lang
         .None => lang_for(d.store.state.langs, path)
     }
     let .Some(l) = l_opt else { return .None }
+    let now_ns = std.sys.Clock.now()
     let n = d.store.state.langs[l].lsp.len()
     for c in 0..n {
         if d.store.state.langs[l].lsp[c].is_empty() { continue }
         let key = d.store.state.langs[l].lsp_keys[c]
         if d.absent.contains(key) { continue }
+        let crash: Option<ServerCrash> = match d.crashes.get_view(key) { .Some(info) => .Some(info.to_owned()), .None => .None }
+        if !can_start_server(false, crash, now_ns) { return .None }
         for i in 0..d.servers.len_linear() {
             if d.servers[i].alive && d.servers[i].key == key { return .Some(i) }
         }
@@ -1159,6 +1231,11 @@ priv fn Driver.server_of(mut d: Driver, path: str) -> Option<u64> needs { std.sy
         let init_opts = if base_name(cmd[0]) == "langserve" { "{\"hints\":{\"errors\":\"${error_hints_word(d.store.state.error_hints)}\"}}" } else { "" }
         match try Server.start_with_options(cmd, d.store.state.root, d.far, d.resources, init_opts) {
             .Ok(s) => {
+                if d.crashes.get_view(key) is .Some(info) {
+                    let cleared = info.to_owned()
+                    cleared.retry_after = 0
+                    d.crashes.insert(key.clone(), cleared)
+                }
                 d.servers.push_linear(move s)
                 return .Some(d.servers.len_linear() - 1)
             }
@@ -1351,11 +1428,37 @@ pub fn Driver.listen(mut d: Driver) -> bool needs { ts.Sys, std.sys.Fs, std.sys.
         if !alive {
             d.servers[i].alive = false
             let key = d.servers[i].key.clone()
-            if !d.absent.contains(key) { d.absent.push(key.clone()) }
+            let name = d.servers[i].name.clone()
             for l in d.store.state.langs.clone() { if lang_uses_key(l, key) { d.send(.ServerDown(l.id.clone())) } }
             if !was_ready {
+                if !d.absent.contains(key) { d.absent.push(key.clone()) }
+                if d.crashes.get_view(key) is .Some(info) && info.count > 0 {
+                    d.send(.Printed("$name failed to restart; not restarting."))
+                }
                 for doc in d.store.state.docs {
                     if doc.lang is .Some(li) && lang_uses_key(d.store.state.langs[li], key) && !retry.contains(doc.path) { retry.push(doc.path.clone()) }
+                }
+            } else {
+                any = true
+                let prev = match d.crashes.get_view(key) { .Some(info) => info.to_owned(), .None => ServerCrash {} }
+                let (next, action) = record_server_crash(prev, now())
+                d.crashes.insert(key.clone(), next)
+                for doc in d.store.state.docs {
+                    if doc.lang is .Some(li) && lang_uses_key(d.store.state.langs[li], key) {
+                        let _ = d.synced.remove(doc.path)
+                    }
+                }
+                match action {
+                    .Restart { attempt, .. } => {
+                        d.send(.Printed("$name crashed; restarting ($attempt/$LSP_MAX_RESTARTS)…"))
+                    }
+                    .GiveUp => {
+                        if !d.absent.contains(key) { d.absent.push(key.clone()) }
+                        d.send(.Printed("$name crashed repeatedly; not restarting."))
+                        for doc in d.store.state.docs {
+                            if doc.lang is .Some(li) && lang_uses_key(d.store.state.langs[li], key) && !retry.contains(doc.path) { retry.push(doc.path.clone()) }
+                        }
+                    }
                 }
             }
         }
@@ -1365,6 +1468,10 @@ pub fn Driver.listen(mut d: Driver) -> bool needs { ts.Sys, std.sys.Fs, std.sys.
                 .Ready { .. } => {
                     let key = d.servers[i].key.clone()
                     let name = d.servers[i].name.clone()
+                    let prev = match d.crashes.get_view(key) { .Some(info) => info.to_owned(), .None => ServerCrash {} }
+                    let restarted = prev.count > 0
+                    d.crashes.insert(key.clone(), mark_server_ready(prev, now()))
+                    if restarted { d.send(.Printed("$name is back.")) }
                     for l in d.store.state.langs.clone() {
                         if lang_active_key(l, d.absent, key) { d.send(.Server { lang: l.id.clone(), name: name.clone() }) }
                     }
@@ -1438,6 +1545,26 @@ pub fn Driver.listen(mut d: Driver) -> bool needs { ts.Sys, std.sys.Fs, std.sys.
                 }
                 .Refused(why) => { d.send(.Printed("the language server refused: $why")) }
                 .Reply(_) => ()
+            }
+        }
+    }
+    let now_ns = now()
+    let due: Vec<str> = []
+    for key in d.crashes.keys_view() {
+        if d.crashes.get_view(key) is .Some(info) && crash_due_for_restart(d.absent.contains(key), info.to_owned(), now_ns) {
+            due.push(key.clone())
+        }
+    }
+    for key in due {
+        any = true
+        if d.crashes.get_view(key) is .Some(info) {
+            let cleared = info.to_owned()
+            cleared.retry_after = 0
+            d.crashes.insert(key.clone(), cleared)
+        }
+        for doc in d.store.state.docs {
+            if doc.lang is .Some(li) && lang_uses_key(d.store.state.langs[li], key) && !retry.contains(doc.path) {
+                retry.push(doc.path.clone())
             }
         }
     }
