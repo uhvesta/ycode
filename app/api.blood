@@ -17,6 +17,8 @@ pub struct Caller {
     pub watches: bool = false
     /// Whether its breakpoints stay when it goes.
     pub keeps: bool = true
+    /// Whether this caller pushed external debug-sync state that outlives the connection.
+    pub synced: bool = false
 }
 
 /// Every breakpoint as JSON, by file and line. Lines count from 1.
@@ -32,18 +34,100 @@ priv fn one_json(path: str, line: u64, placed: Vec<(u64, str)>) -> str {
     "{\"file\":${quote(path)},\"line\":${line + 1},\"by\":$by}"
 }
 
-/// A file of the project and a line in it, from 0.
-priv fn target(s: State, v: std.json.Value) -> (str, u64) needs { std.sys.Fs } fails { Lost } {
-    let file = field_str(v, "file")
-    let line = field_u64(v, "line")
+/// A file of the project, resolved to its canonical path.
+priv fn resolve_file(s: State, file: str) -> str needs { std.sys.Fs } fails { Lost } {
     if file.is_empty() { fail Lost.Because("file is missing") }
-    if line == 0 { fail Lost.Because("line is missing; lines count from 1") }
     let whole = if file.starts_with("/") { file } else { "${s.root}/$file" }
     let .Some(path) = (try std.sys.Fs.resolve(whole)).ok() else { fail Lost.Because("no file at $whole") }
     // A missing file resolves too, as long as its folder is there.
     if !here(path) { fail Lost.Because("no file at $path") }
     if !path.starts_with("${s.root}/") { fail Lost.Because("$path is not in ${s.root}") }
+    path
+}
+
+/// A file of the project and a line in it, from 0.
+priv fn target(s: State, v: std.json.Value) -> (str, u64) needs { std.sys.Fs } fails { Lost } {
+    let path = resolve_file(s, field_str(v, "file"))?
+    let line = field_u64(v, "line")
+    if line == 0 { fail Lost.Because("line is missing; lines count from 1") }
     (path, line - 1)
+}
+
+/// Handles an external debug-sync event (`breakpoints`, `stopped`, `continued`, `terminated`).
+priv fn sync_debug(mut st: tca.Store<State, Action, Request, Slot>, mut c: Caller, v: std.json.Value) -> str needs { std.sys.Fs } fails { Lost } {
+    c.synced = true
+    match field_str(v, "event") {
+        "breakpoints" => {
+            let path = resolve_file(st.state, field_str(v, "file"))?
+            let want: Vec<u64> = []
+            if v.get_view("lines") is .Some(list) {
+                if !list.is_array() { fail Lost.Because("lines must be a list") }
+                for i in 0..list.len() {
+                    if list.at_view(i) is .Some(x) {
+                        let n = x.as_u64() ?? 0
+                        if n > 0 && !want.contains(n - 1) { want.push(n - 1) }
+                    }
+                }
+            }
+            let existing: Vec<u64> = match st.state.find_doc(path) {
+                .Some(i) => st.state.docs[i].breakpoints.clone()
+                .None => match st.state.parked.find_index({ p => p.path == path }) {
+                    .Some(i) => st.state.parked[i].lines.clone()
+                    .None => []
+                }
+            }
+            for line in existing {
+                if !want.contains(line) { send(mut st, .Mark { path: path.clone(), line, by: c.name.clone(), on: false }) }
+            }
+            for line in want {
+                send(mut st, .Mark { path: path.clone(), line, by: c.name.clone(), on: true })
+            }
+            breakpoints_json(st.state)
+        }
+        "stopped" => {
+            let (path, line) = target(st.state, v)?
+            let reason = printable(field_str(v, "reason"))
+            send(mut st, .Visited(Visit { by: c.name.clone(), path: path.clone(), line, reason: reason.clone() }))
+            send(mut st, .OpenAt { path: path.clone(), at: Pos { line, col: 0 } })
+            if st.state.debug is .None { send(mut st, .Debugging) }
+            send(mut st, .Paused { reason: reason.clone(), thread: 1 })
+            let frames: Vec<StackFrame> = []
+            if v.get_view("frames") is .Some(all) && all.is_array() {
+                for i in 0..all.len() {
+                    let .Some(f) = all.at_view(i) else { continue }
+                    let raw = field_str(f, "file")
+                    let fpath = if raw.is_empty() { "" } else { (try resolve_file(st.state, raw)).ok() ?? raw }
+                    frames.push(StackFrame { id: i + 1, name: plain_name(field_str(f, "name")), path: fpath, line: field_u64(f, "line").saturating_sub(1) })
+                }
+            }
+            if frames.is_empty() {
+                frames.push(StackFrame { id: 1, name: base_name(path), path: path.clone(), line })
+            }
+            send(mut st, .Frames { list: frames, show: 0 })
+            let vars: Vec<Variable> = []
+            if v.get_view("vars") is .Some(all) && all.is_array() {
+                for i in 0..lesser(all.len(), 1000) {
+                    let .Some(x) = all.at_view(i) else { continue }
+                    vars.push(Variable { name: field_str(x, "name"), value: field_str(x, "value"), kind: field_str(x, "type") })
+                }
+            }
+            if !vars.is_empty() { send(mut st, .Variables { id: 0, frame: 1, list: vars }) }
+            "{}"
+        }
+        "continued" => {
+            send(mut st, .VisitOver(c.name.clone()))
+            if st.state.debug is .Some(_) { send(mut st, .Resumed) }
+            "{}"
+        }
+        "terminated" => {
+            send(mut st, .VisitOver(c.name.clone()))
+            if st.state.debug is .Some(_) {
+                if !(st.state.activity is .Building | .Running | .Testing) { send(mut st, .Ended { ok: true, at: "" }) } else { send(mut st, .Resumed) }
+            }
+            "{}"
+        }
+        other => fail Lost.Because("unknown debug-sync event $other; expected breakpoints, stopped, continued, or terminated")
+    }
 }
 
 /// The places that a request names: `breakpoints`, or a single `file` and `line`.
@@ -95,7 +179,8 @@ priv fn carry_out(mut st: tca.Store<State, Action, Request, Slot>, mut c: Caller
             return "{}"
         }
         "running" => { send(mut st, .VisitOver(c.name.clone())); return "{}" }
-        _ => fail Lost.Because("there is no method $method; there is: hello, breakpoints, add, remove, clear, watch, stopped, running, open, comments, comment, resolve")
+        "sync" => return sync_debug(mut st, mut c, v)?
+        _ => fail Lost.Because("there is no method $method; there is: hello, breakpoints, add, remove, clear, watch, stopped, running, sync, open, comments, comment, resolve")
     }
     breakpoints_json(st.state)
 }
@@ -105,9 +190,15 @@ pub fn answer_call(mut st: tca.Store<State, Action, Request, Slot>, mut c: Calle
     let v = (try std.json.Value.parse(line)).ok() ?? .Null
     let id = match v.get_view("id") { .Some(x) => x.encode(), .None => "null" }
     if !v.is_object() { return "{\"id\":null,\"error\":\"not a JSON object\"}\n" }
+    let method = field_str(v, "method")
     let params: std.json.Value = .Null
-    if v.get_view("params") is .Some(p) { params = p.to_owned() }
-    match try carry_out(mut st, mut c, field_str(v, "method"), params) {
+    if method.is_empty() && !field_str(v, "event").is_empty() {
+        method = "sync"
+        params = v.clone()
+    } else if v.get_view("params") is .Some(p) {
+        params = p.to_owned()
+    }
+    match try carry_out(mut st, mut c, method, params) {
         .Ok(result) => "{\"id\":$id,\"result\":$result}\n"
         .Err(Lost.Because(why)) => "{\"id\":$id,\"error\":${quote(why)}}\n"
     }
@@ -124,7 +215,7 @@ pub fn news_for(s: State, mut c: Caller) -> Option<str> {
 
 /// Forgets what only stood while the caller was there.
 pub fn see_out(mut st: tca.Store<State, Action, Request, Slot>, c: Caller) {
-    send(mut st, .VisitOver(c.name.clone()))
+    if !c.synced { send(mut st, .VisitOver(c.name.clone())) }
     if !c.keeps { send(mut st, .Unmark(c.name.clone())) }
 }
 
@@ -216,6 +307,7 @@ pub const BREAK_HELP: str = "ycode break                        list the breakpo
 ycode break add FILE:LINE...       set some
 ycode break remove FILE:LINE...    remove some
 ycode break clear                  remove those that --by NAME set
+ycode break sync JSON              sync external debugger state
   --by NAME                        who does this (default: agent)
 "
 
@@ -229,10 +321,18 @@ pub fn break_command(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.
         i += 1
     }
     let verb = if bare.is_empty() { "list" } else { bare[0].clone() }
-    if !(verb is "list" | "add" | "remove" | "clear") || (bare.len() < 2 && (verb is "add" | "remove")) { let _ = try std.sys.Stdio.write_out(BREAK_HELP); return 2 }
+    if !(verb is "list" | "add" | "remove" | "clear" | "sync") || (bare.len() < 2 && (verb is "add" | "remove" | "sync")) { let _ = try std.sys.Stdio.write_out(BREAK_HELP); return 2 }
     let folder = (try std.sys.Fs.resolve(".")).ok() ?? "."
     let params = "{}"
-    if verb is "add" | "remove" {
+    if verb == "sync" {
+        params = std.text.join(bare.slice(1, bare.len()), " ")
+        let v = (try std.json.Value.parse(params)).ok() ?? .Null
+        if !v.is_object() { std.sys.Stdio.eprintln("ycode: sync expects a JSON object"); return 2 }
+        let file = field_str(v, "file")
+        if !file.is_empty() {
+            if (try std.sys.Fs.resolve(file)).ok() is .Some(path) { folder = folder_of(path) }
+        }
+    } else if verb is "add" | "remove" {
         let list: Vec<str> = []
         for text in bare.slice(1, bare.len()) {
             let spot = spot_of(text)
