@@ -170,7 +170,10 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             let to = if by < 0.0 { s.docs[i].across.saturating_sub(step) } else { s.docs[i].across + step }
             s.docs[i].across = lesser(to, (widest + 4).saturating_sub(s.columns()))
         }
-        .Branch(name) => s.branch = name
+        .Branch(name) => {
+            s.branch = name
+            fx.run_as(.Status, .Status)
+        }
         .ToProject(root) => fx.run(.ToProject(root))
         .Peers(list) => { s.peers = move list; s.tree_scroll = clamp_scroll(s.tree_scroll, s.tree_height(), s.tree_room()); if s.palette is .Some(p) && p.mode is .Projects { refill(mut s) } }
         .ScrollTree(dy) => s.tree_scroll = clamp_scroll(s.tree_scroll + dy, s.tree_height(), s.tree_room())
@@ -316,6 +319,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
                 s.docs[i].buffer.saved_rev = rev
                 s.docs[i].conflict = false
             }
+            fx.run(.WatchedFiles([WatchedFile { path: path.clone(), kind: .Changed }]))
             fx.run_as(.Status, .Status)
         }
         .Highlighted { path, rev, paint } => {
@@ -490,22 +494,28 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             s.active = shown
         }
         .Compared { path, rev, bars } => if s.find_doc(path) is .Some(i) && s.docs[i].buffer.rev == rev { s.docs[i].bars = move bars }
-        .DiskChanged { path, text } => if s.find_doc(path) is .Some(i) {
-            if s.docs[i].buffer.is_dirty() { s.docs[i].conflict = true; return }
-            let shown = s.active
-            let scroll = s.docs[i].scroll
-            s.active = i
-            edit(mut s, mut fx) { mut b => b.take_disk(text) }
-            s.docs[i].scroll = scroll
-            s.active = shown
+        .DiskChanged { path, text } => {
+            fx.run(.WatchedFiles([WatchedFile { path: path.clone(), kind: .Changed }]))
+            if s.find_doc(path) is .Some(i) {
+                if s.docs[i].buffer.is_dirty() { s.docs[i].conflict = true; return }
+                let shown = s.active
+                let scroll = s.docs[i].scroll
+                s.active = i
+                edit(mut s, mut fx) { mut b => b.take_disk(text) }
+                s.docs[i].scroll = scroll
+                s.active = shown
+            }
         }
+        .WatchedFiles(changes) => if !changes.is_empty() { fx.run(.WatchedFiles(move changes)) }
         .Owned(own) => s.own = move own
         .Tree(list) => {
+            let changes = tree_file_changes(s.entries, list)
             let open: Vec<str> = []
             for e in s.entries { if e.open { open.push(e.path.clone()) } }
             s.entries = move list
             s.find_languages()
             for e in mut s.entries { e.open = e.is_dir && open.contains(e.path) }
+            if !changes.is_empty() { fx.run(.WatchedFiles(move changes)) }
             fx.run_as(.Status, .Status)
         }
         .Changed(list) => {

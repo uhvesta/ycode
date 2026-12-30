@@ -2539,3 +2539,92 @@ test "the bundled langserve says where tests are, finds symbols and tells how fa
         assert lens && found && told
     }
 }
+
+test "watched file diffing and JSON encoding handle created, changed, and deleted files" {
+    let old_entries: Vec<Entry> = [
+        Entry { path: "/demo/src", name: "src", depth: 0, is_dir: true, open: true },
+        Entry { path: "/demo/src/a.go", name: "a.go", depth: 1, is_dir: false, open: false },
+        Entry { path: "/demo/src/old.go", name: "old.go", depth: 1, is_dir: false, open: false },
+    ]
+    let new_entries: Vec<Entry> = [
+        Entry { path: "/demo/src", name: "src", depth: 0, is_dir: true, open: true },
+        Entry { path: "/demo/src/a.go", name: "a.go", depth: 1, is_dir: false, open: false },
+        Entry { path: "/demo/src/new.go", name: "new.go", depth: 1, is_dir: false, open: false },
+    ]
+    assert tree_file_changes(old_entries, new_entries) == [
+        WatchedFile { path: "/demo/src/new.go", kind: .Created },
+        WatchedFile { path: "/demo/src/old.go", kind: .Deleted },
+    ]
+
+    let old_stamps: Map<str, Stamp> = Map.new()
+    old_stamps.insert("/demo/a.go", Stamp { mtime: 100, size: 10 })
+    old_stamps.insert("/demo/b.go", Stamp { mtime: 100, size: 20 })
+    old_stamps.insert("/demo/gone.go", Stamp { mtime: 100, size: 30 })
+    let new_stamps: Map<str, Stamp> = Map.new()
+    new_stamps.insert("/demo/a.go", Stamp { mtime: 100, size: 10 })
+    new_stamps.insert("/demo/b.go", Stamp { mtime: 200, size: 25 })
+    new_stamps.insert("/demo/added.go", Stamp { mtime: 200, size: 15 })
+    let stamp_changes = diff_file_stamps(old_stamps, new_stamps)
+    assert stamp_changes == [
+        WatchedFile { path: "/demo/added.go", kind: .Created },
+        WatchedFile { path: "/demo/b.go", kind: .Changed },
+        WatchedFile { path: "/demo/gone.go", kind: .Deleted },
+    ]
+
+    assert encode_watched_files([]) is .None
+    assert encode_watched_files(stamp_changes) == .Some(
+        r#"{"jsonrpc":"2.0","method":"workspace/didChangeWatchedFiles","params":{"changes":[{"uri":"file:///demo/added.go","type":1},{"uri":"file:///demo/b.go","type":2},{"uri":"file:///demo/gone.go","type":3}]}}"#
+    )
+}
+
+test "disk change events (created, changed, deleted) emit WatchedFiles LSP requests" {
+    // 1. Tree refresh detects Created and Deleted files and emits Request.WatchedFiles.
+    let st = opened("one")
+    st.state.entries = [
+        Entry { path: "/demo/src", name: "src", depth: 0, is_dir: true, open: true },
+        Entry { path: "/demo/src/a.go", name: "a.go", depth: 1, is_dir: false, open: false },
+        Entry { path: "/demo/src/old.go", name: "old.go", depth: 1, is_dir: false, open: false },
+    ]
+    send(mut st, .Tree([
+        Entry { path: "/demo/src", name: "src", depth: 0, is_dir: true, open: true },
+        Entry { path: "/demo/src/a.go", name: "a.go", depth: 1, is_dir: false, open: false },
+        Entry { path: "/demo/src/new.go", name: "new.go", depth: 1, is_dir: false, open: false },
+    ]))
+    let tree_req: Option<Vec<WatchedFile>> = .None
+    while st.next_request(0xFFFF_FFFF_FFFF) is .Some(r) {
+        if r is .WatchedFiles(list) { tree_req = .Some(list) }
+    }
+    assert tree_req == .Some([
+        WatchedFile { path: "/demo/src/new.go", kind: .Created },
+        WatchedFile { path: "/demo/src/old.go", kind: .Deleted },
+    ])
+
+    // 2. External disk change on an open file emits Request.WatchedFiles(.Changed).
+    send(mut st, .DiskChanged { path: "/demo/a.txt", text: "two" })
+    let disk_req: Option<Vec<WatchedFile>> = .None
+    while st.next_request(0xFFFF_FFFF_FFFF) is .Some(r) {
+        if r is .WatchedFiles(list) { disk_req = .Some(list) }
+    }
+    assert disk_req == .Some([WatchedFile { path: "/demo/a.txt", kind: .Changed }])
+
+    // 3. Saving a file emits Request.WatchedFiles(.Changed).
+    send(mut st, .Saved { path: "/demo/a.txt", rev: 2 })
+    let save_req: Option<Vec<WatchedFile>> = .None
+    while st.next_request(0xFFFF_FFFF_FFFF) is .Some(r) {
+        if r is .WatchedFiles(list) { save_req = .Some(list) }
+    }
+    assert save_req == .Some([WatchedFile { path: "/demo/a.txt", kind: .Changed }])
+
+    // 4. Closed-file WatchedFiles action emits Request.WatchedFiles.
+    let batch: Vec<WatchedFile> = [
+        WatchedFile { path: "/demo/added.go", kind: .Created },
+        WatchedFile { path: "/demo/b.go", kind: .Changed },
+        WatchedFile { path: "/demo/gone.go", kind: .Deleted },
+    ]
+    send(mut st, .WatchedFiles(batch.clone()))
+    let watched_req: Option<Vec<WatchedFile>> = .None
+    while st.next_request(0xFFFF_FFFF_FFFF) is .Some(r) {
+        if r is .WatchedFiles(list) { watched_req = .Some(list) }
+    }
+    assert watched_req == .Some(batch)
+}

@@ -168,7 +168,7 @@ pub fn prepare(o: Options) -> Driver needs { std.sys.Clock, ts.Sys, std.sys.Fs, 
     let far = far_folder()
     if far_of(far, state.root) is .Some((host, path)) { state.far_host = host; state.far_root = path }
     let top = state.top.clone()
-    let d = Driver { top, store: tca.Store.new(move state), syntax: ycode.syntax.Syntax.new("$resources/grammars"), resources, servers: Vec.new_linear(), running: Vec.new_linear(), partial: std.bytes.Bytes.new(), debuggers: Vec.new_linear(), bases: Map.new(), stamps: Map.new(), synced: Map.new(), git: Vec.new_linear(), git_out: std.bytes.Bytes.new(), crew: ts.Crew.new(), asked: Map.new(), jobs: Vec.new_linear(), wires: Vec.new_linear(), far, helpers: Vec.new_linear(), recall: Recall { noted: Map.new() }, others: Vec.new_linear() }
+    let d = Driver { top, store: tca.Store.new(move state), syntax: ycode.syntax.Syntax.new("$resources/grammars"), resources, servers: Vec.new_linear(), running: Vec.new_linear(), partial: std.bytes.Bytes.new(), debuggers: Vec.new_linear(), bases: Map.new(), stamps: Map.new(), file_stamps: Map.new(), synced: Map.new(), git: Vec.new_linear(), git_out: std.bytes.Bytes.new(), crew: ts.Crew.new(), asked: Map.new(), jobs: Vec.new_linear(), wires: Vec.new_linear(), far, helpers: Vec.new_linear(), recall: Recall { noted: Map.new() }, others: Vec.new_linear() }
     // A window goes on without colours; a picture waits for them.
     if o.snapshot.is_empty() { d.syntax.patience = 25 }
     // Reversed, because the next file comes off the end.
@@ -204,6 +204,8 @@ pub struct Driver {
     priv bases: Map<str, Vec<str>>
     /// The open files as they were on disk at the last look, and when that was.
     priv stamps: Map<str, Stamp>
+    /// All workspace files as they were on disk at the last scan, to detect external edits.
+    priv file_stamps: Map<str, Stamp>
     /// The file of the project's own commands, as it was when last read.
     priv owned: Option<Stamp> = .None
     /// The folder of the repository's pull requests, and its file as it was last read.
@@ -789,7 +791,11 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
             match try std.sys.Fs.write_atomic(path, std.bytes.of_str(text)) {
                 .Ok(_) => {
                     // What we wrote needs no reading back.
-                    if stamp_of(path) is .Some(s) && s.size == text.len() { d.stamps.insert(path.clone(), s) }
+                    if stamp_of(path) is .Some(s) {
+                        if s.size == text.len() { d.stamps.insert(path.clone(), s) }
+                        if !d.file_stamps.is_empty() { d.file_stamps.insert(path.clone(), s) }
+                    }
+                    d.walked = 0
                     if !(far_of(d.far, path) is .None) {
                         mark_unsent(d.far, path, std.sys.Clock.wall().ns.to_u64())
                         if !d.sends.contains(path) || d.jobs_send(path) { d.sends.push(path.clone()) }
@@ -851,6 +857,13 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
         .LspConfig(settings_json) => {
             for i in 0..d.servers.len_linear() {
                 if d.servers[i].alive { d.servers[i].did_change_config(settings_json) }
+            }
+        }
+        .WatchedFiles(changes) => {
+            if !changes.is_empty() {
+                for i in 0..d.servers.len_linear() {
+                    if d.servers[i].alive { d.servers[i].did_change_watched_files(changes.clone()) }
+                }
             }
         }
         .WorkspaceSymbols(query) => {
@@ -1037,13 +1050,18 @@ pub fn Driver.watch(mut d: Driver, now: u64) needs { std.sys.Fs, std.sys.Clock }
         let old: Option<Stamp> = match d.stamps.get_view(path) { .Some(o) => .Some(o.to_owned()), .None => .None }
         if old is .Some(o) && o == stamp { continue }
         d.stamps.insert(path.clone(), stamp)
+        if !d.file_stamps.is_empty() { d.file_stamps.insert(path.clone(), stamp) }
         let .Some(text) = (try std.sys.Fs.read_text(path)).ok() else { continue }
         // Our own save changes the stamp too.
         if Buffer.from_text(text).lines != d.store.state.docs[i].buffer.lines { d.reread.push(path.clone()); d.send(.DiskChanged { path, text }) }
     }
     d.read_own()
     let branch = read_branch(d.store.state.root)
-    if branch != d.store.state.branch { d.send(.Branch(branch)) }
+    if branch != d.store.state.branch {
+        d.send(.Branch(branch))
+        d.walked = 0
+        d.folders.clear()
+    }
     d.read_pulls()
     if d.store.state.pull() is .Some(p) {
         let stamp = d.branch_stamp()
@@ -1055,23 +1073,48 @@ pub fn Driver.watch(mut d: Driver, now: u64) needs { std.sys.Fs, std.sys.Clock }
         if d.store.state.leafed() is .Talk && wall_ms() > d.store.state.clock + 60_000 { d.send(.Clock(wall_ms())) }
     }
     if now < d.walked { return }
-    if same_folders(d.store.state.root, d.store.state.entries, mut d.folders) {
-        d.walked = now + greater(std.sys.Clock.now().saturating_sub(now) * 50, 3_000_000_000)
-        return
+    if !same_folders(d.store.state.root, d.store.state.entries, mut d.folders) {
+        let list = read_tree(d.store.state.root)
+        let same = list.len() == d.store.state.entries.len()
+        if same { for i in 0..list.len() { if list[i].path != d.store.state.entries[i].path { same = false; break } } }
+        if !same {
+            // Files that came are read, and files that went leave the index.
+            let old: Map<str, u8> = Map.new()
+            for e in d.store.state.entries { if !e.is_dir { old.insert(e.path.clone(), 1) } }
+            for e in list {
+                if !e.is_dir && old.remove(e.path) is .None {
+                    d.reread.push(e.path.clone())
+                    if !d.file_stamps.is_empty() { if stamp_of(e.path) is .Some(s) { d.file_stamps.insert(e.path.clone(), s) } }
+                }
+            }
+            for path in old.keys_view() {
+                d.reread.push(path.clone())
+                let _ = d.file_stamps.remove(path)
+            }
+            d.send(.Tree(move list))
+            find_scripts(mut d.store.state.langs, d.reread)
+        }
     }
-    let list = read_tree(d.store.state.root)
+    // Scan workspace file stamps so closed files modified on disk (e.g. git checkout or an agent)
+    // trigger workspace/didChangeWatchedFiles and symbol re-indexing.
+    if d.file_stamps.is_empty() {
+        for e in d.store.state.entries {
+            if !e.is_dir { if stamp_of(e.path) is .Some(s) { d.file_stamps.insert(e.path.clone(), s) } }
+        }
+    } else {
+        let current: Map<str, Stamp> = Map.new()
+        for e in d.store.state.entries {
+            if !e.is_dir { if stamp_of(e.path) is .Some(s) { current.insert(e.path.clone(), s) } }
+        }
+        let changes = diff_file_stamps(d.file_stamps, current)
+        d.file_stamps = move current
+        if !changes.is_empty() {
+            for c in changes { if !d.reread.contains(c.path) { d.reread.push(c.path.clone()) } }
+            d.send(.WatchedFiles(move changes))
+        }
+    }
     let took = std.sys.Clock.now().saturating_sub(now)
     d.walked = now + greater(took * 50, 3_000_000_000)
-    let same = list.len() == d.store.state.entries.len()
-    if same { for i in 0..list.len() { if list[i].path != d.store.state.entries[i].path { same = false; break } } }
-    if same { return }
-    // Files that came are read, and files that went leave the index.
-    let old: Map<str, u8> = Map.new()
-    for e in d.store.state.entries { if !e.is_dir { old.insert(e.path.clone(), 1) } }
-    for e in list { if !e.is_dir && old.remove(e.path) is .None { d.reread.push(e.path.clone()) } }
-    for path in old.keys_view() { d.reread.push(path.clone()) }
-    d.send(.Tree(move list))
-    find_scripts(mut d.store.state.langs, d.reread)
 }
 
 /// Whether `key` is the first non-absent language server command for `l`.
@@ -1649,6 +1692,7 @@ priv fn Driver.help_lines(mut d: Driver, path: str, text: str) -> Vec<HelpLine> 
 priv fn Driver.apply(mut d: Driver, all: Vec<FileEdit>) needs { std.sys.Fs, std.sys.Process } {
     let paths: Vec<str> = []
     for e in all { if !paths.contains(e.at.path) { paths.push(e.at.path.clone()) } }
+    let written: Vec<WatchedFile> = []
     for path in paths {
         let lines = d.lines_of(path)
         let edits: Vec<Edit> = []
@@ -1659,8 +1703,15 @@ priv fn Driver.apply(mut d: Driver, all: Vec<FileEdit>) needs { std.sys.Fs, std.
         let .Some(text) = (try std.sys.Fs.read_text(path)).ok() else { continue }
         let b = Buffer.from_text(text)
         b.replace_all(edits)
-        if (try std.sys.Fs.write_atomic(path, std.bytes.of_str(b.text()))) is .Err(e) { d.send(.Printed("can't save $path: ${e.kind}")) }
+        match try std.sys.Fs.write_atomic(path, std.bytes.of_str(b.text())) {
+            .Ok(_) => {
+                if !d.file_stamps.is_empty() { if stamp_of(path) is .Some(s) { d.file_stamps.insert(path.clone(), s) } }
+                written.push(WatchedFile { path: path.clone(), kind: .Changed })
+            }
+            .Err(e) => d.send(.Printed("can't save $path: ${e.kind}"))
+        }
     }
+    if !written.is_empty() { d.send(.WatchedFiles(move written)) }
     d.status()
 }
 
@@ -1671,7 +1722,46 @@ pub fn Driver.lines_of(d: Driver, path: str) -> Vec<str> needs { std.sys.Fs } {
 
 /// A file's time and size on disk.
 @derive(Copy, Eq)
-pub struct Stamp { mtime: i64, size: u64 }
+pub struct Stamp { pub mtime: i64, pub size: u64 }
+
+/// Diffs old and new project tree entries into `Created` / `Deleted` watched-file events.
+pub fn tree_file_changes(old_entries: Vec<Entry>, new_entries: Vec<Entry>) -> Vec<WatchedFile> {
+    let old: Map<str, u8> = Map.new()
+    for e in old_entries { if !e.is_dir { old.insert(e.path.clone(), 1) } }
+    let out: Vec<WatchedFile> = []
+    for e in new_entries {
+        if !e.is_dir && old.remove(e.path) is .None {
+            out.push(WatchedFile { path: e.path.clone(), kind: .Created })
+        }
+    }
+    for path in old.keys_view() {
+        out.push(WatchedFile { path: path.clone(), kind: .Deleted })
+    }
+    out.sort_by { a, b => a.path.cmp(b.path) }
+    out
+}
+
+/// Compares `old_stamps` against `new_stamps` and returns `Created`, `Changed`, and `Deleted`
+/// watched-file events sorted by path.
+pub fn diff_file_stamps(old_stamps: Map<str, Stamp>, new_stamps: Map<str, Stamp>) -> Vec<WatchedFile> {
+    let out: Vec<WatchedFile> = []
+    for path in new_stamps.keys_view() {
+        let .Some(ns) = new_stamps.get_view(path) else { continue }
+        match old_stamps.get_view(path) {
+            .None => out.push(WatchedFile { path: path.clone(), kind: .Created })
+            .Some(os) => if os.to_owned() != ns.to_owned() {
+                out.push(WatchedFile { path: path.clone(), kind: .Changed })
+            }
+        }
+    }
+    for path in old_stamps.keys_view() {
+        if new_stamps.get_view(path) is .None {
+            out.push(WatchedFile { path: path.clone(), kind: .Deleted })
+        }
+    }
+    out.sort_by { a, b => a.path.cmp(b.path) }
+    out
+}
 
 priv fn place(lines: Vec<str>, at: (u64, u64)) -> Pos {
     if at.0 >= lines.len() { return Pos { line: lines.len().saturating_sub(1), col: 0 } }

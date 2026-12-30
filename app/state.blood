@@ -713,6 +713,8 @@ pub enum Action {
     Compared { path: str, rev: u64, bars: Vec<Bar> }
     /// An open file's new text, after something else wrote it.
     DiskChanged { path: str, text: str }
+    /// One or more workspace files were created, modified, or deleted on disk.
+    WatchedFiles(Vec<WatchedFile>)
     /// The project's files, after some came or went.
     Tree(Vec<Entry>)
     /// Direct entries of a folder not in the project tree, for a breadcrumb menu.
@@ -816,6 +818,8 @@ pub enum Request {
     InlayHints { path: str, start_line: u64, end_line: u64 }
     /// Pushes `workspace/didChangeConfiguration` JSON settings to running language servers.
     LspConfig(str)
+    /// Notifies running language servers via `workspace/didChangeWatchedFiles`.
+    WatchedFiles(Vec<WatchedFile>)
     /// Asks running language servers for `workspace/symbol` matches.
     WorkspaceSymbols(str)
     /// Asks the language server for `textDocument/codeLens` items for `path`.

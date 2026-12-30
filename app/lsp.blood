@@ -61,6 +61,27 @@ pub struct FileEdit { pub at: Place, pub text: str }
 @derive(Eq, Show)
 pub struct Raw { pub from: (u64, u64), pub to: (u64, u64), pub severity: Severity, pub message: str }
 
+/// LSP `FileChangeType` for `workspace/didChangeWatchedFiles`.
+@derive(Copy, Eq, Show)
+pub enum FileChangeKind { Created, Changed, Deleted }
+
+/// One watched-file change event to forward to language servers.
+@derive(Eq, Show)
+pub struct WatchedFile { pub path: str, pub kind: FileChangeKind }
+
+priv fn to_lsp_file_events(changes: Vec<WatchedFile>) -> Vec<lsp.FileEvent> {
+    let events = Vec.with_capacity<lsp.FileEvent>(changes.len())
+    for c in changes {
+        let kind: lsp.FileChangeType = match c.kind { .Created => .Created, .Changed => .Changed, .Deleted => .Deleted }
+        events.push(lsp.FileEvent { uri: c.path.clone(), kind })
+    }
+    events
+}
+
+pub fn encode_watched_files(changes: Vec<WatchedFile>) -> Option<str> {
+    lsp.encode_watched_files(to_lsp_file_events(changes))
+}
+
 pub fn quote(s: str) -> str { lsp.quote(s) }
 
 pub fn from_utf16(line: str, unit: u64) -> u64 { lsp.from_utf16(line, unit) }
@@ -239,6 +260,11 @@ pub fn Server.rename(mut s: Server, path: str, line: u64, unit: u64, to: str) { 
 pub fn Server.inlay_hints(mut s: Server, path: str, start_line: u64, end_line: u64) { s.client.inlay_hints(path, start_line, end_line) }
 
 pub fn Server.did_change_config(mut s: Server, settings_json: str) { s.client.did_change_config(settings_json) }
+
+pub fn Server.did_change_watched_files(mut s: Server, changes: Vec<WatchedFile>) {
+    if changes.is_empty() { return }
+    s.client.did_change_watched_files(to_lsp_file_events(changes))
+}
 
 pub fn Server.workspace_symbols(mut s: Server, query: str) { s.client.workspace_symbols(query) }
 
