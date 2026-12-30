@@ -134,6 +134,10 @@ pub struct Doc {
     pub conflict: bool = false
     /// Set after warning once about closing a conflicted tab; a second close discards edits.
     pub close_warned: bool = false
+    /// Set while waiting for a save to finish before closing this tab.
+    pub closing: bool = false
+    /// Whether to record this tab in `State.closed` when its deferred close finishes.
+    pub close_record: bool = true
 }
 
 /// Index of the test/benchmark gutter lens on `line`, if any.
@@ -655,6 +659,7 @@ pub enum Action {
     // What the driver sends back.
     Loaded { path: str, text: str }
     Saved { path: str, rev: u64 }
+    SaveFailed { path: str, reason: str }
     Highlighted { path: str, rev: u64, paint: Paint }
     /// Symbols of files; `fresh` ones were never listed before.
     Scanned { files: Batch, fresh: bool }

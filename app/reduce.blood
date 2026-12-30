@@ -220,7 +220,15 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         .Turn { path, open } => turn(mut s, path, open)
         .Viewed => mark_viewed(mut s, mut fx)
         .ReviewSplit(on) => {
-            rework(mut s) { mut r => if r.split != on { r.pick = .None }; r.split = on; r.settle_side() }
+            let lh = s.line_height()
+            rework(mut s) { mut r =>
+                let at = r.anchor()
+                if r.split != on { r.pick = .None }
+                r.split = on
+                r.place(lh)
+                r.return_to(at)
+                r.settle_side()
+            }
             show_selected(mut s)
         }
         .ReviewHunks(on) => show_hunks(mut s, on)
@@ -319,9 +327,22 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
                 s.docs[i].buffer.saved_rev = rev
                 s.docs[i].conflict = false
                 s.docs[i].close_warned = false
+                if s.docs[i].closing && !s.docs[i].buffer.is_dirty() {
+                    let record = s.docs[i].close_record
+                    finish_close(mut s, i, record, mut fx)
+                }
             }
             fx.run(.WatchedFiles([WatchedFile { path: path.clone(), kind: .Changed }]))
             fx.run_as(.Status, .Status)
+            if !s.remarks.is_empty() || s.draft is .Some(_) { fx.run(.KeepRemarks) }
+        }
+        .SaveFailed { path, reason } => {
+            if s.find_doc(path) is .Some(i) {
+                s.docs[i].closing = false
+                activate(mut s, i)
+            }
+            s.notice = if reason.is_empty() { "Could not save ${base_name(path)}" } else { "Could not save ${base_name(path)}: $reason" }
+            fx.debounce(.Notice, NOTICE, .NoticeOver)
         }
         .Highlighted { path, rev, paint } => {
             if s.find_doc(path) is .Some(i) && s.docs[i].buffer.rev == rev { s.docs[i].painted += 1; paint.lay(mut s.docs[i].spans, mut s.docs[i].symbols) }
@@ -529,12 +550,41 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             fx.run(.WatchedFiles([WatchedFile { path: path.clone(), kind: .Changed }]))
             if s.find_doc(path) is .Some(i) {
                 if s.docs[i].buffer.is_dirty() { s.docs[i].conflict = true; s.docs[i].close_warned = false; return }
-                let shown = s.active
+                let old_lines = s.docs[i].buffer.lines.clone()
+                let rev = s.docs[i].buffer.rev
                 let scroll = s.docs[i].scroll
-                s.active = i
-                edit(mut s, mut fx) { mut b => b.take_disk(text) }
-                s.docs[i].scroll = scroll
-                s.active = shown
+                s.docs[i].buffer.take_disk(text)
+                let new_lines = s.docs[i].buffer.lines.clone()
+                if old_lines != new_lines {
+                    s.docs[i].breakpoints = moved_by_diff(s.docs[i].breakpoints, old_lines, new_lines)
+                    let placed: Vec<(u64, str)> = []
+                    for p in s.docs[i].placed { let to = shift_line_by_diff(old_lines, new_lines, p.0); if placed.find_index({ q => q.0 == to }) is .None { placed.push((to, p.1.clone())) } }
+                    s.docs[i].placed = placed
+                    let unverified: Vec<(u64, str)> = []
+                    for u in s.docs[i].unverified { let to = shift_line_by_diff(old_lines, new_lines, u.0); if unverified.find_index({ q => q.0 == to }) is .None { unverified.push((to, u.1.clone())) } }
+                    s.docs[i].unverified = unverified
+                    s.docs[i].bookmarks = moved_by_diff(s.docs[i].bookmarks, old_lines, new_lines)
+                    move_remarks_by_diff(mut s, path.clone(), old_lines, new_lines)
+                    if !s.docs[i].hints.is_empty() {
+                        for h in mut s.docs[i].hints { h.pos.line = shift_line_by_diff(old_lines, new_lines, h.pos.line) }
+                    }
+                    if !s.docs[i].folds.is_empty() {
+                        let folds: Vec<(u64, u64)> = []
+                        for f in s.docs[i].folds {
+                            let from = shift_line_by_diff(old_lines, new_lines, f.0)
+                            let to = shift_line_by_diff(old_lines, new_lines, f.1)
+                            if from < to { folds.push((from, to)) }
+                        }
+                        s.docs[i].folds = move folds
+                    }
+                }
+                if s.docs[i].buffer.rev != rev {
+                    let shown = s.active
+                    s.active = i
+                    edited(mut s, mut fx)
+                    s.docs[i].scroll = scroll
+                    s.active = shown
+                }
             }
         }
         .WatchedFiles(changes) => if !changes.is_empty() { fx.run(.WatchedFiles(move changes)) }
@@ -781,6 +831,7 @@ pub fn show_caret(mut s: State) {
 /// Follows an edit: recolours the file at once, and tells the language server after a pause.
 priv fn edited(mut s: State, mut fx: tca.Effect<Action, Request, Slot>) {
     s.docs[s.active].close_warned = false
+    s.docs[s.active].closing = false
     let path = s.docs[s.active].path.clone()
     let key = slot_hash(path)
     fx.run_as(.Highlight, .Highlight(path.clone()))
@@ -801,6 +852,39 @@ pub fn moved(marks: Vec<u64>, kept: u64, old: u64, new: u64) -> Vec<u64> {
     let out: Vec<u64> = []
     for m in marks {
         let to = moved_line(m, kept, old, new)
+        if !out.contains(to) { out.push(to) }
+    }
+    out
+}
+
+/// Where `line` moves after `old_lines` changes to `new_lines`, using common prefix and suffix.
+pub fn shift_line_by_diff(old_lines: Vec<str>, new_lines: Vec<str>, line: u64) -> u64 {
+    let old_len = old_lines.len()
+    let new_len = new_lines.len()
+    if new_len == 0 { return 0 }
+    let min_len = lesser(old_len, new_len)
+    let prefix: u64 = 0
+    while prefix < min_len && old_lines[prefix] == new_lines[prefix] { prefix += 1 }
+    let suffix: u64 = 0
+    while prefix + suffix < min_len && old_lines[old_len - 1 - suffix] == new_lines[new_len - 1 - suffix] { suffix += 1 }
+    let old_end = old_len - suffix
+    let new_end = new_len - suffix
+    if line < prefix {
+        line
+    } else if line >= old_end {
+        new_end + (line - old_end)
+    } else if new_end > prefix {
+        lesser(line, new_end - 1)
+    } else {
+        lesser(prefix, new_len - 1)
+    }
+}
+
+/// Marks shifted according to the diff between `old_lines` and `new_lines`.
+pub fn moved_by_diff(marks: Vec<u64>, old_lines: Vec<str>, new_lines: Vec<str>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for m in marks {
+        let to = shift_line_by_diff(old_lines, new_lines, m)
         if !out.contains(to) { out.push(to) }
     }
     out
@@ -930,7 +1014,8 @@ priv fn without(lines: Vec<u64>, placed: Vec<(u64, str)>, by: str) -> (Vec<u64>,
 
 /// Closes a tab, saving it first so no edit is lost unless the file changed on disk.
 priv fn close(mut s: State, i: u64, record: bool, mut fx: tca.Effect<Action, Request, Slot>) {
-    if i < s.docs.len() && s.docs[i].buffer.is_dirty() {
+    if i >= s.docs.len() { return }
+    if s.docs[i].buffer.is_dirty() {
         if s.docs[i].conflict {
             if !s.docs[i].close_warned {
                 s.docs[i].close_warned = true
@@ -940,20 +1025,27 @@ priv fn close(mut s: State, i: u64, record: bool, mut fx: tca.Effect<Action, Req
                 return
             }
         } else {
+            s.docs[i].closing = true
+            s.docs[i].close_record = record
             fx.run(.Save { path: s.docs[i].path.clone(), text: s.docs[i].buffer.text(), rev: s.docs[i].buffer.rev })
+            return
         }
     }
-    if i < s.docs.len() {
-        let path = s.docs[i].path.clone()
-        let at = s.docs[i].buffer.cursor
-        fx.run(.LspClose(path.clone()))
-        s.parked.retain { p => p.path != path }
-        if !s.docs[i].breakpoints.is_empty() { s.parked.push(Parked { path: path.clone(), lines: s.docs[i].breakpoints.clone(), placed: s.docs[i].placed.clone() }) }
-        if record {
-            s.closed.retain { c => !(c is .Doc { path: p, .. } && p == path) }
-            s.closed.push(.Doc { path, at })
-            if s.closed.len() > 50 { let _ = try s.closed.remove(0) }
-        }
+    finish_close(mut s, i, record, mut fx)
+}
+
+/// Removes tab `i` from `s.docs` and notifies LSP / parks breakpoints / records reopen history.
+priv fn finish_close(mut s: State, i: u64, record: bool, mut fx: tca.Effect<Action, Request, Slot>) {
+    if i >= s.docs.len() { return }
+    let path = s.docs[i].path.clone()
+    let at = s.docs[i].buffer.cursor
+    fx.run(.LspClose(path.clone()))
+    s.parked.retain { p => p.path != path }
+    if !s.docs[i].breakpoints.is_empty() { s.parked.push(Parked { path: path.clone(), lines: s.docs[i].breakpoints.clone(), placed: s.docs[i].placed.clone() }) }
+    if record {
+        s.closed.retain { c => !(c is .Doc { path: p, .. } && p == path) }
+        s.closed.push(.Doc { path, at })
+        if s.closed.len() > 50 { let _ = try s.closed.remove(0) }
     }
     if s.docs.try_remove(i) is .None { return }
     if s.active > i || s.active >= s.docs.len() { s.active = s.active.saturating_sub(1) }
@@ -2400,7 +2492,17 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request, Slot
             reduce(mut s, .Patch { name, text }, mut fx)
         }
         .ReviewPaste => { s.paste_patch = true; fx.run(.Paste) }
-        .ReviewMode => rework(mut s) { mut r => r.split = !r.split; r.settle_side() }
+        .ReviewMode => {
+            let lh = s.line_height()
+            rework(mut s) { mut r =>
+                let at = r.anchor()
+                r.split = !r.split
+                r.pick = .None
+                r.place(lh)
+                r.return_to(at)
+                r.settle_side()
+            }
+        }
         .ReviewHunks => show_hunks(mut s, match s.review { .Some(r) => !r.hunks, .None => false })
         .NewPull => new_pull(mut s, mut fx)
         .ReviewDone => hand_over(s, mut fx)

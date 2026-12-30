@@ -98,10 +98,40 @@ pub fn drop_remark(mut s: State, i: u64) {
     s.remarks.retain { _ => k += 1; k - 1 != i }
 }
 
+priv fn move_remark(mut r: Remark, kept: u64, old: u64, new: u64) {
+    let start = r.line.saturating_sub(r.count.saturating_sub(1))
+    let new_start = moved_line(start, kept, old, new)
+    let new_end = moved_line(r.line, kept, old, new)
+    r.line = greater(new_end, new_start)
+    r.count = r.line - new_start + 1
+}
+
 /// Follows an edit of the file at `path` that took it from `old` lines to `new`.
 pub fn move_remarks(mut s: State, path: str, kept: u64, old: u64, new: u64) {
-    for r in mut s.remarks { if r.path == path { r.line = moved_line(r.line, kept, old, new); r.count = lesser(r.count, r.line + 1) } }
-    change(mut s.draft) { mut d => if d.on.path == path { d.on.line = moved_line(d.on.line, kept, old, new) } }
+    for r in mut s.remarks { if r.path == path { move_remark(mut r, kept, old, new) } }
+    change(mut s.draft) { mut d => if d.on.path == path { move_remark(mut d.on, kept, old, new) } }
+}
+
+/// Follows a disk change of the file at `path` using the line diff between `old_lines` and `new_lines`.
+pub fn move_remarks_by_diff(mut s: State, path: str, old_lines: Vec<str>, new_lines: Vec<str>) {
+    for r in mut s.remarks {
+        if r.path == path {
+            let start = r.line.saturating_sub(r.count.saturating_sub(1))
+            let new_start = shift_line_by_diff(old_lines, new_lines, start)
+            let new_end = shift_line_by_diff(old_lines, new_lines, r.line)
+            r.line = greater(new_end, new_start)
+            r.count = r.line - new_start + 1
+        }
+    }
+    change(mut s.draft) { mut d =>
+        if d.on.path == path {
+            let start = d.on.line.saturating_sub(d.on.count.saturating_sub(1))
+            let new_start = shift_line_by_diff(old_lines, new_lines, start)
+            let new_end = shift_line_by_diff(old_lines, new_lines, d.on.line)
+            d.on.line = greater(new_end, new_start)
+            d.on.count = d.on.line - new_start + 1
+        }
+    }
 }
 
 /// Runs a command while a comment is written. False if it is one that works the same everywhere.
@@ -169,9 +199,19 @@ pub fn State.remark_order(s: State) -> Vec<u64> {
 // ---- Between launches
 
 pub fn remarks_json(s: State) -> str {
+    let all: Vec<Remark> = []
+    for i in s.remark_order() { all.push(s.remarks[i].clone()) }
+    if s.draft is .Some(dr) {
+        let trimmed = dr.on.text.trim().clone()
+        if !trimmed.is_empty() {
+            let r = dr.on.clone()
+            r.text = trimmed
+            all.push(r)
+            all.sort_by { a, b => if a.path == b.path { a.line.cmp(b.line) } else { a.path.cmp(b.path) } }
+        }
+    }
     let list: Vec<str> = []
-    for i in s.remark_order() {
-        let r = s.remarks[i].clone()
+    for r in all {
         list.push("{\"file\":${quote(r.path)},\"line\":${r.line + 1},\"count\":${r.count},\"text\":${quote(r.text)},\"by\":${if r.by.is_empty() { "null" } else { quote(r.by) }}${if r.quote.is_empty() { "" } else { ",\"quote\":${quote(r.quote)},\"col\":${r.col}" }}}")
     }
     "[${std.text.join(list, ",")}]"
@@ -203,7 +243,8 @@ pub fn Driver.recall_remarks(mut d: Driver) needs { std.sys.Env, std.sys.Fs } {
 
 pub fn Driver.keep_remarks(d: Driver) needs { std.sys.Env, std.sys.Fs } {
     let path = remarks_file(d.store.state.root)
-    if d.store.state.remarks.is_empty() { let _ = try std.sys.Fs.remove(path); return }
+    let has_draft = match d.store.state.draft { .Some(dr) => !dr.on.text.trim().is_empty(), .None => false }
+    if d.store.state.remarks.is_empty() && !has_draft { let _ = try std.sys.Fs.remove(path); return }
     let _ = try std.sys.Fs.make_dir_all("${door_folder()}/comments")
     let _ = try std.sys.write_text(path, remarks_json(d.store.state))
 }
