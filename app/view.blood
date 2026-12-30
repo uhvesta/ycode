@@ -99,7 +99,16 @@ priv fn activity_text(s: State) -> (str, ui.Color, str) {
     let c = Chrome.of(s.colors().dark)
     let when = if s.activity_at.is_empty() { "" } else { "Today at ${s.activity_at}" }
     match s.activity {
-        .Idle => if s.unread > 0 { ("Indexing ${s.unread} Files…", c.accent, "") } else { ("Ready", c.dim, when) }, .Indexing => ("Indexing…", c.accent, ""), .Building => ("Building…", c.accent, ""), .Running => if s.debug is .Some(k) && k.paused { ("Paused at ${k.reason}", c.ok, "") } else { ("Running ${s.project}", c.accent, "") }
+        .Idle => {
+            if s.active_progress() is .Some(p) {
+                let body = if !p.message.is_empty() {
+                    if p.title.is_empty() { p.message.clone() } else { "${p.title} ${p.message}" }
+                } else { p.title.clone() }
+                let label = if s.in_review() { "Diff vs ${s.lsp_diff_base} · $body" } else { body }
+                (label, c.accent, "")
+            } else if s.unread > 0 { ("Indexing ${s.unread} Files…", c.accent, "") } else { ("Ready", c.dim, when) }
+        }
+        .Indexing => ("Indexing…", c.accent, ""), .Building => ("Building…", c.accent, ""), .Running => if s.debug is .Some(k) && k.paused { ("Paused at ${k.reason}", c.ok, "") } else { ("Running ${s.project}", c.accent, "") }
         .Testing => ("Testing…", c.accent, ""), .Succeeded => ("Succeeded", c.ok, when), .Failed => ("Failed", c.error, when), .Stopped => ("Stopped", c.dim, "")
     }
 }
@@ -144,7 +153,18 @@ priv fn toolbar(s: State, c: Chrome, mut v: ui.View<Action>) {
                 right -= 38.0
             }
             if !when.is_empty() { write(mut v, ax + 18.0 + hw + bw, 12.0, 180.0, 28.0, "|  $when", c.dim, f12) }
-            if busy && !(s.debug is .Some(k) && k.paused) {
+            let prog: Option<Progress> = if s.activity is .Idle { s.active_progress() } else { .None }
+            if prog is .Some(p) {
+                let frac: f32 = match p.percentage {
+                    .Some(pct) => {
+                        write_right(mut v, right - 44.0, 12.0, 44.0, 28.0, "$pct%", c.dim, 11.5)
+                        lesser_f(pct.to_f32() / 100.0, 1.0)
+                    }
+                    .None => 0.35
+                }
+                fill(mut v, ax + 8.0, 37.0, aw - 16.0, 2.0, c.line, 1.0)
+                fill(mut v, ax + 8.0, 37.0, (aw - 16.0) * frac, 2.0, c.accent, 1.0)
+            } else if busy && !(s.debug is .Some(k) && k.paused) {
                 fill(mut v, ax + 8.0, 37.0, aw - 16.0, 2.0, c.pill, 1.0)
                 fill(mut v, ax + 8.0, 37.0, (aw - 16.0) * 0.42, 2.0, c.accent, 1.0)
             }
@@ -847,18 +867,6 @@ priv fn status_bar(s: State, c: Chrome, mut v: ui.View<Action>) {
             let live = match s.lang() { .Some(l) => s.server_of_lang(l.id) is .Some(_), .None => false }
             fill(mut v, 44.0, 10.0, 6.0, 6.0, if live { c.ok } else { c.faint }, 3.0)
             write(mut v, 55.0, 0.0, 240.0, STATUS, server, c.dim, ink(11.0, 0))
-        }
-        let conflict = match s.doc() { .Some(d) => d.conflict, .None => false }
-        if !conflict {
-            if s.active_progress() is .Some(p) {
-                let text = format_progress(p, s.now_ms())
-                let px: f32 = if server.is_empty() { 44.0 } else { 220.0 }
-                let room = w - px - 300.0
-                if room > 80.0 {
-                    let font = ink(11.0, 0)
-                    write(mut v, px, 0.0, room, STATUS, fit(mut v, text, room, font), c.dim, font)
-                }
-            }
         }
         icon_button(mut v, "debug", .SidebarBottom, 14.0, 28.0, 20.0, if s.low_tab() is .None { c.dim } else { c.accent }, c.hover, tip(s, "Show or Hide Panel", .TogglePanel), .Command(.TogglePanel))
     }

@@ -570,7 +570,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         .WorkspaceSymbols { query, items } => {
             s.workspace_symbol_query = move query
             s.workspace_symbols = move items
-            if s.palette is .Some(p) && (p.mode is .WorkspaceSymbols || (p.mode is .Files && p.query.starts_with("#"))) { refill(mut s) }
+            if s.palette is .Some(p) && (p.mode is .WorkspaceSymbols || (p.mode is .Files && !p.query.is_empty())) { refill(mut s) }
         }
         .SetDiffBase(base) => {
             let trimmed = base.trim().clone()
@@ -1320,8 +1320,8 @@ priv fn workspace_symbol_query_of(p: Palette) -> Option<str> {
     if p.mode is .WorkspaceSymbols {
         return .Some(if p.query.starts_with("#") { p.query[1..].clone() } else { p.query.clone() })
     }
-    if p.mode is .Files && p.query.starts_with("#") {
-        return .Some(p.query[1..].clone())
+    if p.mode is .Files && !p.query.is_empty() {
+        return .Some(if p.query.starts_with("#") { p.query[1..].clone() } else { p.query.clone() })
     }
     .None
 }
@@ -1487,6 +1487,12 @@ priv fn refill(mut s: State) {
                         let rel = if path.starts_with(root_prefix) { path[root_prefix.len()..] } else { path[0..] }
                         picks.push(Pick { title: s.index.name(x), detail: "$rel:${x.line + 1}", kind: x.kind, matched, score: sc, does: .Open { path, at: .Some(x.at()) } })
                     }
+                }
+                // Merge workspace + external LSP symbols (with pkg@version container pills) into Open Quickly.
+                if !s.workspace_symbols.is_empty() {
+                    fill_workspace_symbols(s, query.clone(), limit, mut picks, mut more)
+                    picks.sort_by { a, b => b.score.cmp(a.score) }
+                    if picks.len() > limit { more = true; picks.truncate(limit) }
                 }
             }
         }

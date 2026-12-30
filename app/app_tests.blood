@@ -2168,23 +2168,23 @@ test "calm progress indicator respects 250ms delay threshold and formats braille
     assert st.state.active_progress() is .None
 }
 
-test "workspace symbol picker supports #query and pkg@version container pills" {
+test "unified Open Quickly merges files and workspace/external symbols without # prefix" {
     let st = opened("import com.google.common.collect.ImmutableList;\n")
-    send(mut st, .Command(.WorkspaceSymbols))
-    assert st.next_request(0) == .Some(.WorkspaceSymbols(""))
+    st.state.entries = [Entry { path: "/demo/src/ImmutableListTest.java", name: "ImmutableListTest.java", depth: 1, is_dir: false }]
     send(mut st, .WorkspaceSymbols {
-        query: "Imm",
+        query: "ImmutableList",
         items: [
             WorkspaceSymbol { name: "ImmutableList", container: "guava@33.0.0-jre", kind: .Class, path: "/deps/guava/ImmutableList.java", at: Pos { line: 42, col: 0 } },
             WorkspaceSymbol { name: "HashMap", container: "std", kind: .Class, path: "/deps/jdk/HashMap.java", at: Pos { line: 10, col: 0 } },
         ],
     })
-    send(mut st, .Text("#Imm"))
-    assert st.next_request(0xFFFF_FFFF_FFFF) == .Some(.WorkspaceSymbols("Imm"))
+    send(mut st, .Command(.OpenQuickly))
+    send(mut st, .Text("ImmutableList"))
+    assert st.next_request(0xFFFF_FFFF_FFFF) == .Some(.WorkspaceSymbols("ImmutableList"))
     let .Some(p) = st.state.palette else { assert false; return }
-    assert p.picks.len() == 1
-    assert p.picks[0].title == "ImmutableList"
-    assert p.picks[0].pill == "guava@33.0.0-jre"
+    assert p.picks.len() == 2
+    assert p.picks.find_index({ x => x.title == "ImmutableListTest.java" && x.kind is .File }) is .Some(_)
+    assert p.picks.find_index({ x => x.title == "ImmutableList" && x.pill == "guava@33.0.0-jre" }) is .Some(_)
 }
 
 test "langserve config toggles emit workspace/didChangeConfiguration payloads" {
@@ -2238,7 +2238,7 @@ test "headless render of langserve progress and symbol picker views" {
     send(mut st1, .ProgressBegin { token: "idx", title: "Indexing", message: "2,140/3,250", percentage: .Some(66), now_ms: 1000 })
     assert render_png(st1.state, "$dir/ycode-render-ide-progress.png")
 
-    // 2. Diff / Review view with calm diff progress indicator
+    // 2. Diff / Review view with calm diff progress indicator in top Activity pill
     let st2 = opened("package com.acme.ledger;\n")
     st2.state.width = 1200.0
     st2.state.height = 760.0
@@ -2248,26 +2248,30 @@ test "headless render of langserve progress and symbol picker views" {
     st2.state.clock = 1600
     let patch = "diff --git a/src/LedgerService.java b/src/LedgerService.java\n--- a/src/LedgerService.java\n+++ b/src/LedgerService.java\n@@ -1,4 +1,5 @@\n public final class LedgerService {\n-    public List<String> entries() {\n+    public ImmutableList<String> entries() {\n+        // Uses Guava ImmutableList\n         return ImmutableList.of(\"open\", \"posted\");\n     }\n }\n"
     send(mut st2, .Patch { name: "Diff vs main", text: patch })
-    send(mut st2, .ProgressBegin { token: "diff", title: "Checking 12 files…", message: "", percentage: .None, now_ms: 1000 })
+    send(mut st2, .ProgressBegin { token: "diff", title: "Checking 12 files", message: "", percentage: .None, now_ms: 1000 })
     assert render_png(st2.state, "$dir/ycode-render-diff-progress.png")
 
-    // 3. Workspace + External #query / pkg@version symbol picker
-    let st3 = opened("package com.acme.ledger;\n\npublic final class LedgerService {}\n")
+    // 3. Unified Open Quickly (⌘⇧O) showing files + workspace/external symbols together without # prefix
+    let st3 = opened("package com.acme.ledger;\n\nimport com.google.common.collect.ImmutableList;\n\npublic final class LedgerService {}\n")
     st3.state.width = 1200.0
     st3.state.height = 760.0
     st3.state.project = "ledger"
     st3.state.branch = "work/langserve-v2"
-    send(mut st3, .Command(.WorkspaceSymbols))
+    st3.state.entries = [
+        Entry { path: "/demo/src/ImmutableListTest.java", name: "ImmutableListTest.java", depth: 1, is_dir: false },
+        Entry { path: "/demo/src/ImmutableLedger.java", name: "ImmutableLedger.java", depth: 1, is_dir: false },
+    ]
     send(mut st3, .WorkspaceSymbols {
-        query: "",
+        query: "ImmutableList",
         items: [
             WorkspaceSymbol { name: "ImmutableList", container: "guava@33.0.0-jre", kind: .Class, path: "/deps/guava/ImmutableList.java", at: Pos { line: 42, col: 0 } },
-            WorkspaceSymbol { name: "ImmutableMap", container: "guava@33.0.0-jre", kind: .Class, path: "/deps/guava/ImmutableMap.java", at: Pos { line: 18, col: 0 } },
+            WorkspaceSymbol { name: "ImmutableList.Builder", container: "guava@33.0.0-jre", kind: .Class, path: "/deps/guava/ImmutableList.java", at: Pos { line: 612, col: 0 } },
+            WorkspaceSymbol { name: "ImmutableListMultimap", container: "guava@33.0.0-jre", kind: .Class, path: "/deps/guava/ImmutableListMultimap.java", at: Pos { line: 30, col: 0 } },
             WorkspaceSymbol { name: "HashMap", container: "std", kind: .Class, path: "/deps/jdk/HashMap.java", at: Pos { line: 10, col: 0 } },
-            WorkspaceSymbol { name: "LedgerService", container: "com.acme.ledger", kind: .Class, path: "/demo/src/LedgerService.java", at: Pos { line: 4, col: 0 } },
         ],
     })
-    send(mut st3, .Text("#"))
+    send(mut st3, .Command(.OpenQuickly))
+    send(mut st3, .Text("ImmutableList"))
     assert render_png(st3.state, "$dir/ycode-render-symbol-picker.png")
     }
 }
