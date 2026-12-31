@@ -126,6 +126,47 @@ test "an option that isn't one opens nothing, and the version is the app's" {
     assert plist_version("") == ""
 }
 
+priv fn keys_land(st: tca.Store<State, Action, Request, Slot>) -> bool {
+    let sh = ui.Window.headless(.Dark)
+    let w = ui.Scene.open<Action>(NODES, st.state.width, st.state.height)
+    w.prefer(.Instant)
+    let _ = w.step_with(st.state, mut sh, ui.OutlineText {}, draw)
+    w.rect_of(keyed_view(st.state)) is .Some(_)
+}
+
+test "what is typed has somewhere to go, in agents mode and back in code mode" {
+    let st = four()
+    st.state.focus = .Terminal(true)
+    assert st.state.keyed_term() is .Some(_) && keys_land(st)
+    let had = st.state.terms.len()
+    send(mut st, .Command(.Agents))
+    st.state.focus = .Terminal(true)
+    assert st.state.agents && st.state.keyed_term() is .Some(_) && keys_land(st)
+    send(mut st, .Command(.QuickActions))
+    assert st.state.palette is .Some(_) && keys_land(st)
+    send(mut st, .Command(.Escape))
+    send(mut st, .Command(.Agents))
+    assert !st.state.agents && st.state.terms.len() == had
+    st.state.focus = .Terminal(true)
+    assert st.state.keyed_term() is .Some(_) && keys_land(st)
+}
+
+test "agents mode takes ⌘N and the split keys, and code mode doesn't" {
+    let st = four()
+    assert agent_keys(st.state).is_empty()
+    send(mut st, .Command(.Agents))
+    st.state.focus = .Terminal(true)
+    let keys = agent_keys(st.state)
+    assert keys.len() == 3
+    while st.next_request(0) is .Some(_) {}
+    let downs: Vec<bool> = []
+    for k in 1..3 {
+        send(mut st, keys[k].2.clone())
+        while st.next_request(0) is .Some(r) { if r is .TermNew { place, .. } { downs.push(place.down) } }
+    }
+    assert downs == [false, true]
+}
+
 test "the caret pulls a long line into view, and back" {
     let long = Vec.filled(400, "x")
     let st = opened(std.text.join(long, ""))

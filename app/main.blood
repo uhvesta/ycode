@@ -2074,13 +2074,15 @@ priv enum Win { Main }
 priv fn now() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() }
 
 /// The part of the window that the keys go to.
-priv fn keyed_view(s: State) -> ui.Id {
+pub fn keyed_view(s: State) -> ui.Id {
     let body = ui.key("root").child("window").child("center").child("body")
     if s.confirm_close_term is .None && s.keyed_term() is .Some(i) {
         let place = if s.terms[i].side { body.child("beside") } else { body.child("middle").child("panel").child("terms") }
         let columns = s.term_columns(s.terms[i].side)
         let at = columns.find_index({ c => c.contains(i) }) ?? 0
-        return place.child("panes").child(s.terms[columns[at][0]].name).child("p-${s.terms[i].name}").child(s.terms[i].name)
+        let pane = place.child("panes").child(s.terms[columns[at][0]].name).child("p-${s.terms[i].name}")
+        // In agents mode a ring is around it.
+        return (if s.agents { pane.child("ring") } else { pane }).child(s.terms[i].name)
     }
     body.child("middle").child("editor")
 }

@@ -97,6 +97,9 @@ a card for each in the sidebar, and terminals that fill the rest. + makes a work
 own, under `~/.local/state/ycode/scratch`; a new tab or pane is in its workspace's folder. A card shows what
 was last said there, the branch, the folder, the ports that its programs listen on and a review that waits.
 
+⌘N makes a new workspace. ⌃\ splits the terminal side by side and ⌃- one under the other. The same
+"Agents Mode" action goes back to the code, with the same terminals.
+
 A program in a terminal can show things beside it and call for you:
 
 ```bash

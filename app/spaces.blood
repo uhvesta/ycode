@@ -236,6 +236,19 @@ pub fn enter_agents(mut s: State) {
     if s.front_term(true) is .Some(i) { let name = s.terms[i].name.clone(); show_term(mut s, name) }
 }
 
+/// The keys that agents mode takes before a terminal does: ⌘N for a new workspace, and Control with
+/// \ or - to split the terminal that has the keys, side by side or one under the other.
+pub fn agent_keys(s: State) -> Vec<(ui.KeyIn, ui.Mods, Action)> {
+    let out: Vec<(ui.KeyIn, ui.Mods, Action)> = []
+    if !s.agents { return out }
+    out.push((.Char { ch: 110 }, ui.Mods { cmd: true }, .NewSpace))
+    if s.keyed_term() is .Some(_) {
+        out.push((.Char { ch: 92 }, ui.Mods { ctrl: true }, .Command(.Duplicate)))
+        out.push((.Char { ch: 45 }, ui.Mods { ctrl: true }, .Command(.SplitDown)))
+    }
+    out
+}
+
 /// A new workspace: a terminal in a folder that is made for it.
 pub fn Driver.new_space(mut d: Driver) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Process } {
     let dir = scratch_for("", "space.md")

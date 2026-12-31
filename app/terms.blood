@@ -799,12 +799,14 @@ priv fn pane(s: State, c: Chrome, i: u64, w: f32, h: f32, mut v: ui.View<Action>
     }
     let size = s.terms[i].pane.term.size()
     let name = s.terms[i].name.clone()
+    let taken: Vec<(ui.KeyIn, ui.Mods)> = [(a.0, a.1) for a in agent_keys(s)]
     // Every message draws, so a mouse that only passes over says nothing, unless the program
     // follows it or the pane marks links under it.
     let follows = !(s.terms[i].pane.drag is .None) || !(s.terms[i].pane.term.modes().mouse_tracking is .None) || !(s.terms[i].pane.hover is .None)
     v.on_input { move e =>
         if e.kind is .Move && !follows && !e.mods.cmd { return .Pass }
         if e.kind is .Wheel { dy, .. } { return .Send(.TermWheel { name: name.clone(), dy, x: e.x, y: e.y }) }
+        if e.kind is .Key { key, .. } && taken.find_index({ t => t.0 == key && t.1 == e.mods }) is .Some(_) { return .Pass }
         match term_input(e, cell, size) { .Some(input) => .Send(.TermInput { name: name.clone(), input }), .None => .Pass }
     }
 }

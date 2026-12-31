@@ -9,8 +9,11 @@ pub fn draw(s: State, mut v: ui.View<Action>) {
         let ways: [(u32, Way); 4] = [(104, .Left), (106, .Down), (107, .Up), (108, .Right)]
         let going = !(s.chord is .None)
         if going { for (ch, way) in ways { v.key(.Char { ch }, ui.Mods { ctrl: true }, .Command(.Part(way))) } }
+        let taken = agent_keys(s)
+        for a in taken { v.key(a.0, a.1, a.2.clone()) }
         for b in s.keymap {
             if going && b.mods == (ui.Mods { ctrl: true }) && ways.find_index({ w => b.key == ui.KeyIn.Char { ch: w.0 } }) is .Some(_) { continue }
+            if taken.find_index({ a => a.0 == b.key && a.1 == b.mods }) is .Some(_) { continue }
             v.key(b.key, b.mods, .Command(b.cmd))
         }
         v.row("window", ui.Box { w: .Fill, h: .Fill }) { mut v =>
@@ -35,6 +38,13 @@ pub fn draw(s: State, mut v: ui.View<Action>) {
                         low_panel(s, c, mut v)
                         status_bar(s, c, mut v)
                     } }
+                    // Agents mode with no file open still needs a place for what is typed into the palette
+                    // and its like.
+                    if s.agents && !(s.editor_width() > 0.0) {
+                        v.col("middle", ui.Box { w: fixed(0.0) }) { mut v =>
+                            v.col("editor", ui.Box { w: fixed(0.0) }) { mut v => v.on_input { move e => typing(e) } }
+                        }
+                    }
                     if !s.agents && s.shows_terms(true) { terminals_beside(s, c, mut v) }
                 }
             }
@@ -422,11 +432,18 @@ priv fn editor(s: State, c: Chrome, mut v: ui.View<Action>) {
             .Mods => if aiming && !e.mods.cmd { .Send(.AimOff) } else { .Pass }
             .Up { .. } => .Send(.Editor { press: .Up, x: e.x, y: e.y })
             .Wheel { dx, dy, .. } => if dx.abs() > dy.abs() { .Send(.ScrollAcross(dx)) } else if e.mods.shift { .Send(.ScrollAcross(dy)) } else { .Send(.Scroll(dy)) }
-            .Text { text } => .Send(.Text(text.clone()))
-            .Composing { text, caret } => .Send(.Compose { text: text.clone(), caret })
-            .Key { key, .. } if key is .Space && !e.mods.ctrl && !e.mods.cmd => .Send(.Text(" "))
-            _ => .Pass
+            _ => typing(e)
         }
+    }
+}
+
+/// What the keyboard wrote, for whatever has the keys.
+priv fn typing(e: ui.InputEvent) -> ui.Reply<Action> {
+    match e.kind {
+        .Text { text } => .Send(.Text(text.clone()))
+        .Composing { text, caret } => .Send(.Compose { text: text.clone(), caret })
+        .Key { key, .. } if key is .Space && !e.mods.ctrl && !e.mods.cmd => .Send(.Text(" "))
+        _ => .Pass
     }
 }
 

@@ -155,6 +155,23 @@ jobs:
           ycode ls | tee ls.txt
           grep -q '/ycode/agents' ls.txt
           screencapture -x pictures/agents.png || true
+          # Real keystrokes, as a person types them: the first terminal, a split each way with
+          # Control, a new workspace with Command+N, and the palette's way to code mode and back.
+          key() { osascript -e "tell application \"System Events\" to $1"; sleep 2; }
+          say() { key "keystroke \"echo ok > /tmp/typed-$1\""; key 'key code 36'; [ -f "/tmp/typed-$1" ] || { screencapture -x "pictures/no-$1.png"; echo "typing did not reach the terminal: $1"; exit 1; }; }
+          rm -f /tmp/typed-*
+          osascript -e 'tell application "ycode" to activate'; sleep 3
+          say first
+          key 'key code 42 using control down'; say side-by-side
+          key 'key code 27 using control down'; say stacked
+          key 'keystroke "n" using command down'; sleep 4; say workspace
+          screencapture -x pictures/splits.png || true
+          mode() { key 'keystroke "a" using {command down, shift down}'; key 'keystroke "Agents Mode"'; key 'key code 36'; sleep 2; }
+          mode
+          screencapture -x pictures/code.png || true
+          say code-mode
+          mode
+          say agents-again
           osascript -e 'quit app "ycode"' || true; sleep 2; pkill -x ycode-bin || true
       - uses: actions/upload-artifact@v4
         if: always()
