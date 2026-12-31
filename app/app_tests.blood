@@ -155,7 +155,6 @@ test "what is typed arrives, in agents mode and back in code mode" {
     send(mut st, .Command(.Escape))
     send(mut st, .Command(.Agents))
     assert !st.state.agents && st.state.terms.len() == had
-    st.state.focus = .Terminal(true)
     assert st.state.keyed_term() is .Some(_) && keys_land(st)
 }
 

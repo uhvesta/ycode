@@ -2392,6 +2392,8 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request, Slot
         .Agents => {
             s.agents = !s.agents
             if s.agents { s.show_navigator = true; if s.nav_width < 280.0 { s.nav_width = 280.0 }; s.list_scroll = 0.0; enter_agents(mut s); fx.run(.GoalsRead) }
+            // Back in the code, the terminal that was being typed in still is.
+            else if s.front_term(true) is .Some(i) { let name = s.terms[i].name.clone(); show_term(mut s, name) }
         }
         .ToggleInspector => s.show_inspector = !s.show_inspector
         .Terminal => toggle_terms(mut s, false, mut fx)
