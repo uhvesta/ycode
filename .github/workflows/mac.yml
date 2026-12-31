@@ -158,7 +158,9 @@ jobs:
           # Real keystrokes, as a person types them: the first terminal, a split each way with
           # Control, a new workspace with Command+N, and the palette's way to code mode and back.
           key() { osascript -e "tell application \"System Events\" to $1"; sleep 2; }
-          say() { key "keystroke \"echo ok > /tmp/typed-$1\""; key 'key code 36'; [ -f "/tmp/typed-$1" ] || { screencapture -x "pictures/no-$1.png"; echo "typing did not reach the terminal: $1"; exit 1; }; }
+          # The log can be read where the pictures can't.
+          show() { sips -Z 1100 -s format jpeg -s formatOptions 45 "$1" --out small.jpg >/dev/null && echo "PICTURE $(base64 -i small.jpg | tr -d '\n')"; osascript -e 'tell application "System Events" to get name of first process whose frontmost is true'; }
+          say() { key "keystroke \"echo ok > /tmp/typed-$1\""; key 'key code 36'; [ -f "/tmp/typed-$1" ] || { screencapture -x "pictures/no-$1.png"; show "pictures/no-$1.png"; echo "typing did not reach the terminal: $1"; exit 1; }; }
           rm -f /tmp/typed-*
           osascript -e 'tell application "ycode" to activate'; sleep 3
           say first
