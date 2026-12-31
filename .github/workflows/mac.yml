@@ -173,10 +173,11 @@ jobs:
           screencapture -x pictures/splits.png || true
           mode() { key 'keystroke "a" using {command down, shift down}'; key 'keystroke "Agents Mode"'; key 'key code 36'; sleep 2; }
           mode
-          screencapture -x pictures/code.png || true
+          screencapture -x pictures/code.png || true; show pictures/code.png
           say code-mode
           mode
           say agents-again
+          screencapture -x pictures/back.png || true; show pictures/back.png
           osascript -e 'quit app "ycode"' || true; sleep 2; pkill -x ycode-bin || true
       - uses: actions/upload-artifact@v4
         if: always()

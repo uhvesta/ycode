@@ -38,15 +38,11 @@ pub fn draw(s: State, mut v: ui.View<Action>) {
                         low_panel(s, c, mut v)
                         status_bar(s, c, mut v)
                     } }
-                    // Agents mode with no file open still needs a place for what is typed into the palette
-                    // and its like.
-                    if s.agents && !(s.editor_width() > 0.0) {
-                        v.col("middle", ui.Box { w: fixed(0.0) }) { mut v =>
-                            v.col("editor", ui.Box { w: fixed(0.0) }) { mut v => v.on_input { move e => typing(e) } }
-                        }
-                    }
                     if !s.agents && s.shows_terms(true) { terminals_beside(s, c, mut v) }
                 }
+                // Agents mode with no file open has no editor to take what is typed into the palette
+                // and its like, so the row under the bar does.
+                if s.agents && !(s.editor_width() > 0.0) { v.on_input { move e => typing(e) } }
             }
             if s.show_inspector { inspector(s, c, mut v) }
         }

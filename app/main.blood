@@ -2084,6 +2084,7 @@ pub fn keyed_view(s: State) -> ui.Id {
         // In agents mode a ring is around it.
         return (if s.agents { pane.child("ring") } else { pane }).child(s.terms[i].name)
     }
+    if s.agents && !(s.editor_width() > 0.0) { return body }
     body.child("middle").child("editor")
 }
 

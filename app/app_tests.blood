@@ -126,16 +126,24 @@ test "an option that isn't one opens nothing, and the version is the app's" {
     assert plist_version("") == ""
 }
 
+/// Draws the window, gives the keys to where the app puts them and types a letter: whether it arrived.
 priv fn keys_land(st: tca.Store<State, Action, Request, Slot>) -> bool {
     let sh = ui.Window.headless(.Dark)
     let w = ui.Scene.open<Action>(NODES, st.state.width, st.state.height)
     w.prefer(.Instant)
     let _ = w.step_with(st.state, mut sh, ui.OutlineText {}, draw)
-    w.rect_of(keyed_view(st.state)) is .Some(_)
+    let key = keyed_view(st.state)
+    let got: Vec<Action> = []
+    ui.dispatch_with(mut w, mut got, .Tick, { _, mut v => draw(st.state, mut v) }, { mut all, move msg, move cmds => { cmds.focus(key); cmds } })
+    let _ = w.step_with(st.state, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut got, .Commit { text: "a", composed: false }, { _, mut v => draw(st.state, mut v) }, { mut all, move msg, move cmds => { all.push(move msg); cmds } })
+    got.find_index({ m => m is .Text(_) | .TermInput { .. } }) is .Some(_)
 }
 
-test "what is typed has somewhere to go, in agents mode and back in code mode" {
+test "what is typed arrives, in agents mode and back in code mode" {
     let st = four()
+    st.state.focus = .Editor
+    assert keys_land(st)
     st.state.focus = .Terminal(true)
     assert st.state.keyed_term() is .Some(_) && keys_land(st)
     let had = st.state.terms.len()
