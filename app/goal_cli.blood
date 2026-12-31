@@ -126,11 +126,11 @@ pub fn goal_command(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.s
 
 // ---- MCP, over standard input and output, one message a line
 
-priv const MCP_TOOLS: str = r#"[{"name":"list_definitions","description":"List the definitions of done of this project, with how each stands.","inputSchema":{"type":"object","properties":{}}},{"name":"read_definition","description":"Read one definition of done.","inputSchema":{"type":"object","properties":{"file":{"type":"string"}},"required":["file"]}},{"name":"tick_check","description":"Tick the nth check, from 1, once you saw it hold.","inputSchema":{"type":"object","properties":{"file":{"type":"string"},"n":{"type":"integer"}},"required":["file","n"]}},{"name":"set_state","description":"Say that you are working on it, that every check holds (done), or ask your user a question (ask).","inputSchema":{"type":"object","properties":{"file":{"type":"string"},"state":{"type":"string","enum":["working","ask","done"]},"question":{"type":"string"}},"required":["file","state"]}},{"name":"record_found_work","description":"Record other work that you came across, linked to the definition you were on. Don't do it yourself.","inputSchema":{"type":"object","properties":{"title":{"type":"string"},"found_in":{"type":"string"},"checks":{"type":"array","items":{"type":"string"}}},"required":["title"]}}]"#
+priv const MCP_TOOLS: str = r#"[{"name":"list_definitions","description":"List the definitions of done of this project, with how each stands.","inputSchema":{"type":"object","properties":{}}},{"name":"read_definition","description":"Read one definition of done.","inputSchema":{"type":"object","properties":{"file":{"type":"string"}},"required":["file"]}},{"name":"tick_check","description":"Tick the nth check, from 1, once you saw it hold.","inputSchema":{"type":"object","properties":{"file":{"type":"string"},"n":{"type":"integer"}},"required":["file","n"]}},{"name":"set_state","description":"Say that you are working on it, that every check holds (done), or ask your user a question (ask).","inputSchema":{"type":"object","properties":{"file":{"type":"string"},"state":{"type":"string","enum":["working","ask","done"]},"question":{"type":"string"}},"required":["file","state"]}},{"name":"record_found_work","description":"Record other work that you came across, linked to the definition you were on. Don't do it yourself.","inputSchema":{"type":"object","properties":{"title":{"type":"string"},"found_in":{"type":"string"},"checks":{"type":"array","items":{"type":"string"}}},"required":["title"]}},{"name":"open_review","description":"Put your changes in front of your user as a review in ycode, once every check holds or when you want them to look. It is tied to your terminal, and your definition of done waits on it.","inputSchema":{"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"}},"required":["title"]}}]"#
 
 priv fn json_text(v: std.json.Value, key: str) -> str { match v.get_view(key) { .Some(x) => (x.as_str() ?? ""), .None => "" } }
 
-priv fn mcp_tool(root: str, name: str, a: std.json.Value) -> str needs { std.sys.Fs, std.sys.Env } fails { Lost } {
+priv fn mcp_tool(root: str, name: str, a: std.json.Value) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Lost } {
     let file = json_text(a, "file")
     match name {
         "list_definitions" => goal_do(root, "list", "", "", "", [])?
@@ -145,6 +145,11 @@ priv fn mcp_tool(root: str, name: str, a: std.json.Value) -> str needs { std.sys
             if a.get_view("checks") is .Some(list) { for i in 0..list.len() { if list.at_view(i) is .Some(c) { checks.push((c.as_str() ?? "")) } } }
             goal_do(root, "new", "", json_text(a, "title"), base_name(json_text(a, "found_in")), checks)?
         }
+        "open_review" => {
+            let top = repository_of(root)
+            if top.is_empty() { fail Lost.Because("$root is not in a git repository") }
+            open_new(top, Map.new(), json_text(a, "title"), json_text(a, "body"), "agent")?.1
+        }
         _ => fail Lost.Because("there is no tool $name")
     }
 }
@@ -152,7 +157,7 @@ priv fn mcp_tool(root: str, name: str, a: std.json.Value) -> str needs { std.sys
 priv fn mcp_reply(id: str, result: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}\n" }
 
 /// The answer to one message, or nothing where none is due.
-pub fn mcp_answer(root: str, line: str) -> str needs { std.sys.Fs, std.sys.Env } {
+pub fn mcp_answer(root: str, line: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
     let msg = (try std.json.Value.parse(line)).ok() ?? .Null
     let .Some(id) = msg.get_view("id") else { return "" }
     let id = std.json.encode(id)
@@ -172,7 +177,7 @@ pub fn mcp_answer(root: str, line: str) -> str needs { std.sys.Fs, std.sys.Env }
     "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"no such method\"}}\n"
 }
 
-pub fn mcp_command() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+pub fn mcp_command() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
     let root = goal_root()
     let held = ""
     loop {

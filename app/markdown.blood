@@ -28,14 +28,52 @@ pub enum Backing { Block, Bar, Rule, Chip, Box, Ticked, Stroke }
 /// A heading, a paragraph, a table and so on, `h` points tall, from lines `from..to` of the source. Its `text` is
 /// what selecting it selects. Code has the line that it starts at, and what is `tight` has no empty line after it.
 @derive(Eq, Show)
-pub struct Slab { pub from: u64, pub to: u64, pub words: Vec<Words> = [], pub plates: Vec<Plate> = [], pub text: Vec<u8> = [], pub code: Option<u64> = .None, pub h: f32, pub tight: bool = false }
+pub struct Slab { pub from: u64, pub to: u64, pub words: Vec<Words> = [], pub plates: Vec<Plate> = [], pub text: Vec<u8> = [], pub code: Option<u64> = .None, pub h: f32, pub tight: bool = false, pub shots: Vec<Shot> = [] }
 
 /// A page set in type, and what it was made of. The blocks from `first` on were last drawn at `tops`.
-pub struct Setting { gauge: Gauge = Gauge {}, first: u64 = 0, tops: Vec<f32> = [], path: str = "", rev: u64 = 0, painted: u64 = 0, slabs: Vec<Slab> = [], links: Vec<str> = [], left: f32 = 0.0, scroll: f32 = 0.0, most: f32 = 0.0, width: f32 = 0.0, tries: u8 = 0 }
+pub struct Setting { gauge: Gauge = Gauge {}, first: u64 = 0, tops: Vec<f32> = [], path: str = "", rev: u64 = 0, painted: u64 = 0, pictures: u64 = 0, slabs: Vec<Slab> = [], links: Vec<str> = [], left: f32 = 0.0, scroll: f32 = 0.0, most: f32 = 0.0, width: f32 = 0.0, tries: u8 = 0 }
 
 const HUE_TEXT: u8 = 40
 const HUE_DIM: u8 = 41
 const HUE_LINK: u8 = 42
+/// Marks the word that stands for a picture, until the picture itself can.
+const HUE_PICTURE: u8 = 43
+
+/// A picture a page names, uploaded to the window: `w` by `h` of its own dots. One that can't be read
+/// is kept with no dots, so that it isn't tried again.
+@derive(Copy, Eq, Show)
+pub struct Dots { pub image: ui.ImageId, pub w: u32, pub h: u32 }
+@derive(Eq, Show)
+pub struct Picture { pub path: str, pub dots: Dots }
+/// Where one is on its block.
+@derive(Copy, Eq, Show)
+pub struct Shot { pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub image: ui.ImageId }
+
+/// The file that a page's `![…](dest)` means, or nothing for one that is not a file.
+fn picture_path(page: str, dest: str) -> str {
+    if dest.starts_with("http:") || dest.starts_with("https:") || dest.starts_with("data:") { return "" }
+    if dest.starts_with("/") { return dest.clone() }
+    let parts = page.split("/")
+    "${std.text.join(parts.slice(0, parts.len() - 1), "/")}/$dest"
+}
+
+/// The files of the pictures a page shows.
+pub fn picture_paths(d: Doc) -> Vec<str> {
+    let text = std.text.Builder.new()
+    for l in d.buffer.lines { text.push_str(l); text.push_ascii(10) }
+    let out: Vec<str> = []
+    md.parse_events(text.finish(), .Gfm) { batch, mut inlines =>
+        for i in 0..batch.events.len {
+            if batch.events[i] is .Para { text: at, .. } {
+                inlines.parse(batch.text[at.start..at.end]) { ev => if ev is .Image { dest, .. } {
+                    let path = picture_path(d.path, std.text.from_utf8_lossy(dest))
+                    if !path.is_empty() { out.push(path) }
+                } }
+            }
+        }
+    }
+    out
+}
 
 @derive(Copy)
 priv struct Look { size: f32, face: u8 = 0, hue: u8 = HUE_TEXT, link: u32 = 0, chip: bool = false, struck: bool = false }
@@ -189,7 +227,7 @@ priv fn Reading.take(mut r: Reading, ev: md.Inline) {
         .Image { dest, .. } => {
             r.links.push(std.text.from_utf8_lossy(dest))
             r.link = r.links.len().to_u32()
-            add_words(mut r.bits, "▧", Look { hue: HUE_DIM, ..now }, mut r.gap)
+            add_words(mut r.bits, "▧", Look { hue: HUE_PICTURE, link: r.link, ..now }, mut r.gap)
             r.gap = true
         }
         .EndImage => r.link = 0
@@ -213,7 +251,7 @@ priv fn greater_u8(a: u8, b: u8) -> u8 { if a > b { a } else { b } }
 priv struct Level { number: Option<u64> = .None, quote: bool, tight: bool = false }
 
 /// Sets a file in type, `w` points wide.
-pub fn set_page(d: Doc, w: f32, size: f32, mut g: Gauge, mut v: ui.View<Action>) -> (Vec<Slab>, Vec<str>) {
+pub fn set_page(d: Doc, w: f32, size: f32, pictures: [Picture], mut g: Gauge, mut v: ui.View<Action>) -> (Vec<Slab>, Vec<str>) {
     let slabs: Vec<Slab> = []
     let links: Vec<str> = []
     let text = std.text.Builder.new()
@@ -266,7 +304,27 @@ pub fn set_page(d: Doc, w: f32, size: f32, mut g: Gauge, mut v: ui.View<Action>)
                             if level < 3 { slab.plates.push(Plate { x, y: end + 5.0, w: room, h: 1.0, what: .Rule }); end += 7.0 }
                             slab.h = end
                         }
-                        .Para { text, .. } => slab.h = flow(mut g, mut v, mut slab, inline_bits(batch.text[text.start..text.end], base, false, mut inlines, mut links), x, 0.0, room)
+                        .Para { text, .. } => {
+                            // A picture that could be read stands under the words, in place of its mark.
+                            let words: Vec<Bit> = []
+                            let shown: Vec<Dots> = []
+                            for b in inline_bits(batch.text[text.start..text.end], base, false, mut inlines, mut links) {
+                                if b.look.hue == HUE_PICTURE {
+                                    let path = picture_path(d.path, links[(b.look.link - 1).to_u64()])
+                                    if pictures.find_index({ p => p.path == path && p.dots.w > 0 }) is .Some(k) { shown.push(pictures[k].dots); continue }
+                                }
+                                words.push(b.clone())
+                            }
+                            let y = flow(mut g, mut v, mut slab, words, x, 0.0, room)
+                            for dots in shown {
+                                let wide = if dots.w.to_f32() > room { room } else { dots.w.to_f32() }
+                                let tall = (dots.h.to_f32() * wide / dots.w.to_f32()).round()
+                                if y > 0.0 { y += 6.0 }
+                                slab.shots.push(Shot { x, y, w: wide, h: tall, image: dots.image })
+                                y += tall
+                            }
+                            slab.h = y
+                        }
                         .Rule => { slab.plates.push(Plate { x, y: 8.0, w: room, h: 2.0, what: .Rule }); slab.h = 18.0 }
                         .Code { text, .. } => {
                             let small = (size * 0.9 * 2.0).round() / 2.0
@@ -832,12 +890,12 @@ pub fn page_view(s: State, c: Chrome, d: Doc, p: Page, mut v: ui.View<Action>) {
     // Setting it in type is the work, so it is done when something changed and kept in between.
     let kept: Option<Setting> = if s.page_box == 0 { .None } else { .Some(std.hot.box_take<Setting>(s.page_box)) }
     let set = kept ?? Setting {}
-    if set.path != d.path || set.rev != d.buffer.rev || set.width != w * size || set.painted != d.painted { set.tries = 0 }
+    if set.path != d.path || set.rev != d.buffer.rev || set.width != w * size || set.painted != d.painted || set.pictures != s.pictures.len() { set.tries = 0 }
     // The first few times go by widths that the view had yet to measure.
     if set.tries < 5 {
         let g = Gauge {}
-        let (slabs, links) = set_page(d, w, size, mut g, mut v)
-        set = Setting { path: d.path.clone(), rev: d.buffer.rev, width: w * size, painted: d.painted, slabs, links, tries: set.tries + 1, gauge: g }
+        let (slabs, links) = set_page(d, w, size, s.pictures, mut g, mut v)
+        set = Setting { path: d.path.clone(), rev: d.buffer.rev, width: w * size, painted: d.painted, pictures: s.pictures.len(), slabs, links, tries: set.tries + 1, gauge: g }
     }
     // A comment goes under the block that its line is in, and one between blocks under the one before.
     let cards = s.cards()
@@ -905,6 +963,16 @@ pub fn page_view(s: State, c: Chrome, d: Doc, p: Page, mut v: ui.View<Action>) {
         v.spacer("fill", .Fill, .Fill)
         y = 28.0 - scroll
         for i in 0..set.slabs.len() {
+            // Pictures are nodes of their own, so they come after all that is painted: what is painted
+            // after a node is lost.
+            for k in 0..set.slabs[i].shots.len() {
+                let a = set.slabs[i].shots[k]
+                let top = y + a.y
+                if top > h || top + a.h < 0.0 { continue }
+                v.row_at("shot", i * 64 + k, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x + a.x, top } }) { mut v =>
+                    v.image("picture", ui.Size { w: a.w, h: a.h }, a.image)
+                }
+            }
             for (at, which, below) in hung { if at == i { card_buttons(s, c, which, x, y + set.slabs[i].h + below - 4.0, card_room(w), h, mut v) } }
             y += set.slabs[i].h + under[i]
         }
@@ -935,5 +1003,24 @@ priv fn plate(mut v: ui.View<Action>, s: State, c: Chrome, x: f32, y: f32, a: Pl
         .Stroke => fill(mut v, x, y, a.w, a.h, c.dim, 0.0)
         .Box => outline(mut v, x, y, a.w, a.h, bg, c.dim, 3.0)
         .Ticked => { fill(mut v, x, y, a.w, a.h, c.accent, 3.0); write_center(mut v, x - 4.0, y, a.w + 8.0, a.h, "✓", WHITE, 9.5, 3) }
+    }
+}
+
+/// Reads and uploads the pictures that the page in front names and the window doesn't have yet.
+pub fn Driver.load_pictures(mut d: Driver, mut sh: ui.Window) needs { ui.WindowHost, std.sys.Fs } {
+    if !d.store.state.on_page() { return }
+    let .Some(doc) = d.store.state.doc() else { return }
+    let key = "${doc.path} ${doc.buffer.rev}"
+    if key == d.pictured { return }
+    d.pictured = key
+    for path in picture_paths(doc) {
+        if d.store.state.pictures.find_index({ p => p.path == path }) is .Some(_) { continue }
+        let dots = Dots { image: ui.ImageId.none(), w: 0, h: 0 }
+        if (try std.sys.Fs.read(path)).ok() is .Some(body) {
+            if (try image.decode(body.view_of(), image.Caps.default())).ok() is .Some(seen) {
+                dots = Dots { image: sh.upload_image(seen.pixels.view_of(), seen.w.to_u64(), seen.h.to_u64()), w: seen.w, h: seen.h }
+            }
+        }
+        d.send(.Pictured(Picture { path: path.clone(), dots }))
     }
 }

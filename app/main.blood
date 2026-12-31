@@ -206,6 +206,10 @@ pub struct Driver {
     priv servers: Vec<Server>
     /// Languages whose server could not start, so it isn't tried on every keystroke.
     priv absent: Vec<str> = []
+    /// What to type into a new terminal once its shell shows something.
+    priv typing: Vec<(str, str)> = []
+    priv goals_seen: str = ""
+    priv pictured: str = ""
     /// Restart backoff and crash count per language server key.
     priv crashes: Map<str, ServerCrash>
     /// Each open file's lines in the last commit, once asked for; none for a file not in it.
@@ -995,6 +999,9 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
         .ColourReview => d.tint = .Some(0)
         .KeepRemarks => d.keep_remarks()
         .HandRemarks => d.hand_remarks()
+        .GoalsRead => d.read_goals(true)
+        .GoalRun { root, file, shape } => d.run_goal(root, file, shape)
+        .GoalNew => d.new_goal()
         .HandOver(text) => if d.store.state.frame is .Panel { d.asks.push("{\"event\":\"review\",\"text\":${quote(text)}}") } else { d.clip = .Some(text.clone()) }
         .Commit { paths, message } => {
             // Files that git doesn't know are added first; the commit then takes only these paths.
@@ -1105,6 +1112,7 @@ pub fn Driver.watch(mut d: Driver, now: u64) needs { std.sys.Fs, std.sys.Clock }
         if Buffer.from_text(text).lines != d.store.state.docs[i].buffer.lines { d.reread.push(path.clone()); d.send(.DiskChanged { path, text }) }
     }
     d.read_own()
+    d.read_goals(false)
     let branch = read_branch(d.store.state.root)
     if branch != d.store.state.branch {
         d.send(.Branch(branch))
@@ -2197,6 +2205,7 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { std.sys.Stdio, ui.WindowHo
         d.hear_calls(mut calls)
         d.see_off(mut guests, false)
         d.watch(now())
+        let _ = r.with_window(.Main) { mut w => d.load_pictures(mut w) }
         d.tick_terms(now())
         d.settle(now())
         // A key's echo is mostly here within a millisecond, and then makes this very frame.
@@ -2262,6 +2271,11 @@ priv fn step(mut d: Driver, text: str) needs { ts.Sys, std.sys.Env, std.sys.Unix
         return
     }
     if name == "bring_back" { d.bring_back(); return }
+    if name == "goal" || name == "start" || name == "shape" {
+        let root = d.store.state.root.clone()
+        d.send(if name == "goal" { .PickGoal { root, file: rest.clone() } } else { .StartGoal { root, file: rest.clone(), shape: name == "shape" } })
+        return
+    }
     if name == "attach" || name == "detach" || name == "front" {
         let root = (try std.sys.Fs.resolve(rest)).ok() ?? rest
         if name == "front" { d.bring(root); return }
@@ -2440,6 +2454,8 @@ priv fn snapshot(mut d: Driver, o: Options) -> u8 needs { ui.WindowHost, ts.Sys,
         return 2
     }
     d.store.state.advance = code_font(mut sh).1
+    d.load_pictures(mut sh)
+    d.settle_all()
     let scene = ui.Scene.open<Action>(1024, o.width, o.height)
     for _ in 0..3 {
         let kind = scene.step_host_with(d.store.state, mut sh, draw)

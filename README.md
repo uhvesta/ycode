@@ -90,6 +90,19 @@ Agents and scripts can set breakpoints in an open window, see the ones you set, 
 program they debug stopped: `ycode break add FILE:LINE --by claude`, or JSON over a local socket. See
 [docs/api.md](docs/api.md).
 
+## Agents mode
+
+"Agents Mode" in the commands (⇧⌘P) puts a list at the left in place of the navigator: every definition of
+done in the window's projects and who is on it. A definition is a Markdown file in `done-when/` with a title
+and checks. + writes a new one and starts an agent beside the code to talk it through. ▶ starts an agent on
+one, in a terminal of its own. A row shows the checks that hold, a question that waits, or a review to read;
+a click opens the file or the review, with the agent's terminal below. Work that an agent comes across is
+written down as a definition of its own.
+
+Agents use `ycode goal` (`ycode goal help`), or the tools of `ycode mcp`. `ycode install-skills` adds the
+`ycode-done` skill, and for Claude Code the MCP server and hooks that show when it waits for you. A review
+that an agent opens with `ycode pr new` is tied to its definition.
+
 ## Terminals
 
 ⌃` opens one at the bottom, ⌃⇧` on the right, beside the code, ⌃⇧M moves it from one to the other, and ⌘T in a terminal another. The bottom panel has tabs for
@@ -106,8 +119,9 @@ h, j, k or l follows at once and something is that way. `["ctrl+w", "none"]` in 
 ## Markdown
 
 Markdown is coloured, and so is the code in its fences. ⇧⌘V, or the eye above the code, shows it as it
-reads: tables, task lists, quotes and links. A double click goes to that place in the source. Images
-show as a link with their description, and italics as a medium weight.
+reads: tables, task lists, quotes, links and pictures from
+files of the project. A double click goes to that place in the source. A picture on the web shows as a link
+with its description, and italics as a medium weight.
 
 ![Markdown as it reads](docs/markdown.png)
 

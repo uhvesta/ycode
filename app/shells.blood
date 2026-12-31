@@ -118,6 +118,11 @@ pub fn Driver.hear_terms(mut d: Driver) -> bool needs { std.sys.Net, std.sys.Clo
                 d.send(.TermWish { host, wish: w.clone() })
             }
             d.send(.TermSaid { name: name.clone(), bytes: got.view_of().to_vec() })
+            if d.typing.find_index({ t => t.0 == name }) is .Some(k) {
+                let line = d.typing[k].1.clone()
+                d.typing.retain({ t => t.0 != name })
+                d.to_term(name.clone(), std.bytes.of_str(line))
+            }
         }
         if d.wires[i].client.over {
             any = true

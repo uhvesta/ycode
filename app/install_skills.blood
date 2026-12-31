@@ -113,7 +113,7 @@ priv fn ycode_skills() -> Vec<(str, str)> {
     ]
 }
 
-priv fn ensure_dir_all(path: str) needs { std.sys.Fs } {
+pub fn ensure_dir_all(path: str) needs { std.sys.Fs } {
     if path.is_empty() || path == "/" { return }
     let cur = if path.starts_with("/") { "/" } else { "" }
     for part in std.text.split(path, "/") {
@@ -197,7 +197,7 @@ A definition of done is one Markdown file in `done-when/`: a title, a few words,
 2. Work until each check holds. Once you saw one hold, `ycode goal check FILE N`.
 3. Stuck on something only the user knows or may allow: `ycode goal ask FILE "your question"`.
 4. Something else that needs doing: don't do it. `ycode goal new "Title" --found-in FILE --check "..."`.
-5. All hold: open a review with `ycode pr new "Title"` and wait with `ycode pr wait N`. After their yes, `ycode goal done FILE`.
+5. All hold: open a review with `ycode pr new "Title"` (or the open_review tool) and wait with `ycode pr wait N`. After their yes, `ycode goal done FILE`.
 "#
 
 priv const CLAUDE_HOOKS: str = r#"{"hooks":{"Notification":[{"hooks":[{"type":"command","command":"ycode goal hook waits"}]}],"UserPromptSubmit":[{"hooks":[{"type":"command","command":"ycode goal hook goes"}]}]}}

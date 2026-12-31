@@ -309,7 +309,7 @@ pub fn talk_view(s: State, c: Chrome, r: Review, mut v: ui.View<Action>) {
 
 priv fn set_text(text: str, w: f32, size: f32, mut g: Gauge, mut v: ui.View<Action>) -> Vec<Slab> {
     if text.trim().is_empty() { return [] }
-    set_page(Doc { path: "", name: "", lang: .None, buffer: Buffer.from_text(text) }, w, size, mut g, mut v).0
+    set_page(Doc { path: "", name: "", lang: .None, buffer: Buffer.from_text(text) }, w, size, [], mut g, mut v).0
 }
 
 priv fn press_spots(s: State, c: Chrome, hots: Vec<Hot>, mut v: ui.View<Action>) {

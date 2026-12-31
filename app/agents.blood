@@ -1,0 +1,176 @@
+/// Agents mode: the list at the left is every definition of done in the window's projects and who is
+/// on it. Picking one shows its file over its agent's terminal; a terminal beside is for talking it
+/// through. All of it is the editor's own: files, pages, terminals, reviews.
+namespace ycode
+
+priv const GOAL_ROW: f32 = 40.0
+priv const HEAD_ROW: f32 = 24.0
+
+priv fn head_of(rank: u64) -> str {
+    match rank { 0 => "Needs you", 1 => "Working", 2 => "Not started", _ => "Done" }
+}
+
+/// What the second line of a definition says.
+pub fn goal_says(g: Goal, running: bool) -> str {
+    let who = if g.agent.is_empty() { "claude" } else { g.agent.clone() }
+    match g.state {
+        "ask" => "$who · ${if g.question.is_empty() { "waits for you" } else { g.question.clone() }}"
+        "review" => "$who · review #${g.review} is ready"
+        "working" => if running { "$who · working" } else { "$who · its terminal is gone" }
+        "done" => "done"
+        _ => if running { "$who · talking it through" } else if g.found_in.is_empty() { "nobody is on it" } else { "found during ${g.found_in}" }
+    }
+}
+
+pub fn agents_list(s: State, c: Chrome, mut v: ui.View<Action>) {
+    v.row("head", ui.Box { w: .Fill, h: fixed(32.0), align: .Center, pad: ui.Insets { left: 16.0, right: 8.0 } }) { mut v =>
+        rule(mut v, s, 0.0, 31.5, s.nav_width, 0.5, c.line)
+        write(mut v, 16.0, 0.0, 120.0, 32.0, "Agents", c.text, ink(13.0, 1))
+        v.space()
+        icon_button(mut v, "new-goal", .Plus, 13.0, 28.0, 24.0, c.dim, c.hover, "New definition of done", .NewGoal)
+    }
+    let goals = s.goals
+    let style = v.style(ui.Style { clip_children: true })
+    v.col("goals", ui.Box { w: .Fill, h: .Fill, style, pad: ui.Insets { top: 6.0 } }) { mut v =>
+        if goals.is_empty() {
+            v.col("none", ui.Box { w: .Fill, h: fixed(60.0) }) { mut v =>
+                write_center(mut v, 0.0, 12.0, s.nav_width, 18.0, "No definitions of done", c.faint, 13.0, 0)
+                write_center(mut v, 0.0, 34.0, s.nav_width, 18.0, "+ writes one", c.faint, 12.0, 0)
+            }
+        }
+        let last: u64 = 9
+        for rank in 0..4 {
+            for i in 0..goals.len() {
+                if goals[i].goal.rank() != rank { continue }
+                if last != rank {
+                    last = rank
+                    v.row_at("goal-head", rank, ui.Box { w: .Fill, h: fixed(HEAD_ROW) }) { mut v =>
+                        write(mut v, 16.0, 2.0, s.nav_width - 24.0, 18.0, head_of(rank), c.faint, ink(11.0, 1))
+                        v.spacer("pad", fixed(1.0), .Fill)
+                    }
+                }
+                goal_row(s, c, i, mut v)
+            }
+        }
+        // Terminals that no definition has: agents with nothing written down.
+        let free: Vec<u64> = []
+        for k in 0..s.terms.len() {
+            let name = s.terms[k].name.clone()
+            if goals.find_index({ l => l.goal.terminal == name }) is .None { free.push(k) }
+        }
+        if !free.is_empty() {
+            v.row("free-head", ui.Box { w: .Fill, h: fixed(HEAD_ROW) }) { mut v =>
+                write(mut v, 16.0, 2.0, s.nav_width - 24.0, 18.0, "Other terminals", c.faint, ink(11.0, 1))
+                v.spacer("pad", fixed(1.0), .Fill)
+            }
+            for k in free {
+                let name = s.terms[k].name.clone()
+                let title = if s.terms[k].title.is_empty() { name.clone() } else { s.terms[k].title.clone() }
+                v.row_at("free", k, ui.Box { w: .Fill, h: fixed(ROW), style: v.style(ui.Style { hover_bg: .Some(c.hover) }) }) { mut v =>
+                    write(mut v, 34.0, 0.0, s.nav_width - 44.0, ROW, fit(mut v, title, s.nav_width - 48.0, ink(12.5, 0)), c.dim, ink(12.5, 0))
+                    v.spacer("pad", fixed(1.0), .Fill)
+                }
+                v.on_click(.PickTerm(name))
+            }
+        }
+    }
+}
+
+priv fn goal_row(s: State, c: Chrome, i: u64, mut v: ui.View<Action>) {
+    let l = s.goals[i].clone()
+    let g = l.goal.clone()
+    let on = s.goal == "${l.root}/${g.file}"
+    let running = !(s.term(g.terminal) is .None)
+    let many = s.peers.len() > 1
+    v.row_at("goal", i, ui.Box { w: .Fill, h: fixed(GOAL_ROW), align: .Center, justify: .End, pad: ui.Insets { right: 12.0 }, style: v.style(ui.Style { hover_bg: if on { .None } else { .Some(c.hover) } }) }) { mut v =>
+        if on { fill(mut v, 8.0, 1.0, s.nav_width - 17.0, GOAL_ROW - 2.0, c.row, 6.0) }
+        let color = match g.state { "ask" | "review" => c.warning, "working" => c.accent, "done" => c.ok, _ => c.faint }
+        fill(mut v, 18.0, 11.0, 7.0, 7.0, color, 3.5)
+        let room = s.nav_width - 122.0
+        write(mut v, 34.0, 4.0, room, 17.0, fit(mut v, g.title, room, ink(12.5, 0)), if on { WHITE } else { c.text }, ink(12.5, 0))
+        let says = goal_says(g, running)
+        let says = if many { "${l.project} · $says" } else { says }
+        write(mut v, 34.0, 21.0, s.nav_width - 90.0, 15.0, fit(mut v, says, s.nav_width - 90.0, ink(11.0, 0)), if on { WHITE } else { c.dim }, ink(11.0, 0))
+        if g.checks > 0 { write_right(mut v, s.nav_width - 82.0, 2.0, 40.0, 18.0, "${g.passed}/${g.checks}", if on { WHITE } else { c.dim }, 11.0) }
+        if (!running || g.state == "new") && g.state != "done" {
+            icon_button(mut v, "start-goal", .Play, 10.0, 22.0, 20.0, if on { WHITE } else { c.dim }, c.hover, "Start an agent on it", .StartGoal { root: l.root.clone(), file: g.file.clone(), shape: false })
+        } else {
+            v.spacer("pad", fixed(1.0), .Fill)
+        }
+    }
+    v.on_click(.PickGoal { root: l.root.clone(), file: g.file.clone() })
+    v.describe(0, g.title)
+}
+
+/// Shows what there is of one: its file, the terminal of its agent below it, and a review that waits.
+pub fn pick_goal(mut s: State, root: str, file: str, mut fx: tca.Effect<Action, Request, Slot>) {
+    s.goal = "$root/$file"
+    if root != s.root { fx.run(.ToProject(root.clone())); return }
+    let .Some(i) = s.goals.find_index({ l => l.root == root && l.goal.file == file }) else { return }
+    let g = s.goals[i].goal.clone()
+    if g.state == "review" && g.review > 0 { open_pull(mut s, g.review, mut fx) }
+    else { fx.send(.ReadFile("$root/$GOALS_DIR/$file")) }
+    if !(s.term(g.terminal) is .None) { show_term(mut s, g.terminal) }
+}
+
+/// What the agent is told when it starts. File names are letters, digits and dashes.
+priv fn told(file: str, shape: bool) -> str {
+    if shape { "Help me shape the definition of done in $GOALS_DIR/$file. Use the ycode-done skill. Ask me one thing at a time and do no work on it yet." }
+    else { "Work on $GOALS_DIR/$file until each of its checks holds. Use the ycode-done skill." }
+}
+
+pub fn Driver.read_goals(mut d: Driver, anyway: bool) needs { std.sys.Fs } {
+    if !d.store.state.agents { return }
+    let projects: Vec<(str, str)> = []
+    for p in d.store.state.peers { if !p.root.is_empty() { projects.push((p.root.clone(), p.label.clone())) } }
+    let root = d.store.state.root.clone()
+    if projects.find_index({ p => p.0 == root }) is .None { projects.push((root, d.store.state.project.clone())) }
+    let all: Vec<GoalAt> = []
+    let seen = ""
+    for (root, project) in projects {
+        for goal in goals_in(root) {
+            seen.push("$root $goal\n")
+            all.push(GoalAt { root: root.clone(), project: project.clone(), goal: goal.clone() })
+        }
+    }
+    if seen == d.goals_seen && !anyway { return }
+    d.goals_seen = seen
+    d.send(.Goals(all))
+}
+
+/// A terminal for one: below, where its agent works, or beside, to talk it through.
+pub fn Driver.run_goal(mut d: Driver, root: str, file: str, shape: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Process } {
+    if root != d.store.state.root { d.send(.ToProject(root.clone())); return }
+    let path = "$root/$GOALS_DIR/$file"
+    let .Some(text) = (try std.sys.Fs.read_text(path)).ok() else { return }
+    let g = goal_from(file, text)
+    let agent = if g.agent.is_empty() { "claude" } else { g.agent.clone() }
+    let had = [t.name.clone() for t in d.store.state.terms]
+    d.send(.ReadFile(path.clone()))
+    d.new_term(Dock { side: shape }, "", "")
+    let name = ""
+    for t in d.store.state.terms { if !had.contains(t.name) { name = t.name.clone() } }
+    if name.is_empty() { return }
+    d.typing.push((name.clone(), "$agent '${told(file, shape)}'\r"))
+    // Talking it through keeps its state: nobody is working on it yet.
+    let text = with_field(text, "terminal", name)
+    let text = if shape { text } else { with_field(text, "state", "working") }
+    let _ = try std.sys.write_text(path, text)
+    d.read_goals(true)
+}
+
+pub fn Driver.new_goal(mut d: Driver) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Process } {
+    let root = d.store.state.root.clone()
+    let n: u64 = 1
+    while (try std.sys.Fs.exists("$root/$GOALS_DIR/new-$n.md")).ok() ?? false { n += 1 }
+    ensure_dir_all("$root/$GOALS_DIR")
+    let _ = try std.sys.write_text("$root/$GOALS_DIR/new-$n.md", new_goal_text("What do you want?", "", []))
+    d.run_goal(root, "new-$n.md", true)
+}
+
+/// Shows the file that was asked for as it reads, once it is the one in front.
+pub fn show_read(mut s: State) {
+    if s.reads.is_empty() || s.active >= s.docs.len() || s.docs[s.active].path != s.reads { return }
+    s.reads = ""
+    if s.docs[s.active].page is .None { toggle_page(mut s) }
+}

@@ -355,6 +355,16 @@ pub struct State {
     pub top: str = ""
     pub project: str
     pub branch: str = ""
+    /// The pictures of the pages that were shown.
+    pub pictures: Vec<Picture> = []
+    /// The list at the left is the definitions of done and who is on them, and no navigator.
+    pub agents: bool = false
+    /// Those of every project in this window.
+    pub goals: Vec<GoalAt> = []
+    /// The one that was last picked, by its project's folder and its file.
+    pub goal: str = ""
+    /// A file that is to show as its page reads once it is there.
+    pub reads: str = ""
     /// The projects in this window, this one too; none if it is the only one.
     pub peers: Vec<Peer> = []
     /// Whether the active project root is expanded in the file explorer.
@@ -570,6 +580,14 @@ pub enum Action {
     PickTerm(str)
     CloseTerm(str)
     ConfirmCloseTerm(bool)
+    /// The definitions of done as their files have them now.
+    Goals(Vec<GoalAt>)
+    PickGoal { root: str, file: str }
+    /// Has an agent work on one, or talk it through in a terminal beside.
+    StartGoal { root: str, file: str, shape: bool }
+    NewGoal
+    ReadFile(str)
+    ShowRead, Pictured(Picture)
     NewTerm(bool)
     MoveTerm(bool)
     /// Moves one terminal, without those it shares its place with, to the other place.
@@ -820,6 +838,10 @@ pub enum Request {
     TermSize { name: str, rows: u64, cols: u64 }
     TermEnd(str)
     TermResume(str)
+    /// Looks at the definitions of done again.
+    GoalsRead
+    GoalRun { root: str, file: str, shape: bool }
+    GoalNew
     /// Asks which sessions could be resumed.
     TermsSaved
     TermPlace { name: str, place: Dock }

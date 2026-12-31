@@ -64,6 +64,13 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         }
         .TermSaid { name, bytes } => term_said(mut s, name, bytes, mut fx)
         .TermOver(name) => drop_term(mut s, name)
+        .Goals(list) => s.goals = list
+        .ReadFile(path) => { s.reads = path.clone(); fx.send(.OpenAt { path, at: Pos { line: 0, col: 0 } }); fx.send(.ShowRead) }
+        .ShowRead => show_read(mut s)
+        .Pictured(p) => if s.pictures.find_index({ q => q.path == p.path }) is .None { s.pictures.push(p.clone()) }
+        .PickGoal { root, file } => pick_goal(mut s, root, file, mut fx)
+        .StartGoal { root, file, shape } => { s.goal = "$root/$file"; fx.run(.GoalRun { root, file, shape }) }
+        .NewGoal => fx.run(.GoalNew)
         .TermsSaved(list) => { s.saved_terms = list; if s.palette is .Some(p) && p.mode is .Terminals { refill(mut s) } }
         .TermWish { host, wish } => if wish.folder { fx.run(.Window { host, path: wish.path.clone() }) } else { fx.run(.TermFile { host, path: wish.path.clone(), at: Pos { line: wish.line.saturating_sub(1), col: wish.col.saturating_sub(1) } }) }
         .TermInput { name, input } => {
@@ -326,7 +333,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             if ok { s.message = ""; s.left_out.clear() } else { s.show_console() }
             fx.run_as(.Status, .Status)
         }
-        .Loaded { path, text } => loaded(mut s, path, text, mut fx)
+        .Loaded { path, text } => { loaded(mut s, path, text, mut fx); show_read(mut s) }
         .Saved { path, rev } => {
             if s.find_doc(path) is .Some(i) {
                 s.docs[i].buffer.saved_rev = rev
@@ -2335,6 +2342,10 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request, Slot
             if i == 1 && !s.reviewing && s.review is .Some(r) && !(r.source is .Patch(_)) { fx.run_as(.Review, .Review(r.source.clone())) }
         }
         .ToggleNavigator => s.show_navigator = !s.show_navigator
+        .Agents => {
+            s.agents = !s.agents
+            if s.agents { s.show_navigator = true; if s.nav_width < 280.0 { s.nav_width = 280.0 }; s.list_scroll = 0.0; fx.run(.GoalsRead) }
+        }
         .ToggleInspector => s.show_inspector = !s.show_inspector
         .Terminal => toggle_terms(mut s, false, mut fx)
         .TerminalBeside => toggle_terms(mut s, true, mut fx)

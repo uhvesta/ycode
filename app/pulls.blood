@@ -366,6 +366,41 @@ pub fn pull_command(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.s
 
 priv fn word_of(set: Map<str, str>, key: str) -> Option<str> { match set.get_view(key) { .Some(x) => .Some(x.to_owned()), .None => .None } }
 
+/// Opens a review, for `ycode pr new` and for an agent's `open_review`: its number, and what to say of it.
+pub fn open_new(top: str, set: Map<str, str>, title: str, body: str, by: str) -> (u64, str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Lost } {
+    let folder = pull_folder(top)
+    let p = Pull { title: title.clone(), body: body.clone(), state: if word_of(set, "--draft") is .Some(_) { .Draft } else { .Open } }
+    let patch = ""
+    if word_of(set, "--patch") is .Some(from) {
+        patch = if from == "-" { std.text.from_utf8_lossy(((try std.sys.Stdio.read_all_bytes(256_000_000)).ok() ?? std.bytes.Bytes.new()).view_of()) } else { (try std.sys.Fs.read_text(from)).ok() ?? "" }
+        if parse_diff(patch).is_empty() { fail Lost.Because("$from holds no patch") }
+        p.patch = true
+    } else {
+        let list: Vec<str> = []
+        for a in REFS_ARGS { list.push(a.clone()) }
+        let (refs, now) = read_refs(git_says(top, list)?)
+        p.base = word_of(set, "--base") ?? main_branch(refs, now)
+        if !is_commit(top, p.base) { fail Lost.Because("there is no branch ${p.base}") }
+        if word_of(set, "--head") is .Some(h) {
+            if !is_commit(top, h) { fail Lost.Because("there is no branch $h") }
+            p.head = h
+        } else if word_of(set, "--working") is .None && !now.is_empty() && now != p.base {
+            // A branch with nothing committed yet has only its working tree to show.
+            let ahead = git_says(top, ["rev-list", "--count", "${p.base}..$now"])?.trim() != "0"
+            if ahead { p.head = now }
+        }
+        if p.head.is_empty() { p.folder = top.clone() }
+        let changes: Vec<str> = if p.head.is_empty() { ["diff", "--name-only", "--merge-base", p.base.clone()] } else { ["diff", "--name-only", "${p.base}...${p.head}"] }
+        let some = !git_says(top, changes)?.trim().is_empty()
+        if !some && p.head.is_empty() { some = !git_says(top, ["ls-files", "--others", "--exclude-standard"])?.trim().is_empty() }
+        if !some { fail Lost.Because("there is no change between ${p.compares()}") }
+    }
+    let (n, s) = change_pull(folder, 0, .Open(Box.new(move p)), by, patch)?
+    let .Some(at) = find_pull(s.pulls, n) else { fail Lost.Because("review #$n was not saved") }
+    goal_review(top, n)
+    (n, if word_of(set, "--json") is .Some(_) { "${pull_json(s.pulls[at])}\n" } else { "#$n ${s.pulls[at].title}: ${s.pulls[at].compares()}\n" })
+}
+
 priv fn pull_words(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Lost } {
     let bare: Vec<str> = []
     let set: Map<str, str> = Map.new()
@@ -402,37 +437,8 @@ priv fn pull_words(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sy
         return 0
     }
     if verb == "new" {
-        let title = std.text.join(bare.slice(1, bare.len()), " ")
-        let p = Pull { title, body, state: if word_of(set, "--draft") is .Some(_) { .Draft } else { .Open } }
-        let patch = ""
-        if word_of(set, "--patch") is .Some(from) {
-            patch = if from == "-" { std.text.from_utf8_lossy(((try std.sys.Stdio.read_all_bytes(256_000_000)).ok() ?? std.bytes.Bytes.new()).view_of()) } else { (try std.sys.Fs.read_text(from)).ok() ?? "" }
-            if parse_diff(patch).is_empty() { fail Lost.Because("$from holds no patch") }
-            p.patch = true
-        } else {
-            let list: Vec<str> = []
-            for a in REFS_ARGS { list.push(a.clone()) }
-            let (refs, now) = read_refs(git_says(top, list)?)
-            p.base = word_of(set, "--base") ?? main_branch(refs, now)
-            if !is_commit(top, p.base) { fail Lost.Because("there is no branch ${p.base}") }
-            if word_of(set, "--head") is .Some(h) {
-                if !is_commit(top, h) { fail Lost.Because("there is no branch $h") }
-                p.head = h
-            } else if word_of(set, "--working") is .None && !now.is_empty() && now != p.base {
-                // A branch with nothing committed yet has only its working tree to show.
-                let ahead = git_says(top, ["rev-list", "--count", "${p.base}..$now"])?.trim() != "0"
-                if ahead { p.head = now }
-            }
-            if p.head.is_empty() { p.folder = top.clone() }
-            let changes: Vec<str> = if p.head.is_empty() { ["diff", "--name-only", "--merge-base", p.base.clone()] } else { ["diff", "--name-only", "${p.base}...${p.head}"] }
-            let some = !git_says(top, changes)?.trim().is_empty()
-            if !some && p.head.is_empty() { some = !git_says(top, ["ls-files", "--others", "--exclude-standard"])?.trim().is_empty() }
-            if !some { fail Lost.Because("there is no change between ${p.compares()}") }
-        }
-        let (n, s) = change_pull(folder, 0, .Open(Box.new(move p)), by, patch)?
-        let .Some(at) = find_pull(s.pulls, n) else { return 1 }
-        goal_review(top, n)
-        let _ = try std.sys.Stdio.write_out(if json { "${pull_json(s.pulls[at])}\n" } else { "#$n ${s.pulls[at].title}: ${s.pulls[at].compares()}\n" })
+        let (_, said) = open_new(top, set, std.text.join(bare.slice(1, bare.len()), " "), body, by)?
+        let _ = try std.sys.Stdio.write_out(said)
         return 0
     }
     if !(verb is "show" | "wait" | "comment" | "reply" | "resolve" | "unresolve" | "approve" | "reject" | "edit" | "ready" | "close" | "reopen") { let _ = try std.sys.Stdio.write_out(PULL_HELP); return 2 }

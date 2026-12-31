@@ -131,3 +131,7 @@ pub fn goals_in(root: str) -> Vec<Goal> needs { std.sys.Fs } {
     out.sort_by { a, b => if a.rank() == b.rank() { a.file.cmp(b.file) } else { a.rank().cmp(b.rank()) } }
     out
 }
+
+/// A definition of done in one of the window's projects.
+@derive(Eq, Show)
+pub struct GoalAt { pub root: str, pub project: str, pub goal: Goal }
