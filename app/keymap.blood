@@ -154,6 +154,7 @@ pub enum Cmd {
     ToggleComprehensive
     CycleLspMode
     SetDiffBase
+    ReviewQueue
 }
 
 pub struct Command { pub name: str, pub title: str, pub cmd: Cmd }
@@ -212,6 +213,7 @@ pub fn commands() -> Vec<Command> {
         ("toggle_inlay_hints", "Show or Hide Inlay Hints", .ToggleInlayHints), ("cycle_error_hints", "Cycle Error Inlay Hints (Calls / Functions / Off)", .CycleErrorHints),
         ("workspace_symbols", "Workspace Symbols (#)…", .WorkspaceSymbols), ("toggle_comprehensive", "Toggle Comprehensive Analysis", .ToggleComprehensive),
         ("cycle_lsp_mode", "Cycle Analysis Mode (Fast / Diff / Comprehensive)", .CycleLspMode), ("set_diff_base", "Set Diff Base Branch…", .SetDiffBase),
+        ("review_queue", "Review Queue (bloodcode)…", .ReviewQueue),
     ]
     for (name, title, cmd) in rest { out.push(Command { name: name.clone(), title: title.clone(), cmd }) }
     out

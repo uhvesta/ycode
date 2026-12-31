@@ -882,6 +882,10 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
         }
         .OtherWindow(on) => d.other_window(on)
         .ToProject(root) => d.wanted = .Some(root.clone())
+        .FetchBelt => {
+            let (items, unblock) = fetch_belt()
+            d.send(.BeltLoaded { items, unblock })
+        }
         .Window { host, path } => {
             let target = if host.is_empty() { path.clone() } else { "$host:$path" }
             let cmd = std.sys.Command { args: [target], ..std.sys.command(d.launcher[0]) }

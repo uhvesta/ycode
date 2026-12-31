@@ -1,0 +1,174 @@
+/// Thin Conveyor Belt switcher: queries `$BLOODCODE_HOME/server.sock` (default
+/// `~/.bloodcode/server.sock`) over Unix domain socket JSON-RPC 2.0 (`inbox.list`)
+/// with a short bounded timeout so `ycode` never stalls when `bloodcode serve` isn't running.
+namespace ycode
+
+/// One Layer 1 item from `bloodcode serve`'s Conveyor Belt (`inbox.list`).
+@derive(Eq, Show)
+pub struct BeltItem {
+    pub id: str = ""
+    pub workstream_id: str = ""
+    pub tier: str = ""
+    pub breadcrumb: str = ""
+    pub host: str = "local"
+    pub cwd: str = ""
+    pub summary: str = ""
+    pub gate: str = ""
+    pub depth: u64 = 1
+}
+
+/// Formats the target path for opening a Conveyor Belt item in `ycode` (`cwd` locally or `host:cwd` remotely).
+pub fn BeltItem.target(it: BeltItem) -> str {
+    if it.host == "" || it.host == "local" {
+        it.cwd.clone()
+    } else {
+        "${it.host}:${it.cwd}"
+    }
+}
+
+/// Whether this item belongs in `ycode`'s Ready-for-Review queue (Layer 1 only).
+pub fn BeltItem.is_ready_for_review(it: BeltItem) -> bool {
+    it.depth == 1 && (it.tier == "ready_for_review" || it.tier == "ReadyForReview" || it.tier == "2")
+}
+
+/// Display title for Quick Actions / palette row, including `langserve ✓` badge when passed.
+pub fn BeltItem.title(it: BeltItem) -> str {
+    let badge = if it.gate == "passed" || it.gate == "Passed" { " [langserve ✓]" } else { "" }
+    let label = if it.breadcrumb != "" { it.breadcrumb.clone() } else { "#${it.workstream_id}" }
+    "#${it.workstream_id} $label$badge"
+}
+
+/// Display detail line for palette row.
+pub fn BeltItem.detail(it: BeltItem) -> str {
+    let host = if it.host == "" || it.host == "local" { "local" } else { it.host.clone() }
+    if it.summary != "" { "$host · ${it.cwd} — ${it.summary}" } else { "$host · ${it.cwd}" }
+}
+
+/// Resolves the `bloodcode` daemon Unix socket path from environment variables.
+pub fn belt_socket_path(bloodcode_home: str, user_home: str) -> str {
+    let base = if bloodcode_home != "" {
+        bloodcode_home
+    } else if user_home != "" {
+        "${user_home}/.bloodcode"
+    } else {
+        ""
+    }
+    if base == "" { "" } else { "$base/server.sock" }
+}
+
+/// Parses a JSON-RPC 2.0 `inbox.list` response line into Layer 1 `ReadyForReview` items
+/// plus the count of `UnblockNow` items waiting across all nesting layers.
+pub fn parse_belt_response(raw: str) -> (Vec<BeltItem>, u64) {
+    let out: Vec<BeltItem> = []
+    let unblock: u64 = 0
+    let .Ok(root) = try std.json.Value.parse(raw) else { return (out, unblock) }
+    let .Some(list) = root.get_view("result") else { return (out, unblock) }
+    if !list.is_array() { return (out, unblock) }
+    for idx in 0..list.len() {
+        let .Some(v) = list.at_view(idx) else { continue }
+        let tier = match v.get_view("tier") {
+            .Some(t) => match t.as_str() {
+                .Some(s) => s.clone()
+                .None => match t.as_u64() { .Some(n) => "$n", .None => "" }
+            }
+            .None => ""
+        }
+        let depth = match v.get_view("depth") {
+            .Some(d) => d.as_u64() ?? 1
+            .None => 1
+        }
+        if tier == "unblock_now" || tier == "UnblockNow" || tier == "1" {
+            unblock += 1
+        }
+        let gate = match v.get_view("gate") {
+            .Some(g) => match g.as_str() {
+                .Some(s) => s.clone()
+                .None => if g.get_view("passed") is .Some(_) || g.get_view("Passed") is .Some(_) { "passed" } else { "" }
+            }
+            .None => ""
+        }
+        let h = json_str(v, "host")
+        let item = BeltItem {
+            id: json_str(v, "id"),
+            workstream_id: json_str(v, "workstream_id"),
+            tier,
+            breadcrumb: json_str(v, "breadcrumb"),
+            host: if h == "" { "local" } else { h },
+            cwd: json_str(v, "cwd"),
+            summary: json_str(v, "summary"),
+            gate,
+            depth,
+        }
+        if item.is_ready_for_review() { out.push(item) }
+    }
+    (out, unblock)
+}
+
+priv fn json_str(v: std.json.Value, key: str) -> str {
+    match v.get_view(key) {
+        .Some(x) => match x.as_str() { .Some(s) => s.clone(), .None => "" }
+        .None => ""
+    }
+}
+
+/// Queries `bloodcode serve`'s `inbox.list` over Unix socket with a bounded timeout (default 250 ms).
+/// Returns `([], 0)` gracefully when the daemon is not running or socket is absent.
+pub fn fetch_belt() -> (Vec<BeltItem>, u64) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    let bc_home = std.sys.Env.var("BLOODCODE_HOME") ?? ""
+    let u_home = std.sys.Env.var("HOME") ?? ""
+    let sock = belt_socket_path(bc_home, u_home)
+    if sock == "" || !((try std.sys.Fs.exists(sock)).ok() ?? false) { return ([], 0) }
+    let .Some(fd) = (try std.sys.Unix.connect(sock)).ok() else { return ([], 0) }
+    let req = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"inbox.list\",\"params\":{}}\n"
+    if (try std.sys.Net.send(fd, std.bytes.of_str(req))) is .Err(_) {
+        std.sys.Net.close_quiet(move fd)
+        return ([], 0)
+    }
+    let deadline = std.sys.Clock.now() + 250_000_000
+    let buf = ""
+    while std.sys.Clock.now() < deadline {
+        if ((try std.sys.Net.readable(fd)).ok() ?? 0) == 0 {
+            std.sys.Clock.sleep(std.time.millis(5))
+            continue
+        }
+        let chunk = std.bytes.Bytes.with_capacity(8192)
+        let n = (try std.sys.Net.recv(fd, mut chunk)).ok() ?? 0
+        if n == 0 { break }
+        buf.push(std.text.from_utf8_lossy(chunk.view_of()))
+        if buf.contains("\n") { break }
+    }
+    std.sys.Net.close_quiet(move fd)
+    let line = match (try buf.find("\n")).ok() {
+        .Some(i) => buf[0..i].clone()
+        .None => buf
+    }
+    parse_belt_response(line)
+}
+
+test "belt_socket_path prefers BLOODCODE_HOME over HOME" {
+    assert belt_socket_path("/tmp/bc", "/Users/me") == "/tmp/bc/server.sock"
+    assert belt_socket_path("", "/Users/me") == "/Users/me/.bloodcode/server.sock"
+    assert belt_socket_path("", "") == ""
+}
+
+test "parse_belt_response filters Layer 1 ready_for_review and counts unblock_now" {
+    let raw = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":["
+    raw.push("{\"id\":\"local:1\",\"workstream_id\":\"1\",\"tier\":\"ready_for_review\",\"breadcrumb\":\"auth\",\"host\":\"local\",\"cwd\":\"/src/auth\",\"summary\":\"Fix token expiry\",\"gate\":\"passed\",\"depth\":1},")
+    raw.push("{\"id\":\"devbox:4\",\"workstream_id\":\"4\",\"tier\":\"ReadyForReview\",\"breadcrumb\":\"billing\",\"host\":\"devbox\",\"cwd\":\"/work/billing\",\"summary\":\"Retry invoice\",\"gate\":\"\",\"depth\":1},")
+    raw.push("{\"id\":\"local:2.1\",\"workstream_id\":\"2.1\",\"tier\":\"ready_for_review\",\"breadcrumb\":\"sub\",\"host\":\"local\",\"cwd\":\"/src/sub\",\"summary\":\"Ignored L2\",\"gate\":\"\",\"depth\":2},")
+    raw.push("{\"id\":\"local:3.1\",\"workstream_id\":\"3.1\",\"tier\":\"unblock_now\",\"breadcrumb\":\"db › migrate\",\"host\":\"local\",\"cwd\":\"/src/db\",\"summary\":\"Need confirmation\",\"gate\":\"\",\"depth\":2}")
+    raw.push("]}")
+    let (items, unblock) = parse_belt_response(raw)
+    assert unblock == 1
+    assert items.len() == 2
+    assert items[0].target() == "/src/auth"
+    assert items[0].title() == "#1 auth [langserve ✓]"
+    assert items[1].target() == "devbox:/work/billing"
+    assert items[1].title() == "#4 billing"
+}
+
+test "parse_belt_response gracefully handles malformed json" {
+    let (items, unblock) = parse_belt_response("not json")
+    assert items.is_empty()
+    assert unblock == 0
+}
