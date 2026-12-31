@@ -223,7 +223,7 @@ pub fn crumbs_card(s: State, c: Chrome, m: Crumbs, mut v: ui.View<Action>) {
     let w: f32 = 280.0
     let shown = lesser(greater(m.rows.len(), 1), CRUMB_ROWS)
     let h = shown.to_f32() * CRUMB_ROW + 38.0
-    let x = (if s.show_navigator { s.nav_width } else { 0.0 }) + m.x
+    let x = s.editor_left() + m.x
     if x + w > s.width - 8.0 { x = s.width - 8.0 - w }
     v.col("crumbs", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: s.toolbar() + TABS + JUMP } }) { mut v =>
         v.col("card", ui.Box { w: fixed(w), h: fixed(h), style: v.style(popup_style(c, 9.0)), pad: ui.Insets { top: 32.0 } }) { mut v =>

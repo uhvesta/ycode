@@ -92,21 +92,29 @@ program they debug stopped: `ycode break add FILE:LINE --by claude`, or JSON ove
 
 ## Agents mode
 
-"Agents Mode" in the commands (⇧⌘P) puts a list at the left in place of the navigator: every definition of
-done in the window's projects and who is on it. A definition is a Markdown file in `done-when/` with a title
-and checks. + writes a new one and starts an agent beside the code to talk it through. ▶ starts an agent on
-one, in a terminal of its own. A row shows the checks that hold, a question that waits, or a review to read;
-a click opens the file or the review, with the agent's terminal below. Work that an agent comes across is
-written down as a definition of its own.
+"Agents Mode" in the commands (⇧⌘P), or `ycode agents` with no folder, turns the window into workspaces:
+a card for each in the sidebar, and terminals that fill the rest. + makes a workspace in a folder of its
+own, under `~/.local/state/ycode/scratch`; a new tab or pane is in its workspace's folder. A card shows what
+was last said there, the branch, the folder, the ports that its programs listen on and a review that waits.
 
-`ycode agents` opens agents mode with no folder. A definition written there belongs to no project: its
-agent works in a folder that is made for it the first time, under `~/.local/state/ycode/scratch`. To let an
-agent into other folders, mount them: the folder button on its row, or `ycode goal mount FILE FOLDER`.
-Claude Code and Codex are given them with `--add-dir`; other agents are told where they are.
+A program in a terminal can show things beside it and call for you:
 
-Agents use `ycode goal` (`ycode goal help`), or the tools of `ycode mcp`. `ycode install-skills` adds the
-`ycode-done` skill, and for Claude Code the MCP server and hooks that show when it waits for you. A review
-that an agent opens with `ycode pr new` is tied to its definition.
+```bash
+ycode pane open report.md       # beside the terminals; Markdown reads as its page
+ycode pane review 3
+ycode pane split --down "npm run dev"
+ycode pane tab
+ycode notify "Read it, then press enter"   # a ring round the pane until you are there
+```
+
+Work can be written down as a definition of done: a Markdown file in `done-when/` with a title and checks.
+The ones that nobody is on are under To do; ▶ starts an agent on one. In a project it works in the project's
+folder, and in `ycode agents` in one of its own. Mount more folders with "Mount folder" or
+`ycode goal mount FILE FOLDER`; Claude Code and Codex are given them with `--add-dir`.
+
+Agents use `ycode goal`, `ycode pane` and `ycode notify`, or the tools of `ycode mcp`. `ycode install-skills`
+adds the `ycode-done` skill, and for Claude Code the MCP server and hooks that ring a pane when it waits for
+you. A review that an agent opens with `ycode pr new` is tied to its definition.
 
 ## Terminals
 

@@ -5,10 +5,12 @@ namespace ycode
 pub struct Wire { client: hold.Client, held: std.bytes.Bytes }
 
 /// A session's note holds where its terminal shows: `side` or nothing, the group and the name.
-pub fn note_of(p: Dock) -> str { "${if p.side { "side" } else { "" }}/${p.group}/${p.named}/${if p.down { "down" } else { "" }}/${p.next}/${p.spot}" }
+pub fn note_of(p: Dock) -> str { "${if p.side { "side" } else { "" }}/${p.group}/${p.named}/${if p.down { "down" } else { "" }}/${p.next}/${p.spot}/${p.space}" }
 pub fn place_in(note: str) -> Dock {
     let parts = note.split("/")
     Dock { side: parts[0] == "side", group: if parts.len() > 1 { parts[1].clone() } else { "" }, named: if parts.len() > 2 { parts[2].clone() } else { "" }, next: if parts.len() > 4 { parts[4].clone() } else { "" }, spot: if parts.len() > 5 { (try std.text.parse_u64(parts[5])).ok() ?? 0 } else { 0 }
+        // A folder has slashes of its own, so it is last.
+        space: if parts.len() > 6 { std.text.join(parts.slice(6, parts.len()), "/") } else { "" }
         // Before notes said so, those at the side were one above the other.
         down: if parts.len() > 3 { parts[3] == "down" } else { parts.len() == 3 && parts[0] == "side" } }
 }
@@ -51,10 +53,17 @@ pub const HERE: str = "-"
 pub fn Driver.new_term(mut d: Driver, place: Dock, host: str, from: str) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Process } {
     let own = d.store.state.far_host.clone()
     let at = if host == HERE { "" } else if host.is_empty() { own } else { host.clone() }
-    let cwd = if own.is_empty() { d.store.state.root.clone() } else { std.sys.Env.var("HOME") ?? "/" }
-    if at.is_empty() && !from.is_empty() && ((try std.sys.Fs.exists(from)).ok() ?? false) { cwd = from.clone() }
-    let name = hold.free_name(session_stem(d.store.state.project))
+    // A new tab or pane of agents mode is in the folder of its workspace.
     let spot = place.clone()
+    let here_ = from.clone()
+    if d.store.state.agents {
+        spot.side = true
+        if spot.space.is_empty() { spot.space = if d.store.state.space.is_empty() { d.store.state.root.clone() } else { d.store.state.space.clone() } }
+        if here_.is_empty() { here_ = spot.space.clone() }
+    }
+    let cwd = if own.is_empty() { d.store.state.root.clone() } else { std.sys.Env.var("HOME") ?? "/" }
+    if at.is_empty() && !here_.is_empty() && ((try std.sys.Fs.exists(here_)).ok() ?? false) { cwd = here_.clone() }
+    let name = hold.free_name(session_stem(d.store.state.project))
     if spot.group.is_empty() {
         // A name can be free again while others are still grouped under it.
         spot.group = name.clone()

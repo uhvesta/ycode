@@ -1,0 +1,243 @@
+/// The workspaces of agents mode. Each is a folder and the terminals in it: the sidebar has a card
+/// for each, the terminals fill the window, and what a program there opens shows beside them.
+namespace ycode
+
+/// What is known of a workspace's folder.
+@derive(Eq, Show)
+pub struct Fact { pub folder: str, pub branch: str, pub ports: str }
+
+/// One card of the sidebar.
+@derive(Eq, Show)
+pub struct Space {
+    pub folder: str
+    pub name: str
+    /// What was last said there, or what its terminal is doing.
+    pub said: str
+    pub review: u64 = 0
+    pub terms: u64 = 0
+    /// It waits for its user.
+    pub wants: bool = false
+}
+
+/// The workspaces, in the order that their first terminals were opened.
+pub fn State.spaces(s: State) -> Vec<Space> {
+    let out: Vec<Space> = []
+    for i in 0..s.terms.len() {
+        if !s.terms[i].side { continue }
+        let folder = s.terms[i].space.clone()
+        let at = out.find_index({ a => a.folder == folder })
+        if at is .None { out.push(Space { folder: folder.clone(), name: base_name(folder), said: "", terms: 0 }) }
+        let k = at ?? out.len() - 1
+        out[k].terms += 1
+        if s.wants(i) { out[k].wants = true }
+        let title = s.terms[i].title.clone()
+        if !s.terms[i].told.is_empty() { out[k].said = s.terms[i].told.clone() }
+        else if out[k].said.is_empty() && !title.is_empty() { out[k].said = title }
+        if s.goals.find_index({ l => l.goal.terminal == s.terms[i].name }) is .Some(g) {
+            let goal = s.goals[g].goal.clone()
+            out[k].name = goal.title.clone()
+            out[k].review = if goal.state == "review" { goal.review } else { 0 }
+            if s.terms[i].told.is_empty() { out[k].said = goal_says(goal, true) }
+        }
+    }
+    for a in mut out { if a.said.is_empty() { a.said = "a shell" } }
+    out
+}
+
+const CARD: f32 = 62.0
+
+pub fn space_card(s: State, c: Chrome, a: Space, k: u64, mut v: ui.View<Action>) {
+    let on = s.space == a.folder
+    let fact = s.facts.find_index({ f => f.folder == a.folder })
+    let where_ = tidy_folder(a.folder, s.home)
+    if fact is .Some(f) && !s.facts[f].branch.is_empty() { where_ = "${s.facts[f].branch} · $where_" }
+    let extra: Vec<str> = []
+    if fact is .Some(f) && !s.facts[f].ports.is_empty() { extra.push(s.facts[f].ports.clone()) }
+    if a.review > 0 { extra.push("review #${a.review}") }
+    if a.terms > 1 { extra.push("${a.terms} terminals") }
+    let high = if extra.is_empty() { CARD } else { CARD + 15.0 }
+    let w = s.nav_width - 17.0
+    v.row_at("space", k, ui.Box { w: .Fill, h: fixed(high + 4.0), style: v.style(ui.Style { hover_bg: if on { .None } else { .Some(c.hover) } }) }) { mut v =>
+        if on { fill(mut v, 8.0, 2.0, w, high, c.accent, 8.0) }
+        let ink_ = if on { WHITE } else { c.text }
+        let soft = if on { WHITE } else { c.dim }
+        let left: f32 = if a.wants { 34.0 } else { 18.0 }
+        if a.wants { fill(mut v, 18.0, 11.0, 9.0, 9.0, if on { WHITE } else { c.accent }, 4.5) }
+        let room = s.nav_width - left - 16.0
+        write(mut v, left, 6.0, room, 18.0, fit(mut v, a.name, room, ink(12.5, 1)), ink_, ink(12.5, 1))
+        let wide = s.nav_width - 34.0
+        write(mut v, 18.0, 25.0, wide, 16.0, fit(mut v, a.said, wide, ink(11.5, 0)), soft, ink(11.5, 0))
+        write(mut v, 18.0, 42.0, wide, 15.0, fit(mut v, where_, wide, ink(10.5, ui.FACE_MONO)), soft, ink(10.5, ui.FACE_MONO))
+        if !extra.is_empty() { write(mut v, 18.0, 58.0, wide, 15.0, fit(mut v, std.text.join(extra, " · "), wide, ink(10.5, ui.FACE_MONO)), if on { WHITE } else { c.accent }, ink(10.5, ui.FACE_MONO)) }
+        v.spacer("pad", fixed(1.0), .Fill)
+    }
+    v.on_click(.PickSpace(a.folder.clone()))
+    v.describe(0, a.name)
+}
+
+priv fn tidy_folder(folder: str, home: str) -> str {
+    // A folder that was made for work is known by its own name.
+    if folder.contains("/ycode/scratch/") { return "scratch/${base_name(folder)}" }
+    if !home.is_empty() && folder.starts_with("$home/") { "~${folder[home.len()..folder.len()]}" } else { folder.clone() }
+}
+
+/// The bar over the terminals: the workspace in front, and what can show beside its terminals.
+pub fn agent_bar(s: State, c: Chrome, mut v: ui.View<Action>) {
+    let left = if s.show_navigator { 14.0 } else { 14.0 + s.title_inset }
+    let spaces = s.spaces()
+    let name = if spaces.find_index({ a => a.folder == s.space }) is .Some(k) { spaces[k].name.clone() } else { s.project.clone() }
+    let goal = s.space_goal()
+    v.row("agent-bar", ui.Box { w: .Fill, h: fixed(AGENT_BAR), align: .Center, style: v.style(ui.Style { bg: .Some(c.toolbar) }), pad: ui.Insets { left, right: 10.0 }, gap: 6.0 }) { mut v =>
+        if !s.show_navigator {
+            window_buttons(s, c, mut v)
+            icon_button(mut v, "nav", .SidebarLeft, 16.0, 30.0, 26.0, c.dim, c.hover, "Show the workspaces", .Command(.ToggleNavigator))
+        }
+        let font = ink(12.5, 1)
+        let tw = lesser_f(v.measure_text(name, font) + 8.0, 420.0)
+        v.row("title", ui.Box { w: fixed(tw), h: fixed(24.0) }) { mut v =>
+            write(mut v, 2.0, 0.0, tw, 24.0, fit(mut v, name, tw - 4.0, font), c.text, font)
+            v.spacer("pad", fixed(1.0), .Fill)
+        }
+        v.space()
+        if goal is .Some(i) {
+            let g = s.goals[i].goal.clone()
+            push_button(mut v, c, "done-when", "Done when ${g.passed}/${g.checks}", 118.0, false, .ShowGoal)
+            if g.state == "review" && g.review > 0 { push_button(mut v, c, "review", "Review #${g.review}", 100.0, true, .ShowReview) }
+            push_button(mut v, c, "mount", "Mount folder", 108.0, false, .MountGoal { root: s.goals[i].root.clone(), file: g.file.clone() })
+        }
+        if s.view_open() { push_button(mut v, c, "close-view", "Close view", 96.0, false, .CloseView) }
+    }
+}
+
+/// The definition that the workspace in front is working on.
+pub fn State.space_goal(s: State) -> Option<u64> {
+    s.goals.find_index({ l => s.term(l.goal.terminal) is .Some(k) && s.terms[k].space == s.space })
+}
+
+/// Puts a workspace in front: its terminals, and beside them what it showed before.
+pub fn pick_space(mut s: State, folder: str, mut fx: tca.Effect<Action, Request, Slot>) {
+    s.space = folder.clone()
+    s.show_side = true
+    s.goal = if s.space_goal() is .Some(i) { "${s.goals[i].root}/${s.goals[i].goal.file}" } else { "" }
+    s.pane_view = false
+    if s.views.find_index({ a => a.0 == folder }) is .Some(k) { let what = s.views[k].1.clone(); show_beside(mut s, what, mut fx) }
+    if s.front_term(true) is .Some(i) { let name = s.terms[i].name.clone(); show_term(mut s, name) }
+}
+
+/// Shows `what` beside the terminals: a file, or `review:N`.
+pub fn show_beside(mut s: State, what: str, mut fx: tca.Effect<Action, Request, Slot>) {
+    if what.starts_with("review:") {
+        let n = (try std.text.parse_u64(what[7..what.len()])).ok() ?? 0
+        open_pull(mut s, n, mut fx)
+        s.pane_view = true
+    } else if !what.is_empty() { fx.send(.ReadFile(what.clone())) }
+}
+
+/// What a program in terminal `term` asked to have opened: a file or a review beside the terminals,
+/// or another terminal next to its own. A workspace in the back only says so, and keeps its place.
+pub fn open_pane(mut s: State, term: str, kind: str, path: str, number: u64, down: bool, run: str, mut fx: tca.Effect<Action, Request, Slot>) {
+    let .Some(i) = s.term(term) else { return }
+    if kind is "split" | "tab" { fx.run(.PaneNew { beside: term.clone(), down, tab: kind == "tab", run: run.clone() }); return }
+    let what = if kind == "review" { "review:$number" } else { path.clone() }
+    if what.is_empty() || (kind == "review" && number == 0) { return }
+    let folder = s.terms[i].space.clone()
+    if s.views.find_index({ a => a.0 == folder }) is .Some(k) { s.views[k] = (folder.clone(), what.clone()) } else { s.views.push((folder.clone(), what.clone())) }
+    if folder == s.space { show_beside(mut s, what, mut fx) }
+    else { s.terms[i].told = if kind == "review" { "opened review #$number" } else { "opened ${base_name(path)}" } }
+}
+
+/// Turns agents mode on over what the window has: every terminal fills, in a workspace by its folder.
+pub fn enter_agents(mut s: State) {
+    for t in mut s.terms {
+        t.side = true
+        if t.space.is_empty() { t.space = if t.cwd.is_empty() { s.root.clone() } else { t.cwd.clone() } }
+    }
+    let front = if s.front_side.is_empty() { s.front_low.clone() } else { s.front_side.clone() }
+    s.space = if s.term(front) is .Some(k) { s.terms[k].space.clone() } else if !s.terms.is_empty() { s.terms[0].space.clone() } else { s.root.clone() }
+    s.show_side = true
+    s.pane_view = false
+    if s.front_term(true) is .Some(i) { let name = s.terms[i].name.clone(); show_term(mut s, name) }
+}
+
+/// A new workspace: a terminal in a folder that is made for it.
+pub fn Driver.new_space(mut d: Driver) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Process } {
+    let dir = scratch_for("", "space.md")
+    d.send(.PickSpace(dir.clone()))
+    d.new_term(Dock { side: true, space: dir.clone() }, "", dir)
+}
+
+/// Agents mode always has a terminal to type in.
+pub fn Driver.ensure_space(mut d: Driver) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Process } {
+    if !d.store.state.agents || !d.store.state.terms.is_empty() { return }
+    if d.store.state.root == agents_home() { d.new_space(); return }
+    let root = d.store.state.root.clone()
+    d.send(.PickSpace(root.clone()))
+    d.new_term(Dock { side: true, space: root.clone() }, "", root)
+}
+
+/// A terminal that a program asked for: beside its own, under it, or as another tab of its workspace.
+pub fn Driver.new_pane(mut d: Driver, beside: str, down: bool, tab: bool, run: str) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Process } {
+    let .Some(k) = d.store.state.term(beside) else { return }
+    let space = d.store.state.terms[k].space.clone()
+    let at = if tab { Dock { side: true, space: space.clone() } } else { Dock { side: true, group: d.store.state.terms[k].group.clone(), next: beside.clone(), down, space: space.clone() } }
+    let had = [t.name.clone() for t in d.store.state.terms]
+    d.new_term(at, "", space)
+    if run.is_empty() { return }
+    for t in d.store.state.terms { if !had.contains(t.name) { d.typing.push((t.name.clone(), "$run\r")) } }
+}
+
+/// The branch of each workspace and the ports that its programs listen on, at most every few seconds.
+pub fn Driver.read_facts(mut d: Driver, now: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if !d.store.state.agents || (d.facts_at != 0 && now < d.facts_at + 4_000_000_000) { return }
+    d.facts_at = now
+    let folders: Vec<str> = []
+    for t in d.store.state.terms { if !folders.contains(t.space) { folders.push(t.space.clone()) } }
+    let owners: Vec<(u64, str)> = []
+    for t in d.store.state.terms {
+        if hold.read_about(t.name) is .Some(a) && a.pid > 0 { owners.push((a.pid, t.space.clone())) }
+    }
+    let listening = listening_ports(owners)
+    let all: Vec<Fact> = []
+    for folder in folders {
+        let ports: Vec<str> = []
+        for p in listening { if p.0 == folder && !ports.contains(p.1) { ports.push(p.1.clone()) } }
+        all.push(Fact { folder: folder.clone(), branch: read_branch(folder), ports: std.text.join(ports, " ") })
+    }
+    if all != d.store.state.facts { d.send(.Facts(all)) }
+}
+
+priv fn output_of(program: str, args: Vec<str>) -> str needs { std.sys.Process } {
+    let said: Option<std.sys.Output> = try std.sys.Process.run(std.sys.Command { args: args.clone(), ..std.sys.command(program) })
+    match said { .Some(o) => o.stdout.clone(), .None => "" }
+}
+
+/// The ports listened on by each owner's process or one that it started, as `(owner, ":3000")`.
+priv fn listening_ports(owners: Vec<(u64, str)>) -> Vec<(str, str)> needs { std.sys.Process } {
+    let out: Vec<(str, str)> = []
+    if owners.is_empty() { return out }
+    let said = output_of("lsof", ["-nP", "-iTCP", "-sTCP:LISTEN", "-Fpn"])
+    if said.is_empty() { return out }
+    let parents: Map<u64, u64> = Map.new()
+    for line in output_of("ps", ["-axo", "pid=,ppid="]).split("\n") {
+        let words: Vec<str> = []
+        for w in line.split(" ") { if !w.is_empty() { words.push(w.clone()) } }
+        if words.len() != 2 { continue }
+        let pid = (try std.text.parse_u64(words[0])).ok() ?? 0
+        parents.insert(pid, (try std.text.parse_u64(words[1])).ok() ?? 0)
+    }
+    let pid: u64 = 0
+    for line in said.split("\n") {
+        if line.starts_with("p") { pid = (try std.text.parse_u64(line[1..line.len()])).ok() ?? 0 }
+        else if line.starts_with("n") {
+            let parts = line.split(":")
+            let port = parts[parts.len() - 1].clone()
+            let at = pid
+            for _ in 0..24 {
+                if owners.find_index({ o => o.0 == at }) is .Some(k) { out.push((owners[k].1.clone(), ":$port")); break }
+                match parents.get_view(at) { .Some(x) => at = x.to_owned(), .None => break }
+                if at <= 1 { break }
+            }
+        }
+    }
+    out
+}

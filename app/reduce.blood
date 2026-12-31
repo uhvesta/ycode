@@ -60,12 +60,25 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         }
         .TermOpened { name, place, host, title, cwd, front } => {
             add_term(mut s, name, place, host, title, cwd)
+            if s.agents && s.term(name) is .Some(k) && (front || s.space.is_empty()) { s.space = s.terms[k].space.clone() }
             if front { show_term(mut s, name); note_places(mut s, mut fx) } else if place.side { s.show_side = true } else { s.show_low = true }
         }
         .TermSaid { name, bytes } => term_said(mut s, name, bytes, mut fx)
         .TermOver(name) => drop_term(mut s, name)
         .Goals(list) => s.goals = list
-        .ReadFile(path) => { s.reads = path.clone(); fx.send(.OpenAt { path, at: Pos { line: 0, col: 0 } }); fx.send(.ShowRead) }
+        .NewSpace => fx.run(.SpaceNew)
+        .PickSpace(folder) => pick_space(mut s, folder, mut fx)
+        .ShowGoal => if s.space_goal() is .Some(i) { s.pane_view = true; fx.send(.ReadFile("${s.goals[i].root}/$GOALS_DIR/${s.goals[i].goal.file}")) }
+        .ShowReview => if s.space_goal() is .Some(i) { pick_goal(mut s, s.goals[i].root.clone(), s.goals[i].goal.file.clone(), mut fx) }
+        .CloseView => {
+            s.pane_view = false
+            if s.views.find_index({ a => a.0 == s.space }) is .Some(k) { let _ = try s.views.remove(k) }
+            if s.front_term(true) is .Some(i) { let name = s.terms[i].name.clone(); show_term(mut s, name) }
+        }
+        .Facts(all) => s.facts = all
+        .Pane { term, kind, path, number, down, run } => open_pane(mut s, term, kind, path, number, down, run, mut fx)
+        .Notify { term, text } => if s.term(term) is .Some(k) { s.terms[k].told = text }
+        .ReadFile(path) => { s.pane_view = true; s.reads = path.clone(); fx.send(.OpenAt { path, at: Pos { line: 0, col: 0 } }); fx.send(.ShowRead) }
         .ShowRead => show_read(mut s)
         .Pictured(p) => if s.pictures.find_index({ q => q.path == p.path }) is .None { s.pictures.push(p.clone()) }
         .PickGoal { root, file } => pick_goal(mut s, root, file, mut fx)
@@ -78,6 +91,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             if s.confirm_close_term is .Some(_) { return }
             let .Some(i) = s.term(name) else { return }
             if input is .PointerDown { .. } { show_term(mut s, name) }
+            if input is .PointerDown { .. } | .Key(_) { s.terms[i].told = "" }
             act(mut s, i, input, mut fx)
         }
         .TermWheel { name, dy, x, y } => {
@@ -2364,7 +2378,7 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request, Slot
         .MountAgent => if !s.goal.is_empty() { s.mounting = s.goal.clone(); summon(mut s, .Mount); refill(mut s) }
         .Agents => {
             s.agents = !s.agents
-            if s.agents { s.show_navigator = true; if s.nav_width < 280.0 { s.nav_width = 280.0 }; s.list_scroll = 0.0; fx.run(.GoalsRead) }
+            if s.agents { s.show_navigator = true; if s.nav_width < 280.0 { s.nav_width = 280.0 }; s.list_scroll = 0.0; enter_agents(mut s); fx.run(.GoalsRead) }
         }
         .ToggleInspector => s.show_inspector = !s.show_inspector
         .Terminal => toggle_terms(mut s, false, mut fx)

@@ -118,7 +118,7 @@ pub fn goal_review(top: str, number: u64) needs { std.sys.Fs, std.sys.Env } {
     }
 }
 
-pub fn goal_command(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+pub fn goal_command(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Clock } {
     let bare: Vec<str> = []
     let checks: Vec<str> = []
     let found_in = ""
@@ -134,7 +134,15 @@ pub fn goal_command(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.s
     if verb is "help" | "--help" | "-h" { let _ = try std.sys.Stdio.write_out(GOAL_HELP); return 0 }
     let root = goal_root()
     let said = if verb == "hook" {
-        try goal_hook(rooted(root, ""), bare.get_cloned(1) ?? "")
+        let event = bare.get_cloned(1) ?? ""
+        try goal_hook(rooted(root, ""), event)
+        // An agent that waits says so on its pane, in the words its program gave the hook.
+        if event == "waits" {
+            let said = if std.sys.Stdio.is_tty(0) { "" } else { std.text.from_utf8_lossy(((try std.sys.Stdio.read_all_bytes(1_000_000)).ok() ?? std.bytes.Bytes.new()).view_of()) }
+            let v = (try std.json.Value.parse(said)).ok() ?? .Null
+            let message = json_text(v, "message")
+            let _ = try ask_notify(if message.is_empty() { "waits for you" } else { message })
+        }
         return 0
     } else {
         let file = if verb == "new" { "" } else { bare.get_cloned(1) ?? "" }
@@ -150,11 +158,11 @@ pub fn goal_command(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.s
 
 // ---- MCP, over standard input and output, one message a line
 
-priv const MCP_TOOLS: str = r#"[{"name":"list_definitions","description":"List the definitions of done of this project, with how each stands.","inputSchema":{"type":"object","properties":{}}},{"name":"read_definition","description":"Read one definition of done.","inputSchema":{"type":"object","properties":{"file":{"type":"string"}},"required":["file"]}},{"name":"tick_check","description":"Tick the nth check, from 1, once you saw it hold.","inputSchema":{"type":"object","properties":{"file":{"type":"string"},"n":{"type":"integer"}},"required":["file","n"]}},{"name":"set_state","description":"Say that you are working on it, that every check holds (done), or ask your user a question (ask).","inputSchema":{"type":"object","properties":{"file":{"type":"string"},"state":{"type":"string","enum":["working","ask","done"]},"question":{"type":"string"}},"required":["file","state"]}},{"name":"record_found_work","description":"Record other work that you came across, linked to the definition you were on. Don't do it yourself.","inputSchema":{"type":"object","properties":{"title":{"type":"string"},"found_in":{"type":"string"},"checks":{"type":"array","items":{"type":"string"}}},"required":["title"]}},{"name":"open_review","description":"Put your changes in front of your user as a review in ycode, once every check holds or when you want them to look. It is tied to your terminal, and your definition of done waits on it.","inputSchema":{"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"}},"required":["title"]}}]"#
+priv const MCP_TOOLS: str = r#"[{"name":"list_definitions","description":"List the definitions of done of this project, with how each stands.","inputSchema":{"type":"object","properties":{}}},{"name":"read_definition","description":"Read one definition of done.","inputSchema":{"type":"object","properties":{"file":{"type":"string"}},"required":["file"]}},{"name":"tick_check","description":"Tick the nth check, from 1, once you saw it hold.","inputSchema":{"type":"object","properties":{"file":{"type":"string"},"n":{"type":"integer"}},"required":["file","n"]}},{"name":"set_state","description":"Say that you are working on it, that every check holds (done), or ask your user a question (ask).","inputSchema":{"type":"object","properties":{"file":{"type":"string"},"state":{"type":"string","enum":["working","ask","done"]},"question":{"type":"string"}},"required":["file","state"]}},{"name":"record_found_work","description":"Record other work that you came across, linked to the definition you were on. Don't do it yourself.","inputSchema":{"type":"object","properties":{"title":{"type":"string"},"found_in":{"type":"string"},"checks":{"type":"array","items":{"type":"string"}}},"required":["title"]}},{"name":"open_review","description":"Put your changes in front of your user as a review in ycode, once every check holds or when you want them to look. It is tied to your terminal, and your definition of done waits on it.","inputSchema":{"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"}},"required":["title"]}},{"name":"open_pane","description":"Show something beside your terminal in ycode: a file (Markdown reads as its page), a review by its number, or another terminal pane (split) or tab in your folder, with an optional command to run there.","inputSchema":{"type":"object","properties":{"what":{"type":"string","enum":["file","review","split","tab"]},"path":{"type":"string"},"number":{"type":"integer"},"down":{"type":"boolean"},"command":{"type":"string"}},"required":["what"]}},{"name":"notify","description":"Tell your user to come to your pane, with a few words on why. It gets a ring until they are there.","inputSchema":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}}]"#
 
 priv fn json_text(v: std.json.Value, key: str) -> str { match v.get_view(key) { .Some(x) => (x.as_str() ?? ""), .None => "" } }
 
-priv fn mcp_tool(here_: str, name: str, a: std.json.Value) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Lost } {
+priv fn mcp_tool(here_: str, name: str, a: std.json.Value) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Unix, std.sys.Net } fails { Lost } {
     let file = json_text(a, "file")
     let root = rooted(here_, if name == "record_found_work" { base_name(json_text(a, "found_in")) } else { file.clone() })
     match name {
@@ -175,6 +183,12 @@ priv fn mcp_tool(here_: str, name: str, a: std.json.Value) -> str needs { std.sy
             if top.is_empty() { fail Lost.Because("$here_ is not in a git repository") }
             open_new(top, Map.new(), json_text(a, "title"), json_text(a, "body"), "agent")?.1
         }
+        "open_pane" => {
+            let number = match a.get_view("number") { .Some(v) => v.as_u64() ?? 0, .None => 0 }
+            let down = match a.get_view("down") { .Some(v) => v.as_bool() ?? false, .None => false }
+            ask_pane(json_text(a, "what"), json_text(a, "path"), number, down, json_text(a, "command"))?
+        }
+        "notify" => ask_notify(json_text(a, "text"))?
         _ => fail Lost.Because("there is no tool $name")
     }
 }
@@ -182,7 +196,7 @@ priv fn mcp_tool(here_: str, name: str, a: std.json.Value) -> str needs { std.sy
 priv fn mcp_reply(id: str, result: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}\n" }
 
 /// The answer to one message, or nothing where none is due.
-pub fn mcp_answer(root: str, line: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+pub fn mcp_answer(root: str, line: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Unix, std.sys.Net } {
     let msg = (try std.json.Value.parse(line)).ok() ?? .Null
     let .Some(id) = msg.get_view("id") else { return "" }
     let id = std.json.encode(id)
@@ -202,7 +216,7 @@ pub fn mcp_answer(root: str, line: str) -> str needs { std.sys.Fs, std.sys.Env, 
     "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"no such method\"}}\n"
 }
 
-pub fn mcp_command() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+pub fn mcp_command() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Unix, std.sys.Net } {
     let root = goal_root()
     let held = ""
     loop {
@@ -216,5 +230,58 @@ pub fn mcp_command() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.s
             let out = mcp_answer(root, line)
             if !out.is_empty() { let _ = try std.sys.Stdio.write_out(out) }
         }
+    }
+}
+
+// ---- Panes of agents mode
+
+/// Says one thing about this terminal's pane to the window that shows it.
+priv fn ask_window(method: str, params: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { Lost } {
+    let term = std.sys.Env.var("YCODE_SESSION") ?? ""
+    let project = std.sys.Env.var("YCODE_PROJECT") ?? ""
+    if term.is_empty() || project.is_empty() { fail Lost.Because("this is not a terminal of ycode") }
+    if call_window(project, "agent", method, "{\"term\":${quote(term)},$params}") != 0 { fail Lost.Because("ycode did not take it") }
+    "ok\n"
+}
+
+priv fn ask_notify(text: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { Lost } {
+    ask_window("notify", "\"text\":${quote(text)}")?
+}
+
+priv fn ask_pane(what: str, path: str, number: u64, down: bool, run: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { Lost } {
+    if !(what is "file" | "review" | "split" | "tab") { fail Lost.Because("open a file, a review, a split or a tab") }
+    let full = ""
+    if what == "file" {
+        let .Some(found) = (try std.sys.Fs.resolve(path)).ok() else { fail Lost.Because("there is no file $path") }
+        full = found
+    }
+    ask_window("pane", "\"kind\":\"$what\",\"path\":${quote(full)},\"number\":$number,\"down\":$down,\"run\":${quote(run)}")?
+}
+
+pub const PANE_HELP: str = "ycode pane open FILE           show a file beside your terminal; Markdown reads as its page
+ycode pane review N            show a review beside your terminal
+ycode pane split [--down] [COMMAND]   another terminal pane next to yours, in the same folder
+ycode pane tab [COMMAND]       another tab of your workspace
+ycode notify TEXT              ring your pane until your user is there
+"
+
+/// `ycode pane …` and `ycode notify …`, from a terminal of agents mode.
+pub fn pane_command(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio } {
+    let said = if !args.is_empty() && args[0] == "notify" && args.len() > 1 {
+        try ask_notify(std.text.join(args.slice(1, args.len()), " "))
+    } else {
+        let bare: Vec<str> = []
+        let down = false
+        for a in args.slice(1, args.len()) { if a == "--down" { down = true } else { bare.push(a.clone()) } }
+        let verb = bare.get_cloned(0) ?? "help"
+        let rest = if bare.len() > 1 { std.text.join(bare.slice(1, bare.len()), " ") } else { "" }
+        if verb == "open" { try ask_pane("file", rest, 0, false, "") }
+        else if verb == "review" { try ask_pane("review", "", (try std.text.parse_u64(rest)).ok() ?? 0, false, "") }
+        else if verb is "split" | "tab" { try ask_pane(verb, "", 0, down, rest) }
+        else { let _ = try std.sys.Stdio.write_out(PANE_HELP); return 2 }
+    }
+    match said {
+        .Ok(_) => 0
+        .Err(Lost.Because(why)) => { std.sys.Stdio.eprintln("ycode: $why"); 1 }
     }
 }

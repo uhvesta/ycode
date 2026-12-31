@@ -37,3 +37,10 @@ test "only a plain name is typed as an agent" {
     assert agent_name("claude; rm -rf /") == "claude"
     assert agent_name("") == "claude"
 }
+
+test "a terminal remembers its workspace, whose folder has slashes" {
+    let at = Dock { side: true, group: "a", spot: 2, space: "/home/x/code/shop" }
+    let back = place_in(note_of(at))
+    assert back.space == "/home/x/code/shop" && back.side && back.spot == 2
+    assert place_in("side/a////2").space == ""
+}

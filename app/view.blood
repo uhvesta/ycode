@@ -16,9 +16,10 @@ pub fn draw(s: State, mut v: ui.View<Action>) {
         v.row("window", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             if s.show_navigator { navigator(s, c, mut v) }
             v.col("center", ui.Box { w: fixed(s.editor_width() + s.side_room()), h: .Fill }) { mut v =>
-                if s.frame is .Window { toolbar(s, c, mut v) }
+                if s.frame is .Window { if s.agents { agent_bar(s, c, mut v) } else { toolbar(s, c, mut v) } }
                 v.row("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                    v.col("middle", ui.Box { w: fixed(s.editor_width()), h: .Fill }) { mut v =>
+                    if s.agents && s.shows_terms(true) { terminals_beside(s, c, mut v) }
+                    if !s.agents || s.editor_width() > 0.0 { v.col("middle", ui.Box { w: fixed(s.editor_width()), h: .Fill }) { mut v =>
                         tab_bar(s, c, mut v)
                         if s.reviewing && s.review is .Some(r) {
                             review_bar(s, c, r, mut v)
@@ -33,8 +34,8 @@ pub fn draw(s: State, mut v: ui.View<Action>) {
                         }
                         low_panel(s, c, mut v)
                         status_bar(s, c, mut v)
-                    }
-                    if s.shows_terms(true) { terminals_beside(s, c, mut v) }
+                    } }
+                    if !s.agents && s.shows_terms(true) { terminals_beside(s, c, mut v) }
                 }
             }
             if s.show_inspector { inspector(s, c, mut v) }
@@ -57,12 +58,16 @@ pub fn draw(s: State, mut v: ui.View<Action>) {
 /// The shape of the pointer at a place in the window.
 pub fn State.pointer_at(s: State, x: f32, y: f32) -> ui.PointerCursor {
     if s.palette is .Some(_) || s.sheet is .Some(_) || s.completion is .Some(_) || s.menu is .Some(_) || s.peek is .Some(_) || s.crumbs is .Some(_) || s.confirm_close_term is .Some(_) { return .Default }
-    let left = if s.show_navigator { s.nav_width } else { 0.0 }
+    let left = s.editor_left()
     let right = left + s.editor_width()
     // What is being dragged keeps its shape wherever the hand goes.
     if s.dragging { return .Text }
     if s.edge_pointer(x, y) is .Some(shape) { return shape }
-    if x < left || x < 0.0 || y < 0.0 { return .Default }
+    if x < 0.0 || y < 0.0 { return .Default }
+    if s.agents && s.shows_terms(true) && x >= s.side_left() && x < s.side_left() + s.side_room() {
+        return if y < s.toolbar() + TERM_BAR { .Default } else { term_pointer(s, true, x - s.side_left(), y - s.toolbar() - TERM_BAR) }
+    }
+    if x < left { return .Default }
     if x >= right {
         if !s.shows_terms(true) || x >= right + s.side_room() { return .Default }
         if y < s.toolbar() { return .Default }

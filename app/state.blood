@@ -365,6 +365,15 @@ pub struct State {
     pub goal: str = ""
     /// The definition that folders are being mounted for.
     pub mounting: str = ""
+    /// The workspace of agents mode in front, by its folder; whether the editor shows beside its
+    /// terminals; and what each workspace showed there.
+    pub space: str = ""
+    /// The user's home folder, which paths are shown from.
+    pub home: str = ""
+    pub pane_view: bool = false
+    pub views: Vec<(str, str)> = []
+    /// The branch and the listening ports of each workspace.
+    pub facts: Vec<Fact> = []
     /// A file that is to show as its page reads once it is there.
     pub reads: str = ""
     /// The projects in this window, this one too; none if it is the only one.
@@ -589,7 +598,8 @@ pub enum Action {
     StartGoal { root: str, file: str, shape: bool }
     NewGoal
     ReadFile(str)
-    ShowRead, Pictured(Picture), MountGoal { root: str, file: str }
+    ShowRead, Pictured(Picture), MountGoal { root: str, file: str }, NewSpace, PickSpace(str), ShowGoal, ShowReview, CloseView, Facts(Vec<Fact>),
+    Pane { term: str, kind: str, path: str, number: u64, down: bool, run: str }, Notify { term: str, text: str }
     NewTerm(bool)
     MoveTerm(bool)
     /// Moves one terminal, without those it shares its place with, to the other place.
@@ -847,6 +857,8 @@ pub enum Request {
     GoalMount { dir: str, on: bool }
     GoalReview { root: str, number: u64 }
     GoalPick { root: str, file: str }
+    SpaceNew
+    PaneNew { beside: str, down: bool, tab: bool, run: str }
     /// Asks which sessions could be resumed.
     TermsSaved
     TermPlace { name: str, place: Dock }
@@ -983,6 +995,7 @@ pub fn State.enclosing(d: Doc) -> Vec<u64> {
 
 // Sizes in points, after Xcode 15's window.
 pub const TOOLBAR: f32 = 52.0
+pub const AGENT_BAR: f32 = 38.0
 pub const NAVIGATOR: f32 = 268.0
 pub const INSPECTOR: f32 = 260.0
 pub const TABS: f32 = 30.0
@@ -992,7 +1005,13 @@ pub const STATUS: f32 = 26.0
 pub const MINIMAP: f32 = 92.0
 pub const ROW: f32 = 24.0
 
-pub fn State.toolbar(s: State) -> f32 { if s.frame is .Panel { 0.0 } else { TOOLBAR } }
+pub fn State.toolbar(s: State) -> f32 { if s.frame is .Panel { 0.0 } else if s.agents { AGENT_BAR } else { TOOLBAR } }
+
+/// Where the editor begins. Agents mode has its terminals left of it.
+pub fn State.editor_left(s: State) -> f32 { (if s.show_navigator { s.nav_width } else { 0.0 }) + (if s.agents { s.side_room() } else { 0.0 }) }
+
+/// Where the terminals beside the code begin.
+pub fn State.side_left(s: State) -> f32 { (if s.show_navigator { s.nav_width } else { 0.0 }) + (if s.agents { 0.0 } else { s.editor_width() }) }
 
 pub fn State.line_height(s: State) -> f32 { (s.font_size * 1.4).round() }
 

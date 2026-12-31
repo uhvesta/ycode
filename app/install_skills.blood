@@ -198,6 +198,8 @@ A definition of done is one Markdown file in `done-when/`: a title, a few words,
 3. Stuck on something only the user knows or may allow: `ycode goal ask FILE "your question"`.
 4. Something else that needs doing: don't do it. `ycode goal new "Title" --found-in FILE --check "..."`.
 5. All hold: open a review with `ycode pr new "Title"` (or the open_review tool) and wait with `ycode pr wait N`. After their yes, `ycode goal done FILE`.
+
+**Panes.** In a ycode terminal you can show your user things beside it: `ycode pane open FILE` (Markdown reads as its page), `ycode pane review N`, `ycode pane split COMMAND` or `ycode pane tab COMMAND` for another terminal in your folder. `ycode notify "why"` rings your pane so that they come and press or answer. The `open_pane` and `notify` tools do the same.
 "#
 
 priv const CLAUDE_HOOKS: str = r#"{"hooks":{"Notification":[{"hooks":[{"type":"command","command":"ycode goal hook waits"}]}],"UserPromptSubmit":[{"hooks":[{"type":"command","command":"ycode goal hook goes"}]}]}}

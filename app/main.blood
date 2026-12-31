@@ -82,6 +82,7 @@ ycode review [PATCH | - | BRANCH] [FOLDER]
 ycode pr ...              pull requests that stay on this machine; see `ycode pr help`
 ycode goal ...            definitions of done, for agents and you; see `ycode goal help`
 ycode mcp                 the same as tools for an agent, over MCP
+ycode pane ... | notify TEXT   panes and notices, from a terminal of agents mode; see `ycode pane help`
 ycode agents              agents mode with no folder: work that needs none gets one made for it
 ycode break ...           breakpoints, for agents and scripts; see `ycode break help`
 ycode comments ...        comments on the code, likewise; see `ycode comments help`
@@ -100,6 +101,7 @@ priv fn start_up() -> u8 needs { Host } {
     if !args.is_empty() && args[0] == "pr" { return pull_command(args.slice(1, args.len())) }
     if !args.is_empty() && args[0] == "goal" { return goal_command(args.slice(1, args.len())) }
     if !args.is_empty() && args[0] == "mcp" { return mcp_command() }
+    if !args.is_empty() && args[0] is "pane" | "notify" { return pane_command(args) }
     if !args.is_empty() && args[0] == "link" { return link_command(args.slice(1, args.len())) }
     if !args.is_empty() && args[0] == "far" { return far_command(args.slice(1, args.len())) }
     if !args.is_empty() && args[0] is "ls" | "attach" | "detach" { return projects_command(args) }
@@ -173,6 +175,7 @@ pub fn prepare(o: Options) -> Driver needs { std.sys.Clock, ts.Sys, std.sys.Fs, 
         entries: read_tree(root), index: Index.new(), diagnostics: Map.new(), width: o.width, height: o.height, root, console: move problems,
     }
     state.top = repository_of(state.root)
+    state.home = home.clone()
     // Its own place shows the agents and not the files.
     if state.root == agents_home() { state.agents = true; state.show_navigator = true; state.nav_width = 280.0 }
     state.find_languages()
@@ -217,6 +220,7 @@ pub struct Driver {
     priv typing: Vec<(str, str)> = []
     priv goals_seen: str = ""
     priv pictured: str = ""
+    priv facts_at: u64 = 0
     /// Restart backoff and crash count per language server key.
     priv crashes: Map<str, ServerCrash>
     /// Each open file's lines in the last commit, once asked for; none for a file not in it.
@@ -1011,9 +1015,11 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
         .ColourReview => d.tint = .Some(0)
         .KeepRemarks => d.keep_remarks()
         .HandRemarks => d.hand_remarks()
-        .GoalsRead => d.read_goals(true)
+        .GoalsRead => { d.read_goals(true); d.ensure_space() }
         .GoalRun { root, file, shape } => d.run_goal(root, file, shape)
         .GoalNew => d.new_goal()
+        .SpaceNew => d.new_space()
+        .PaneNew { beside, down, tab, run } => d.new_pane(beside, down, tab, run)
         .GoalMount { dir, on } => {
             let want = d.store.state.mounting.clone()
             for l in d.store.state.goals { if "${l.root}/${l.goal.file}" == want { d.mount_goal(l.root.clone(), l.goal.file.clone(), dir, on); break } }
@@ -1115,7 +1121,7 @@ priv fn Driver.read_own(mut d: Driver) needs { std.sys.Fs } {
 
 /// Notices what other programs wrote: open files once a second, and the project's tree every
 /// few. A big project's tree is read less often, so looking takes about a fiftieth of the time.
-pub fn Driver.watch(mut d: Driver, now: u64) needs { std.sys.Fs, std.sys.Clock } {
+pub fn Driver.watch(mut d: Driver, now: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } {
     if now < d.looked + 1_000_000_000 { return }
     d.looked = now
     for i in 0..d.store.state.docs.len() {
@@ -1132,6 +1138,7 @@ pub fn Driver.watch(mut d: Driver, now: u64) needs { std.sys.Fs, std.sys.Clock }
     }
     d.read_own()
     d.read_goals(false)
+    d.read_facts(now)
     let branch = read_branch(d.store.state.root)
     if branch != d.store.state.branch {
         d.send(.Branch(branch))
@@ -2055,6 +2062,8 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { std.sys.Stdio, ui.WindowHo
     defer r.close()
     d.follow_far()
     d.bring_back()
+    d.settle_all()
+    d.ensure_space()
     let door: Vec<Door> = Vec.new_linear()
     if move open_door() is .Some(x) { door.push_linear(move x) }
     let guests: Vec<Guest> = Vec.new_linear()
@@ -2291,6 +2300,27 @@ priv fn step(mut d: Driver, text: str) needs { ts.Sys, std.sys.Env, std.sys.Unix
     }
     if name == "bring_back" { d.bring_back(); return }
     if name == "new-goal" { d.send(.NewGoal); return }
+    if name == "new-space" { d.send(.NewSpace); return }
+    // What a program asks for over the window's socket, here from the terminal in front.
+    if name == "pane" || name == "notify" {
+        let .Some(i) = d.store.state.front_term(true) else { return }
+        let term = d.store.state.terms[i].name.clone()
+        if name == "notify" { d.send(.Notify { term, text: rest.clone() }); return }
+        let words = rest.split(" ")
+        let value = if words.len() > 1 { std.text.join(words.slice(1, words.len()), " ") } else { "" }
+        let kind = words[0].clone()
+        let path = if kind == "file" { "${d.store.state.root}/$value" } else { "" }
+        let number = if kind == "review" { (try std.text.parse_u64(value)).ok() ?? 0 } else { 0 }
+        let run = if kind is "split" | "tab" { value.clone() } else { "" }
+        d.send(.Pane { term, kind, path, number, down: false, run })
+        return
+    }
+    if name == "space" {
+        let spaces = d.store.state.spaces()
+        let k = (try std.text.parse_u64(rest)).ok() ?? 0
+        if k < spaces.len() { d.send(.PickSpace(spaces[k].folder.clone())) }
+        return
+    }
     if name == "goal" || name == "start" || name == "shape" {
         // The project is the one whose definition it is, as on a row of the list.
         let root = d.store.state.root.clone()

@@ -19,18 +19,18 @@ priv const LOWEST: f32 = 60.0
 
 /// The corner of the terminals' room at the side or at the bottom.
 pub fn State.term_corner(s: State, side: bool) -> (f32, f32) {
-    let left = if s.show_navigator { s.nav_width } else { 0.0 }
-    if side { (left + s.editor_width() + 1.0, s.toolbar() + TERM_BAR) } else { (left, s.height - STATUS - s.low_room() + TERM_BAR) }
+    let left = s.editor_left()
+    if side { (s.side_left() + 1.0, s.toolbar() + TERM_BAR) } else { (left, s.height - STATUS - s.low_room() + TERM_BAR) }
 }
 
 /// None goes up into the toolbar: there, macOS takes a drag as one of the window.
 priv fn State.seams(s: State) -> Vec<Seam> {
     let out: Vec<Seam> = []
-    let left = if s.show_navigator { s.nav_width } else { 0.0 }
+    let left = s.editor_left()
     let right = left + s.editor_width()
     if s.show_navigator { out.push(Seam { edge: .Navigator, x: left, y: s.toolbar(), long: s.height - s.toolbar() }) }
     if s.show_inspector { out.push(Seam { edge: .Inspector, x: s.width - s.inspector_width, y: s.toolbar(), long: s.height - s.toolbar() }) }
-    if s.shows_terms(true) { out.push(Seam { edge: .Side, x: right, y: s.toolbar(), long: s.height - s.toolbar() }) }
+    if s.shows_terms(true) && !s.agents { out.push(Seam { edge: .Side, x: right, y: s.toolbar(), long: s.height - s.toolbar() }) }
     if !(s.low_tab() is .None) { out.push(Seam { edge: .Low, x: left, y: s.height - STATUS - s.low_room(), long: s.editor_width() }) }
     for side in [false, true] {
         let (x, y) = s.term_corner(side)
@@ -162,7 +162,7 @@ pub fn State.spot_at(s: State, name: str, x: f32, y: f32) -> Option<(Landing, ui
         if s.shows_terms(side) && x >= cx && x < cx + w + (if side { 0.0 } else { s.list_room() }) && y >= cy - TERM_BAR && y < cy + h { return .Some((.Own(side), ui.Rect.new(cx, cy - TERM_BAR, w + (if side { 0.0 } else { s.list_room() }), TERM_BAR))) }
     }
     // Over the code, beside it or below it.
-    let left = if s.show_navigator { s.nav_width } else { 0.0 }
+    let left = s.editor_left()
     let (w, top) = (s.editor_width(), s.toolbar())
     let h = s.height - STATUS - s.low_room() - top
     if x < left || x >= left + w || y < top || y >= top + h { return .None }
@@ -186,7 +186,7 @@ pub fn haul(mut s: State, what: Hauled, press: Press, x: f32, y: f32, mut fx: tc
             if on && now.what is .Tab(i) {
                 // A tab moves as it goes over the others.
                 let each = s.tab_width()
-                let to = lesser((within(x - (if s.show_navigator { s.nav_width } else { 0.0 }), 0.0, s.width) / each).to_u64(), s.docs.len().saturating_sub(1))
+                let to = lesser((within(x - s.editor_left(), 0.0, s.width) / each).to_u64(), s.docs.len().saturating_sub(1))
                 let at = i
                 while at != to && at < s.docs.len() {
                     let next = if to > at { at + 1 } else { at - 1 }

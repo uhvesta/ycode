@@ -24,54 +24,26 @@ pub fn goal_says(g: Goal, running: bool) -> str {
 
 pub fn agents_list(s: State, c: Chrome, mut v: ui.View<Action>) {
     v.row("head", ui.Box { w: .Fill, h: fixed(32.0), align: .Center, pad: ui.Insets { left: 16.0, right: 8.0 } }) { mut v =>
-        rule(mut v, s, 0.0, 31.5, s.nav_width, 0.5, c.line)
-        write(mut v, 16.0, 0.0, 120.0, 32.0, "Agents", c.text, ink(13.0, 1))
+        write(mut v, 16.0, 0.0, 120.0, 32.0, "Workspaces", c.text, ink(13.0, 1))
         v.space()
-        icon_button(mut v, "new-goal", .Plus, 13.0, 28.0, 24.0, c.dim, c.hover, "New definition of done", .NewGoal)
+        icon_button(mut v, "new-space", .Plus, 13.0, 28.0, 24.0, c.dim, c.hover, "New workspace, in a folder of its own", .NewSpace)
     }
     let goals = s.goals
     let style = v.style(ui.Style { clip_children: true })
-    v.col("goals", ui.Box { w: .Fill, h: .Fill, style, pad: ui.Insets { top: 6.0 } }) { mut v =>
-        if goals.is_empty() {
-            v.col("none", ui.Box { w: .Fill, h: fixed(60.0) }) { mut v =>
-                write_center(mut v, 0.0, 12.0, s.nav_width, 18.0, "No definitions of done", c.faint, 13.0, 0)
-                write_center(mut v, 0.0, 34.0, s.nav_width, 18.0, "+ writes one", c.faint, 12.0, 0)
-            }
+    v.col("spaces", ui.Box { w: .Fill, h: .Fill, style, pad: ui.Insets { top: 2.0 } }) { mut v =>
+        let spaces = s.spaces()
+        for k in 0..spaces.len() { space_card(s, c, spaces[k], k, mut v) }
+        // Work that is written down and that no terminal here is doing.
+        let waiting: Vec<u64> = []
+        for i in 0..goals.len() {
+            if goals[i].goal.state != "done" && s.term(goals[i].goal.terminal) is .None { waiting.push(i) }
         }
-        let last: u64 = 9
-        for rank in 0..4 {
-            for i in 0..goals.len() {
-                if goals[i].goal.rank() != rank { continue }
-                if last != rank {
-                    last = rank
-                    v.row_at("goal-head", rank, ui.Box { w: .Fill, h: fixed(HEAD_ROW) }) { mut v =>
-                        write(mut v, 16.0, 2.0, s.nav_width - 24.0, 18.0, head_of(rank), c.faint, ink(11.0, 1))
-                        v.spacer("pad", fixed(1.0), .Fill)
-                    }
-                }
-                goal_row(s, c, i, mut v)
-            }
-        }
-        // Terminals that no definition has: agents with nothing written down.
-        let free: Vec<u64> = []
-        for k in 0..s.terms.len() {
-            let name = s.terms[k].name.clone()
-            if goals.find_index({ l => l.goal.terminal == name }) is .None { free.push(k) }
-        }
-        if !free.is_empty() {
-            v.row("free-head", ui.Box { w: .Fill, h: fixed(HEAD_ROW) }) { mut v =>
-                write(mut v, 16.0, 2.0, s.nav_width - 24.0, 18.0, "Other terminals", c.faint, ink(11.0, 1))
+        if !waiting.is_empty() {
+            v.row("todo-head", ui.Box { w: .Fill, h: fixed(HEAD_ROW + 6.0) }) { mut v =>
+                write(mut v, 16.0, 8.0, s.nav_width - 24.0, 18.0, "To do", c.faint, ink(11.0, 1))
                 v.spacer("pad", fixed(1.0), .Fill)
             }
-            for k in free {
-                let name = s.terms[k].name.clone()
-                let title = if s.terms[k].title.is_empty() { name.clone() } else { s.terms[k].title.clone() }
-                v.row_at("free", k, ui.Box { w: .Fill, h: fixed(ROW), style: v.style(ui.Style { hover_bg: .Some(c.hover) }) }) { mut v =>
-                    write(mut v, 34.0, 0.0, s.nav_width - 44.0, ROW, fit(mut v, title, s.nav_width - 48.0, ink(12.5, 0)), c.dim, ink(12.5, 0))
-                    v.spacer("pad", fixed(1.0), .Fill)
-                }
-                v.on_click(.PickTerm(name))
-            }
+            for i in waiting { goal_row(s, c, i, mut v) }
         }
     }
 }
@@ -110,17 +82,24 @@ priv fn goal_row(s: State, c: Chrome, i: u64, mut v: ui.View<Action>) {
     v.describe(0, g.title)
 }
 
-/// Shows what there is of one: its file, the terminal of its agent below it, and a review that waits.
+/// Shows what there is of a definition: the workspace of its agent, and beside it a review that waits,
+/// or its file where nobody is on it.
 pub fn pick_goal(mut s: State, root: str, file: str, mut fx: tca.Effect<Action, Request, Slot>) {
     s.goal = "$root/$file"
     if root != s.root { fx.run(.GoalPick { root: root.clone(), file: file.clone() }); return }
     let .Some(i) = s.goals.find_index({ l => l.root == root && l.goal.file == file }) else { return }
     let g = s.goals[i].goal.clone()
+    let running = !(s.term(g.terminal) is .None)
+    if s.term(g.terminal) is .Some(k) {
+        let space = s.terms[k].space.clone()
+        pick_space(mut s, space, mut fx)
+        show_term(mut s, g.terminal)
+        s.goal = "$root/$file"
+    }
     let elsewhere = !g.review_in.is_empty() && g.review_in != s.root
     if g.state == "review" && g.review > 0 && elsewhere { fx.run(.GoalReview { root: g.review_in.clone(), number: g.review }) }
-    else if g.state == "review" && g.review > 0 { open_pull(mut s, g.review, mut fx) }
-    else { fx.send(.ReadFile("$root/$GOALS_DIR/$file")) }
-    if !(s.term(g.terminal) is .None) { show_term(mut s, g.terminal) }
+    else if g.state == "review" && g.review > 0 { open_pull(mut s, g.review, mut fx); s.pane_view = true }
+    else if !running { fx.send(.ReadFile("$root/$GOALS_DIR/$file")) }
 }
 
 /// What the agent is told when it starts, typed as a command. The file is named from the project,
@@ -145,7 +124,7 @@ priv fn run_git(dir: str, args: Vec<str>) needs { std.sys.Process } {
 
 /// The folder for work that has no project: made the first time, and a repository so that what an
 /// agent does there can be reviewed.
-priv fn scratch_for(had: str, file: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+pub fn scratch_for(had: str, file: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let base = scratch_base()
     if had.starts_with("$base/") && !had.contains("..") && ((try std.sys.Fs.exists(had)).ok() ?? false) { return had.clone() }
     let stem = if file.ends_with(".md") { file[0..file.len() - 3].clone() } else { file.clone() }
@@ -192,8 +171,19 @@ pub fn Driver.run_goal(mut d: Driver, root: str, file: str, shape: bool) needs {
     let loose = root == agents_home()
     let cwd = if loose { scratch_for(g.scratch, file) } else { "" }
     let had = [t.name.clone() for t in d.store.state.terms]
-    d.send(.ReadFile(path.clone()))
-    d.new_term(Dock { side: shape }, "", cwd)
+    // Talking it through goes beside its agent, if one is at it; the file shows beside the talk.
+    let at = Dock { side: shape, space: if cwd.is_empty() { root.clone() } else { cwd.clone() } }
+    let beside = false
+    if d.store.state.agents {
+        if shape && d.store.state.term(g.terminal) is .Some(k) {
+            at = Dock { side: true, group: d.store.state.terms[k].group.clone(), next: d.store.state.terms[k].name.clone(), space: d.store.state.terms[k].space.clone() }
+            beside = true
+        }
+        d.send(.PickSpace(at.space.clone()))
+    }
+    if shape || !d.store.state.agents { d.send(.ReadFile(path.clone())) }
+    let from = if d.store.state.agents { at.space.clone() } else { cwd.clone() }
+    d.new_term(at, "", from)
     let name = ""
     for t in d.store.state.terms { if !had.contains(t.name) { name = t.name.clone() } }
     if name.is_empty() { return }
@@ -201,7 +191,7 @@ pub fn Driver.run_goal(mut d: Driver, root: str, file: str, shape: bool) needs {
     let extra: Vec<str> = if loose { ["$root/$GOALS_DIR"] } else { [] }
     d.typing.push((name.clone(), started(agent, named, shape, g.folders.clone(), extra)))
     // Talking it through keeps its state: nobody is working on it yet.
-    let text = with_field(text, "terminal", name)
+    let text = if beside { text } else { with_field(text, "terminal", name) }
     let text = if cwd.is_empty() { text } else { with_field(text, "scratch", cwd) }
     let text = if shape { text } else { with_field(text, "state", "working") }
     let _ = try std.sys.write_text(path, text)

@@ -171,6 +171,19 @@ priv fn carry_out(mut st: tca.Store<State, Action, Request, Slot>, mut c: Caller
             send(mut st, .Resolved { path, line })
             return "{\"comments\":${remarks_json(st.state)}}"
         }
+        "pane" => {
+            let term = field_str(v, "term")
+            if st.state.term(term) is .None { fail Lost.Because("this window has no terminal $term") }
+            let down = match v.get_view("down") { .Some(x) => x.as_bool() ?? false, .None => false }
+            send(mut st, .Pane { term, kind: field_str(v, "kind"), path: field_str(v, "path"), number: field_u64(v, "number"), down, run: field_str(v, "run") })
+            return "{}"
+        }
+        "notify" => {
+            let term = field_str(v, "term")
+            if st.state.term(term) is .None { fail Lost.Because("this window has no terminal $term") }
+            send(mut st, .Notify { term, text: printable(field_str(v, "text")) })
+            return "{}"
+        }
         "open" => { let (path, line) = target(st.state, v)?; send(mut st, .OpenAt { path, at: Pos { line, col: 0 } }); return "{}" }
         "stopped" => {
             let (path, line) = target(st.state, v)?
@@ -374,13 +387,18 @@ pub fn break_command(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.
 }
 
 /// Says one thing to the window that has `folder` open, and prints the answer.
-priv fn call_window(folder: str, name: str, method: str, params: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio } {
+pub fn call_window(folder: str, name: str, method: str, params: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio } {
     let .Some(fd) = reach(folder, name) else { std.sys.Stdio.eprintln("ycode: no window has $folder open"); return 1 }
     let said = ask(fd, "{\"id\":1,\"method\":\"$method\",\"params\":$params}")
     std.sys.Net.close_quiet(move fd)
     let .Some(text) = said else { std.sys.Stdio.eprintln("ycode: the window didn't answer"); return 1 }
     let v = (try std.json.Value.parse(text)).ok() ?? .Null
-    if v.get_view("result") is .Some(r) { let _ = try std.sys.Stdio.write_out("${r.encode()}\n"); return 0 }
+    if v.get_view("result") is .Some(r) {
+        // What only says it was done is no answer to print.
+        let said = r.encode()
+        if said != "{}" { let _ = try std.sys.Stdio.write_out("$said\n") }
+        return 0
+    }
     std.sys.Stdio.eprintln("ycode: ${field_str(v, "error")}")
     1
 }

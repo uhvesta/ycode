@@ -99,7 +99,7 @@ pub fn State.pick_place(s: State) -> Option<(f32, f32, f32)> {
     let col = display_col(r.rows(r.file)[p.to.0].text, p.to.1).saturating_sub(r.across).to_f32()
     let x = (if r.split && !p.left { ((s.editor_width() - STRIP) * 0.5).round() } else { 0.0 }) + s.review_gutter() + col * s.cell()
     let y = s.toolbar() + TABS + JUMP + r.placed[k].y - r.scroll
-    .Some(((if s.show_navigator { s.nav_width } else { 0.0 }) + x, y, y + r.placed[k].h))
+    .Some((s.editor_left() + x, y, y + r.placed[k].h))
 }
 
 /// Whether a point of the review is on its code, where text can be selected.
