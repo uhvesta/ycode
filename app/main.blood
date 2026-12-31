@@ -2271,6 +2271,7 @@ priv fn step(mut d: Driver, text: str) needs { ts.Sys, std.sys.Env, std.sys.Unix
         return
     }
     if name == "bring_back" { d.bring_back(); return }
+    if name == "new-goal" { d.send(.NewGoal); return }
     if name == "goal" || name == "start" || name == "shape" {
         let root = d.store.state.root.clone()
         d.send(if name == "goal" { .PickGoal { root, file: rest.clone() } } else { .StartGoal { root, file: rest.clone(), shape: name == "shape" } })
