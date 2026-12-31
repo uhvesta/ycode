@@ -1,0 +1,43 @@
+name: typing probe
+on:
+  push:
+    branches: ["claude/typing-probe"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  probe:
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          name: app
+          path: dist
+          run-id: 52920911287
+          github-token: ${{ github.token }}
+      - run: |
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          brew tap-new --no-git ycode/try >/dev/null
+          tap=$(brew --repository ycode/try); mkdir -p "$tap/Casks"
+          zip=$(ls "$PWD"/dist/*.zip); v=$(basename "$zip" | sed 's/ycode-\(.*\)-macos_arm64.zip/\1/')
+          scripts/cask.sh "$v" "$zip" "file://$zip" > "$tap/Casks/ycode.rb"
+          brew install --cask ycode/try/ycode
+      - run: |
+          se() { osascript -e "tell application \"System Events\" to $1"; }
+          # One line typed at once, Enter a while later: the file's name says how much arrived.
+          try() { for k in 1 2 3 4 5 6; do se "keystroke \"echo ok > /tmp/$1-$k-abcdefghijklmnopqrstuvwxyz\""; sleep 2; se 'key code 36'; sleep 2; done; echo "== $1"; ls /tmp | grep "^$1-" || true; }
+          shot() { screencapture -x /tmp/s.png; sips -Z 1100 -s format jpeg -s formatOptions 45 /tmp/s.png --out /tmp/s.jpg >/dev/null; echo "PICTURE $1 $(base64 -i /tmp/s.jpg | tr -d '\n')"; }
+          cd /tmp
+          open -a Terminal; sleep 10; try apple
+          shot apple; osascript -e 'quit app "Terminal"' || true; sleep 2
+          ycode agents; sleep 15; osascript -e 'tell application "ycode" to activate'; sleep 3
+          try agents; shot agents
+          se 'key code 42 using control down'; sleep 4; try split; shot split
+          se 'keystroke "t" using command down'; sleep 4; try tab
+          osascript -e 'quit app "ycode"' || true; sleep 2; pkill -x ycode-bin || true
+          mkdir -p /tmp/proj && echo hi > /tmp/proj/a.txt
+          ycode /tmp/proj; sleep 12; osascript -e 'tell application "ycode" to activate'; sleep 3
+          se 'key code 50 using control down'; sleep 4; try code; shot code
+          pkill -x ycode-bin || true
