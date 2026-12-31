@@ -1,0 +1,133 @@
+/// Definitions of done: one Markdown file each in `done-when/`, with its checks as a task list and
+/// how it stands in a few lines of front matter. Agents, the window and people all read and write the
+/// same file, so it goes wherever the project goes, also to another machine.
+namespace ycode
+
+pub const GOALS_DIR: str = "done-when"
+
+@derive(Eq, Show)
+pub struct Goal {
+    /// The file, under `done-when/`.
+    pub file: str = ""
+    pub title: str = ""
+    pub checks: u64 = 0
+    pub passed: u64 = 0
+    /// `new`, `working`, `ask`, `review` or `done`.
+    pub state: str = "new"
+    pub agent: str = ""
+    /// The terminal of its agent.
+    pub terminal: str = ""
+    /// The pull request that waits for its user.
+    pub review: u64 = 0
+    /// The definition during whose work this one was found.
+    pub found_in: str = ""
+    pub question: str = ""
+}
+
+pub fn goal_from(file: str, text: str) -> Goal {
+    let g = Goal { file: file.clone(), title: file.clone() }
+    let front = false
+    let named = false
+    let n: u64 = 0
+    for line in text.split("\n") {
+        let l = line.trim().clone()
+        if l == "---" && (n == 0 || front) { front = !front; n += 1; continue }
+        n += 1
+        if front {
+            let .Some(at) = (try l.find(":")).ok() else { continue }
+            let key = l[0..at].trim().clone()
+            let value = l[at + 1..].trim().clone()
+            if key == "state" { g.state = value } else if key == "agent" { g.agent = value }
+            else if key == "terminal" { g.terminal = value } else if key == "found-in" { g.found_in = value }
+            else if key == "question" { g.question = value } else if key == "review" { g.review = (try std.text.parse_u64(value)).ok() ?? 0 }
+        } else if l.starts_with("# ") && !named { g.title = l[2..].trim().clone(); named = true }
+        else if l.starts_with("- [ ]") { g.checks += 1 }
+        else if l.starts_with("- [x]") || l.starts_with("- [X]") { g.checks += 1; g.passed += 1 }
+    }
+    g
+}
+
+/// The file with `key` saying `value`, or without that line where `value` is empty.
+pub fn with_field(text: str, key: str, value: str) -> str {
+    let lines: Vec<str> = []
+    for l in text.split("\n") { lines.push(l.clone()) }
+    let end: u64 = 0
+    if !lines.is_empty() && lines[0] == "---" {
+        for i in 1..lines.len() { if lines[i] == "---" { end = i; break } }
+    }
+    if end == 0 {
+        if value.is_empty() { return text.clone() }
+        return "---\n$key: $value\n---\n$text"
+    }
+    let out: Vec<str> = []
+    let found = false
+    for i in 0..lines.len() {
+        if i > 0 && i < end && lines[i].starts_with("$key:") {
+            found = true
+            if !value.is_empty() { out.push("$key: $value") }
+            continue
+        }
+        if i == end && !found && !value.is_empty() { out.push("$key: $value") }
+        out.push(lines[i].clone())
+    }
+    std.text.join(out, "\n")
+}
+
+/// The file with its `nth` check, from 1, ticked.
+pub fn with_check(text: str, nth: u64) -> Option<str> {
+    let out: Vec<str> = []
+    let seen: u64 = 0
+    let hit = false
+    for l in text.split("\n") {
+        let t = l.trim()
+        if t.starts_with("- [ ]") || t.starts_with("- [x]") || t.starts_with("- [X]") {
+            seen += 1
+            if seen == nth { hit = true; out.push(std.text.replace(l, "- [ ]", "- [x]")); continue }
+        }
+        out.push(l.clone())
+    }
+    if hit { .Some(std.text.join(out, "\n")) } else { .None }
+}
+
+/// A file name for a title.
+pub fn goal_slug(title: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let dash = false
+    for i in 0..title.len() {
+        let b = title.byte(i)
+        let b = if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+        if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') {
+            if dash && !out.is_empty() { out.push_byte('-') }
+            dash = false
+            out.push_byte(b)
+        } else { dash = true }
+        if out.len() >= 40 { break }
+    }
+    if out.is_empty() { "goal" } else { std.text.from_utf8_lossy(out.view_of()) }
+}
+
+pub fn new_goal_text(title: str, found_in: str, checks: Vec<str>) -> str {
+    let out = "---\nstate: new\n"
+    if !found_in.is_empty() { out.push("found-in: $found_in\n") }
+    out.push("---\n# $title\n\n## Done when\n\n")
+    for c in checks { out.push("- [ ] $c\n") }
+    out
+}
+
+/// Where it stands in the list: what needs its user first, then what is worked on, what nobody has
+/// and what is over.
+pub fn Goal.rank(g: Goal) -> u64 {
+    match g.state { "ask" | "review" => 0, "working" => 1, "done" => 3, _ => 2 }
+}
+
+pub fn goals_in(root: str) -> Vec<Goal> needs { std.sys.Fs } {
+    let out: Vec<Goal> = []
+    let .Some(list) = (try std.sys.Fs.list("$root/$GOALS_DIR")).ok() else { return out }
+    for e in list {
+        if !e.name.ends_with(".md") { continue }
+        let .Some(text) = (try std.sys.Fs.read_text("$root/$GOALS_DIR/${e.name}")).ok() else { continue }
+        out.push(goal_from(e.name, text))
+    }
+    out.sort_by { a, b => if a.rank() == b.rank() { a.file.cmp(b.file) } else { a.rank().cmp(b.rank()) } }
+    out
+}

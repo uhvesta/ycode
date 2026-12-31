@@ -431,6 +431,7 @@ priv fn pull_words(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sy
         }
         let (n, s) = change_pull(folder, 0, .Open(Box.new(move p)), by, patch)?
         let .Some(at) = find_pull(s.pulls, n) else { return 1 }
+        goal_review(top, n)
         let _ = try std.sys.Stdio.write_out(if json { "${pull_json(s.pulls[at])}\n" } else { "#$n ${s.pulls[at].title}: ${s.pulls[at].compares()}\n" })
         return 0
     }

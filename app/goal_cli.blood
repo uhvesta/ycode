@@ -1,0 +1,190 @@
+/// `ycode goal …` and `ycode mcp`: what an agent does with a definition of done. Both change the same
+/// files, so an agent that has a shell needs nothing else.
+namespace ycode
+
+pub const GOAL_HELP: str = "ycode goal                            list the definitions of done in done-when/
+ycode goal new TITLE [--check TEXT]...   write one; --found-in FILE links what it was found during
+ycode goal show FILE
+ycode goal check FILE N               tick the Nth check once you saw it hold
+ycode goal working FILE               you are on it
+ycode goal ask FILE QUESTION          you need your user
+ycode goal done FILE                  every check holds
+"
+
+/// The folder that has `done-when/`: the repository, or where one stands.
+priv fn goal_root() -> str needs { std.sys.Fs } {
+    let here_ = (try std.sys.Fs.resolve(".")).ok() ?? "."
+    let top = repository_of(here_)
+    if top.is_empty() { here_ } else { top }
+}
+
+priv fn goal_path(root: str, file: str) -> str {
+    let name = base_name(file)
+    "$root/$GOALS_DIR/${if name.ends_with(".md") { name } else { "$name.md" }}"
+}
+
+priv fn read_goal_text(root: str, file: str) -> str needs { std.sys.Fs } fails { Lost } {
+    let path = goal_path(root, file)
+    let .Some(text) = (try std.sys.Fs.read_text(path)).ok() else { fail Lost.Because("there is no $path") }
+    text
+}
+
+priv fn write_goal_text(root: str, file: str, text: str) needs { std.sys.Fs } fails { Lost } {
+    ensure_dir_all("$root/$GOALS_DIR")
+    if (try std.sys.write_text(goal_path(root, file), text)) is .Err(_) { fail Lost.Because("can't write ${goal_path(root, file)}") }
+}
+
+priv fn set_goal(root: str, file: str, fields: Vec<(str, str)>) needs { std.sys.Fs, std.sys.Env } fails { Lost } {
+    let text = read_goal_text(root, file)?
+    for (k, v) in fields { text = with_field(text, k, v) }
+    // The terminal that it is done from is its agent's.
+    let own = std.sys.Env.var("YCODE_SESSION") ?? ""
+    if !own.is_empty() { text = with_field(text, "terminal", own) }
+    write_goal_text(root, file, text)?
+}
+
+/// Carries out one thing, and says what came of it.
+pub fn goal_do(root: str, verb: str, file: str, words: str, found_in: str, checks: Vec<str>) -> str needs { std.sys.Fs, std.sys.Env } fails { Lost } {
+    if verb == "list" {
+        let out = ""
+        for g in goals_in(root) { out.push("${g.file}  ${g.state}  ${g.passed}/${g.checks}  ${g.title}${if g.found_in.is_empty() { "" } else { "  (found during ${g.found_in})" }}\n") }
+        return if out.is_empty() { "no definitions of done; write one with ycode goal new TITLE\n" } else { out }
+    }
+    if verb == "new" {
+        if words.is_empty() { fail Lost.Because("ycode goal new needs a title") }
+        let stem = goal_slug(words)
+        let name = "$stem.md"
+        let n: u64 = 2
+        while (try std.sys.Fs.exists(goal_path(root, name))).ok() ?? false { name = "$stem-$n.md"; n += 1 }
+        write_goal_text(root, name, new_goal_text(words, found_in, checks))?
+        return "$GOALS_DIR/$name\n"
+    }
+    if file.is_empty() { fail Lost.Because("ycode goal $verb needs a file; ycode goal lists them") }
+    if verb == "show" { return read_goal_text(root, file)? }
+    if verb == "check" {
+        let n = (try std.text.parse_u64(words)).ok() ?? 0
+        let .Some(text) = with_check(read_goal_text(root, file)?, n) else { fail Lost.Because("there is no check $words in $file") }
+        write_goal_text(root, file, text)?
+        return "ticked $n\n"
+    }
+    if verb is "working" | "done" { set_goal(root, file, [("state", verb.clone()), ("question", "")])?; return "$verb\n" }
+    if verb == "ask" { set_goal(root, file, [("state", "ask"), ("question", std.text.replace(words, "\n", " "))])?; return "asked\n" }
+    fail Lost.Because("there is no ycode goal $verb; see ycode goal help")
+}
+
+/// A hook of an agent's program says that it waits for its user, or goes on. What it works on is what
+/// its terminal is written into.
+priv fn goal_hook(root: str, event: str) needs { std.sys.Fs, std.sys.Env } fails { Lost } {
+    let own = std.sys.Env.var("YCODE_SESSION") ?? ""
+    if own.is_empty() { return }
+    for g in goals_in(root) {
+        if g.terminal != own || g.state == "done" { continue }
+        if event == "waits" && g.state == "working" { set_goal(root, g.file, [("state", "ask")])? }
+        if event == "goes" && g.state is "ask" | "review" { set_goal(root, g.file, [("state", "working"), ("question", "")])? }
+    }
+}
+
+/// A review was opened from a terminal whose agent works on a definition: it waits there for its user.
+pub fn goal_review(top: str, number: u64) needs { std.sys.Fs, std.sys.Env } {
+    let own = std.sys.Env.var("YCODE_SESSION") ?? ""
+    if own.is_empty() { return }
+    for g in goals_in(top) {
+        if g.terminal != own || g.state == "done" { continue }
+        let _ = try set_goal(top, g.file, [("state", "review"), ("review", "$number")])
+    }
+}
+
+pub fn goal_command(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let bare: Vec<str> = []
+    let checks: Vec<str> = []
+    let found_in = ""
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "--check" && i + 1 < args.len() { checks.push(args[i + 1].clone()); i += 1 }
+        else if a == "--found-in" && i + 1 < args.len() { found_in = base_name(args[i + 1]); i += 1 }
+        else { bare.push(a) }
+        i += 1
+    }
+    let verb = bare.get_cloned(0) ?? "list"
+    if verb is "help" | "--help" | "-h" { let _ = try std.sys.Stdio.write_out(GOAL_HELP); return 0 }
+    let root = goal_root()
+    let said = if verb == "hook" {
+        try goal_hook(root, bare.get_cloned(1) ?? "")
+        return 0
+    } else {
+        let file = if verb == "new" { "" } else { bare.get_cloned(1) ?? "" }
+        let from = if verb == "new" { 1 } else { 2 }
+        let words = if bare.len() > from { std.text.join(bare.slice(from, bare.len()), " ") } else { "" }
+        try goal_do(root, verb, file, words, found_in, checks)
+    }
+    match said {
+        .Ok(out) => { let _ = try std.sys.Stdio.write_out(out); 0 }
+        .Err(Lost.Because(why)) => { std.sys.Stdio.eprintln("ycode: $why"); 1 }
+    }
+}
+
+// ---- MCP, over standard input and output, one message a line
+
+priv const MCP_TOOLS: str = r#"[{"name":"list_definitions","description":"List the definitions of done of this project, with how each stands.","inputSchema":{"type":"object","properties":{}}},{"name":"read_definition","description":"Read one definition of done.","inputSchema":{"type":"object","properties":{"file":{"type":"string"}},"required":["file"]}},{"name":"tick_check","description":"Tick the nth check, from 1, once you saw it hold.","inputSchema":{"type":"object","properties":{"file":{"type":"string"},"n":{"type":"integer"}},"required":["file","n"]}},{"name":"set_state","description":"Say that you are working on it, that every check holds (done), or ask your user a question (ask).","inputSchema":{"type":"object","properties":{"file":{"type":"string"},"state":{"type":"string","enum":["working","ask","done"]},"question":{"type":"string"}},"required":["file","state"]}},{"name":"record_found_work","description":"Record other work that you came across, linked to the definition you were on. Don't do it yourself.","inputSchema":{"type":"object","properties":{"title":{"type":"string"},"found_in":{"type":"string"},"checks":{"type":"array","items":{"type":"string"}}},"required":["title"]}}]"#
+
+priv fn json_text(v: std.json.Value, key: str) -> str { match v.get_view(key) { .Some(x) => (x.as_str() ?? ""), .None => "" } }
+
+priv fn mcp_tool(root: str, name: str, a: std.json.Value) -> str needs { std.sys.Fs, std.sys.Env } fails { Lost } {
+    let file = json_text(a, "file")
+    match name {
+        "list_definitions" => goal_do(root, "list", "", "", "", [])?
+        "read_definition" => goal_do(root, "show", file, "", "", [])?
+        "tick_check" => {
+            let n = match a.get_view("n") { .Some(v) => v.as_i64() ?? 0, .None => 0 }
+            goal_do(root, "check", file, "$n", "", [])?
+        }
+        "set_state" => goal_do(root, json_text(a, "state"), file, json_text(a, "question"), "", [])?
+        "record_found_work" => {
+            let checks: Vec<str> = []
+            if a.get_view("checks") is .Some(list) { for i in 0..list.len() { if list.at_view(i) is .Some(c) { checks.push((c.as_str() ?? "")) } } }
+            goal_do(root, "new", "", json_text(a, "title"), base_name(json_text(a, "found_in")), checks)?
+        }
+        _ => fail Lost.Because("there is no tool $name")
+    }
+}
+
+priv fn mcp_reply(id: str, result: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}\n" }
+
+/// The answer to one message, or nothing where none is due.
+pub fn mcp_answer(root: str, line: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let msg = (try std.json.Value.parse(line)).ok() ?? .Null
+    let .Some(id) = msg.get_view("id") else { return "" }
+    let id = std.json.encode(id)
+    let method = match msg.get_view("method") { .Some(m) => (m.as_str() ?? ""), .None => "" }
+    if method == "initialize" { return mcp_reply(id, "{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"ycode\",\"version\":\"1\"}}") }
+    if method == "ping" { return mcp_reply(id, "{}") }
+    if method == "tools/list" { return mcp_reply(id, "{\"tools\":$MCP_TOOLS}") }
+    if method == "tools/call" {
+        let params: std.json.Value = .Null
+        if msg.get_view("params") is .Some(p) { params = p.to_owned() }
+        let name = match params.get_view("name") { .Some(n) => (n.as_str() ?? ""), .None => "" }
+        let args: std.json.Value = .Null
+        if params.get_view("arguments") is .Some(a) { args = a.to_owned() }
+        let (said, bad) = match try mcp_tool(root, name, args) { .Ok(s) => (s, false), .Err(Lost.Because(why)) => (why, true) }
+        return mcp_reply(id, "{\"content\":[{\"type\":\"text\",\"text\":${quote(said)}}],\"isError\":$bad}")
+    }
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"no such method\"}}\n"
+}
+
+pub fn mcp_command() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let root = goal_root()
+    let held = ""
+    loop {
+        let buf = std.bytes.Bytes.new()
+        let .Some(n) = (try std.sys.Stdio.read_in(mut buf)).ok() else { return 0 }
+        if n == 0 { return 0 }
+        held.push(std.text.from_utf8_lossy(buf.view_of()))
+        while (try held.find("\n")).ok() is .Some(at) {
+            let line = held[0..at].clone()
+            held = held[at + 1..].clone()
+            let out = mcp_answer(root, line)
+            if !out.is_empty() { let _ = try std.sys.Stdio.write_out(out) }
+        }
+    }
+}

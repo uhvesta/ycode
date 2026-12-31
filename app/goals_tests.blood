@@ -1,0 +1,26 @@
+namespace ycode
+
+const ONE: str = "---\nstate: working\nfound-in: other.md\n---\n# Mail on refund\n\n## Done when\n\n- [x] one mail\n- [ ] none on failure\n"
+
+test "a definition of done says how it stands" {
+    let g = goal_from("mail.md", ONE)
+    assert g.title == "Mail on refund" && g.state == "working" && g.found_in == "other.md"
+    assert g.passed == 1 && g.checks == 2
+}
+
+test "a field is written where it was, added, and taken out" {
+    let asked = with_field(with_field(ONE, "state", "ask"), "terminal", "shop_2")
+    assert goal_from("mail.md", asked).state == "ask" && goal_from("mail.md", asked).terminal == "shop_2"
+    assert with_field(asked, "terminal", "") == with_field(ONE, "state", "ask")
+    assert goal_from("new.md", with_field("# No front matter\n", "state", "working")).state == "working"
+}
+
+test "a check is ticked by its number" {
+    assert with_check(ONE, 2) is .Some(t) && goal_from("mail.md", t).passed == 2
+    assert with_check(ONE, 3) is .None
+}
+
+test "a title becomes a file name" {
+    assert goal_slug("Mail the customer, on a Refund!") == "mail-the-customer-on-a-refund"
+    assert goal_slug("—") == "goal"
+}

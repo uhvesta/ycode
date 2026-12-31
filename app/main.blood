@@ -80,6 +80,8 @@ ycode attach FOLDER...    add projects to this window; see `ycode attach --help`
 ycode detach PROJECT...   take projects out of their window
 ycode review [PATCH | - | BRANCH] [FOLDER]
 ycode pr ...              pull requests that stay on this machine; see `ycode pr help`
+ycode goal ...            definitions of done, for agents and you; see `ycode goal help`
+ycode mcp                 the same as tools for an agent, over MCP
 ycode break ...           breakpoints, for agents and scripts; see `ycode break help`
 ycode comments ...        comments on the code, likewise; see `ycode comments help`
 ycode hold ...            terminal sessions; see `ycode hold help`
@@ -95,6 +97,8 @@ priv fn start_up() -> u8 needs { Host } {
     if !args.is_empty() && args[0] == "break" { return break_command(args.slice(1, args.len())) }
     if !args.is_empty() && args[0] == "comments" { return comments_command(args.slice(1, args.len())) }
     if !args.is_empty() && args[0] == "pr" { return pull_command(args.slice(1, args.len())) }
+    if !args.is_empty() && args[0] == "goal" { return goal_command(args.slice(1, args.len())) }
+    if !args.is_empty() && args[0] == "mcp" { return mcp_command() }
     if !args.is_empty() && args[0] == "link" { return link_command(args.slice(1, args.len())) }
     if !args.is_empty() && args[0] == "far" { return far_command(args.slice(1, args.len())) }
     if !args.is_empty() && args[0] is "ls" | "attach" | "detach" { return projects_command(args) }

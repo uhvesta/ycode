@@ -109,6 +109,7 @@ priv fn ycode_skills() -> Vec<(str, str)> {
         ("ycode-review", SKILL_REVIEW),
         ("ycode-comments", SKILL_COMMENTS),
         ("ycode-debug", SKILL_DEBUG),
+        ("ycode-done", SKILL_DONE),
     ]
 }
 
@@ -181,10 +182,36 @@ priv fn install_antigravity(home: str) -> str needs { std.sys.Fs } fails { Lost 
     dir
 }
 
+priv const SKILL_DONE: str = r#"---
+name: ycode-done
+description: Work on a definition of done in done-when/ until its checks hold, ask the user when stuck, and record other work found on the way. Use when the user names a file in done-when/ or asks to shape or work on a definition of done.
+---
+
+A definition of done is one Markdown file in `done-when/`: a title, a few words, and checks under `## Done when`.
+
+**Shaping one.** Talk with the user about what they want to be true. Write checks that somebody can see hold. `ycode goal new "Title" --check "..."` makes the file; edit it as you learn more. Start no work before they say so.
+
+**Working on one.**
+
+1. `ycode goal working FILE`, then read it with `ycode goal show FILE`.
+2. Work until each check holds. Once you saw one hold, `ycode goal check FILE N`.
+3. Stuck on something only the user knows or may allow: `ycode goal ask FILE "your question"`.
+4. Something else that needs doing: don't do it. `ycode goal new "Title" --found-in FILE --check "..."`.
+5. All hold: open a review with `ycode pr new "Title"` and wait with `ycode pr wait N`. After their yes, `ycode goal done FILE`.
+"#
+
+priv const CLAUDE_HOOKS: str = r#"{"hooks":{"Notification":[{"hooks":[{"type":"command","command":"ycode goal hook waits"}]}],"UserPromptSubmit":[{"hooks":[{"type":"command","command":"ycode goal hook goes"}]}]}}
+"#
+
+priv const CLAUDE_MCP: str = r#"{"mcpServers":{"ycode":{"command":"ycode","args":["mcp"]}}}
+"#
+
 priv fn install_claude(home: str) -> str needs { std.sys.Fs } fails { Lost } {
     let dir = "$home/.claude/plugins/cache/local/ycode/1.0.0"
     write_file_ensured("$dir/.claude-plugin/plugin.json", YCODE_PLUGIN_JSON)?
     write_skills_under("$dir/skills")?
+    write_file_ensured("$dir/hooks/hooks.json", CLAUDE_HOOKS)?
+    write_file_ensured("$dir/.mcp.json", CLAUDE_MCP)?
     let reg_path = "$home/.claude/plugins/installed_plugins.json"
     let reg_raw = (try std.sys.Fs.read_text(reg_path)).ok() ?? "{\"version\":2,\"plugins\":{}}"
     let reg_entry = "[{\"scope\":\"user\",\"installPath\":${quote(dir)},\"version\":\"1.0.0\"}]"
