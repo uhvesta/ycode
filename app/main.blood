@@ -2301,6 +2301,8 @@ priv fn step(mut d: Driver, text: str) needs { ts.Sys, std.sys.Env, std.sys.Unix
     if name == "bring_back" { d.bring_back(); return }
     if name == "new-goal" { d.send(.NewGoal); return }
     if name == "new-space" { d.send(.NewSpace); return }
+    if name == "notifications" { d.send(.ToggleHeard); return }
+    if name == "visit" { d.send(.Visit((try std.text.parse_u64(rest)).ok() ?? 0)); return }
     // What a program asks for over the window's socket, here from the terminal in front.
     if name == "pane" || name == "notify" {
         let .Some(i) = d.store.state.front_term(true) else { return }

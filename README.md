@@ -92,7 +92,7 @@ program they debug stopped: `ycode break add FILE:LINE --by claude`, or JSON ove
 
 ## Agents mode
 
-"Agents Mode" in the commands (⇧⌘P), or `ycode agents` with no folder, turns the window into workspaces:
+"Agents Mode" in the quick actions (⇧⌘A), or `ycode agents` with no folder, turns the window into workspaces:
 a card for each in the sidebar, and terminals that fill the rest. + makes a workspace in a folder of its
 own, under `~/.local/state/ycode/scratch`; a new tab or pane is in its workspace's folder. A card shows what
 was last said there, the branch, the folder, the ports that its programs listen on and a review that waits.

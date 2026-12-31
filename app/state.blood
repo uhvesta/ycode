@@ -374,6 +374,11 @@ pub struct State {
     pub views: Vec<(str, str)> = []
     /// The branch and the listening ports of each workspace.
     pub facts: Vec<Fact> = []
+    /// What panes have said, newest first; whether the sidebar lists it; and the time of day in
+    /// seconds since 1970, which says how long ago things were.
+    pub heard: Vec<Rang> = []
+    pub listing: bool = false
+    pub wall: u64 = 0
     /// A file that is to show as its page reads once it is there.
     pub reads: str = ""
     /// The projects in this window, this one too; none if it is the only one.
@@ -598,7 +603,7 @@ pub enum Action {
     StartGoal { root: str, file: str, shape: bool }
     NewGoal
     ReadFile(str)
-    ShowRead, Pictured(Picture), MountGoal { root: str, file: str }, NewSpace, PickSpace(str), ShowGoal, ShowReview, CloseView, Facts(Vec<Fact>),
+    ShowRead, Pictured(Picture), MountGoal { root: str, file: str }, NewSpace, PickSpace(str), ShowGoal, ShowReview, CloseView, Facts(Vec<Fact>), Wall(u64), ToggleHeard, ClearHeard, Visit(u64),
     Pane { term: str, kind: str, path: str, number: u64, down: bool, run: str }, Notify { term: str, text: str }
     NewTerm(bool)
     MoveTerm(bool)

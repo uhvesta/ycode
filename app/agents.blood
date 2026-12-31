@@ -24,10 +24,28 @@ pub fn goal_says(g: Goal, running: bool) -> str {
 
 pub fn agents_list(s: State, c: Chrome, mut v: ui.View<Action>) {
     v.row("head", ui.Box { w: .Fill, h: fixed(32.0), align: .Center, pad: ui.Insets { left: 16.0, right: 8.0 } }) { mut v =>
-        write(mut v, 16.0, 0.0, 120.0, 32.0, "Workspaces", c.text, ink(13.0, 1))
+        write(mut v, 16.0, 0.0, 130.0, 32.0, if s.listing { "Notifications" } else { "Workspaces" }, c.text, ink(13.0, 1))
         v.space()
+        if s.listing && !s.heard.is_empty() { icon_button(mut v, "clear", .Trash, 13.0, 28.0, 24.0, c.dim, c.hover, "Clear all", .ClearHeard) }
+        let unseen = s.unseen()
+        v.row("bell", ui.Box { w: fixed(if unseen > 0 { 44.0 } else { 28.0 }), h: fixed(24.0), style: v.style(ui.Style { hover_bg: .Some(c.hover), radius: 5.0 }) }) { mut v =>
+            // A bell, and how many are unread.
+            let ink_ = if s.listing { c.accent } else { c.dim }
+            fill(mut v, 9.0, 6.0, 10.0, 10.0, ink_, 5.0)
+            fill(mut v, 9.0, 11.0, 10.0, 5.0, ink_, 0.0)
+            fill(mut v, 7.0, 15.0, 14.0, 2.0, ink_, 1.0)
+            fill(mut v, 12.5, 18.0, 3.0, 2.5, ink_, 1.2)
+            if unseen > 0 {
+                fill(mut v, 23.0, 4.0, 20.0, 15.0, c.accent, 7.5)
+                write_center(mut v, 23.0, 4.0, 20.0, 15.0, "$unseen", WHITE, 10.0, 1)
+            }
+            v.spacer("pad", fixed(1.0), .Fill)
+        }
+        v.on_click(.ToggleHeard)
+        v.describe(0, "Notifications")
         icon_button(mut v, "new-space", .Plus, 13.0, 28.0, 24.0, c.dim, c.hover, "New workspace, in a folder of its own", .NewSpace)
     }
+    if s.listing { heard_list(s, c, mut v); return }
     let goals = s.goals
     let style = v.style(ui.Style { clip_children: true })
     v.col("spaces", ui.Box { w: .Fill, h: .Fill, style, pad: ui.Insets { top: 2.0 } }) { mut v =>

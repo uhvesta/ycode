@@ -65,7 +65,16 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         }
         .TermSaid { name, bytes } => term_said(mut s, name, bytes, mut fx)
         .TermOver(name) => drop_term(mut s, name)
-        .Goals(list) => s.goals = list
+        .Goals(list) => {
+            // A definition that now waits for its user is in the list too.
+            for l in list {
+                if !(l.goal.state is "ask" | "review") || s.term(l.goal.terminal) is .None { continue }
+                if s.goals.find_index({ o => o.root == l.root && o.goal.file == l.goal.file && o.goal.state == l.goal.state }) is .Some(_) { continue }
+                let said = if l.goal.state == "review" { "review #${l.goal.review} is ready" } else if l.goal.question.is_empty() { "waits for you" } else { l.goal.question.clone() }
+                hear(mut s, l.goal.terminal.clone(), said)
+            }
+            s.goals = list.clone()
+        }
         .NewSpace => fx.run(.SpaceNew)
         .PickSpace(folder) => pick_space(mut s, folder, mut fx)
         .ShowGoal => if s.space_goal() is .Some(i) { s.pane_view = true; fx.send(.ReadFile("${s.goals[i].root}/$GOALS_DIR/${s.goals[i].goal.file}")) }
@@ -76,8 +85,12 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             if s.front_term(true) is .Some(i) { let name = s.terms[i].name.clone(); show_term(mut s, name) }
         }
         .Facts(all) => s.facts = all
+        .Wall(now) => s.wall = now
+        .ToggleHeard => s.listing = !s.listing
+        .ClearHeard => s.heard = []
+        .Visit(k) => visit(mut s, k, mut fx)
         .Pane { term, kind, path, number, down, run } => open_pane(mut s, term, kind, path, number, down, run, mut fx)
-        .Notify { term, text } => if s.term(term) is .Some(k) { s.terms[k].told = text }
+        .Notify { term, text } => if s.term(term) is .Some(k) { s.terms[k].told = text.clone(); hear(mut s, term, text) }
         .ReadFile(path) => { s.pane_view = true; s.reads = path.clone(); fx.send(.OpenAt { path, at: Pos { line: 0, col: 0 } }); fx.send(.ShowRead) }
         .ShowRead => show_read(mut s)
         .Pictured(p) => if s.pictures.find_index({ q => q.path == p.path }) is .None { s.pictures.push(p.clone()) }
@@ -91,7 +104,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             if s.confirm_close_term is .Some(_) { return }
             let .Some(i) = s.term(name) else { return }
             if input is .PointerDown { .. } { show_term(mut s, name) }
-            if input is .PointerDown { .. } | .Key(_) { s.terms[i].told = "" }
+            if input is .PointerDown { .. } | .Key(_) { s.terms[i].told = ""; saw(mut s, name) }
             act(mut s, i, input, mut fx)
         }
         .TermWheel { name, dy, x, y } => {

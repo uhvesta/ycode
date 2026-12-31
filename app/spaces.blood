@@ -4,7 +4,78 @@ namespace ycode
 
 /// What is known of a workspace's folder.
 @derive(Eq, Show)
-pub struct Fact { pub folder: str, pub branch: str, pub ports: str }
+pub struct Fact { pub folder: str, pub branch: str, pub ports: str, pub opened: u64 }
+
+/// Something a pane said for its user, kept in the list until it is cleared.
+@derive(Eq, Show)
+pub struct Rang { pub term: str, pub text: str, pub at: u64, pub seen: bool = false }
+
+/// The most that the list keeps.
+const HEARD: u64 = 100
+
+/// Puts what a pane said at the head of the list, once until it is read.
+pub fn hear(mut s: State, term: str, text: str) {
+    if s.heard.find_index({ h => h.term == term && h.text == text && !h.seen }) is .Some(_) { return }
+    s.heard.push(Rang { term: term.clone(), text: text.clone(), at: s.wall })
+    let k = s.heard.len() - 1
+    while k > 0 { s.heard.swap(k, k - 1); k -= 1 }
+    s.heard.truncate(HEARD)
+}
+
+/// The user is at terminal `term`: what it said has been seen.
+pub fn saw(mut s: State, term: str) {
+    for h in mut s.heard { if h.term == term { h.seen = true } }
+}
+
+pub fn State.unseen(s: State) -> u64 {
+    let n: u64 = 0
+    for h in s.heard { if !h.seen { n += 1 } }
+    n
+}
+
+/// Goes to the pane that said the `k`th thing of the list.
+pub fn visit(mut s: State, k: u64, mut fx: tca.Effect<Action, Request, Slot>) {
+    if k >= s.heard.len() { return }
+    let term = s.heard[k].term.clone()
+    s.heard[k].seen = true
+    let .Some(i) = s.term(term) else { return }
+    s.listing = false
+    let space = s.terms[i].space.clone()
+    pick_space(mut s, space, mut fx)
+    show_term(mut s, term)
+    if s.term(term) is .Some(at) { s.terms[at].told = "" }
+    saw(mut s, term)
+}
+
+/// The notification list, in the sidebar's place.
+pub fn heard_list(s: State, c: Chrome, mut v: ui.View<Action>) {
+    let style = v.style(ui.Style { clip_children: true })
+    v.col("heard", ui.Box { w: .Fill, h: .Fill, style, pad: ui.Insets { top: 2.0 } }) { mut v =>
+        if s.heard.is_empty() {
+            v.col("none", ui.Box { w: .Fill, h: fixed(40.0) }) { mut v =>
+                write_center(mut v, 0.0, 12.0, s.nav_width, 18.0, "No notifications", c.faint, 13.0, 0)
+            }
+        }
+        let wide = s.nav_width - 34.0
+        for k in 0..s.heard.len() {
+            let h = s.heard[k].clone()
+            let name = h.term.clone()
+            if s.term(h.term) is .Some(i) {
+                let folder = s.terms[i].space.clone()
+                for a in s.spaces() { if a.folder == folder { name = a.name.clone() } }
+            } else { name = "${h.term}, closed" }
+            v.row_at("notice", k, ui.Box { w: .Fill, h: fixed(52.0), style: v.style(ui.Style { hover_bg: .Some(c.hover) }) }) { mut v =>
+                if !h.seen { fill(mut v, 9.0, 11.0, 7.0, 7.0, c.accent, 3.5) }
+                write(mut v, 22.0, 6.0, wide - 96.0, 17.0, fit(mut v, name, wide - 100.0, ink(12.0, 1)), if h.seen { c.dim } else { c.text }, ink(12.0, 1))
+                write_right(mut v, s.nav_width - 104.0, 6.0, 92.0, 17.0, ago(h.at * 1000, s.wall * 1000), c.faint, 10.5)
+                write(mut v, 22.0, 26.0, wide, 17.0, fit(mut v, h.text, wide, ink(11.5, 0)), if h.seen { c.faint } else { c.dim }, ink(11.5, 0))
+                v.spacer("pad", fixed(1.0), .Fill)
+            }
+            v.on_click(.Visit(k))
+            v.describe(0, h.text)
+        }
+    }
+}
 
 /// One card of the sidebar.
 @derive(Eq, Show)
@@ -50,6 +121,7 @@ pub fn space_card(s: State, c: Chrome, a: Space, k: u64, mut v: ui.View<Action>)
     let on = s.space == a.folder
     let fact = s.facts.find_index({ f => f.folder == a.folder })
     let where_ = tidy_folder(a.folder, s.home)
+    let opened = match fact { .Some(f) if s.facts[f].opened > 0 => ago(s.facts[f].opened * 1000, s.wall * 1000), _ => "" }
     if fact is .Some(f) && !s.facts[f].branch.is_empty() { where_ = "${s.facts[f].branch} · $where_" }
     let extra: Vec<str> = []
     if fact is .Some(f) && !s.facts[f].ports.is_empty() { extra.push(s.facts[f].ports.clone()) }
@@ -63,7 +135,8 @@ pub fn space_card(s: State, c: Chrome, a: Space, k: u64, mut v: ui.View<Action>)
         let soft = if on { WHITE } else { c.dim }
         let left: f32 = if a.wants { 34.0 } else { 18.0 }
         if a.wants { fill(mut v, 18.0, 11.0, 9.0, 9.0, if on { WHITE } else { c.accent }, 4.5) }
-        let room = s.nav_width - left - 16.0
+        let room = s.nav_width - left - 16.0 - (if opened.is_empty() { 0.0 } else { 86.0 })
+        if !opened.is_empty() { write_right(mut v, s.nav_width - 104.0, 6.0, 86.0, 18.0, opened, if on { WHITE } else { c.faint }, 10.5) }
         write(mut v, left, 6.0, room, 18.0, fit(mut v, a.name, room, ink(12.5, 1)), ink_, ink(12.5, 1))
         let wide = s.nav_width - 34.0
         write(mut v, 18.0, 25.0, wide, 16.0, fit(mut v, a.said, wide, ink(11.5, 0)), soft, ink(11.5, 0))
@@ -143,7 +216,11 @@ pub fn open_pane(mut s: State, term: str, kind: str, path: str, number: u64, dow
     let folder = s.terms[i].space.clone()
     if s.views.find_index({ a => a.0 == folder }) is .Some(k) { s.views[k] = (folder.clone(), what.clone()) } else { s.views.push((folder.clone(), what.clone())) }
     if folder == s.space { show_beside(mut s, what, mut fx) }
-    else { s.terms[i].told = if kind == "review" { "opened review #$number" } else { "opened ${base_name(path)}" } }
+    else {
+        let said = if kind == "review" { "opened review #$number" } else { "opened ${base_name(path)}" }
+        s.terms[i].told = said.clone()
+        hear(mut s, term, said)
+    }
 }
 
 /// Turns agents mode on over what the window has: every terminal fills, in a workspace by its folder.
@@ -187,21 +264,28 @@ pub fn Driver.new_pane(mut d: Driver, beside: str, down: bool, tab: bool, run: s
 }
 
 /// The branch of each workspace and the ports that its programs listen on, at most every few seconds.
-pub fn Driver.read_facts(mut d: Driver, now: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+pub fn Driver.read_facts(mut d: Driver, now: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } {
     if !d.store.state.agents || (d.facts_at != 0 && now < d.facts_at + 4_000_000_000) { return }
     d.facts_at = now
+    let wall = std.sys.Clock.wall().ns.to_u64() / 1_000_000_000
+    if wall >= d.store.state.wall + 20 { d.send(.Wall(wall)) }
     let folders: Vec<str> = []
     for t in d.store.state.terms { if !folders.contains(t.space) { folders.push(t.space.clone()) } }
     let owners: Vec<(u64, str)> = []
+    let opened: Map<str, u64> = Map.new()
     for t in d.store.state.terms {
-        if hold.read_about(t.name) is .Some(a) && a.pid > 0 { owners.push((a.pid, t.space.clone())) }
+        let .Some(a) = hold.read_about(t.name) else { continue }
+        if a.pid > 0 { owners.push((a.pid, t.space.clone())) }
+        let first = match opened.get_view(t.space) { .Some(x) => x.to_owned(), .None => 0 }
+        if first == 0 || a.made < first { opened.insert(t.space.clone(), a.made) }
     }
     let listening = listening_ports(owners)
     let all: Vec<Fact> = []
     for folder in folders {
         let ports: Vec<str> = []
         for p in listening { if p.0 == folder && !ports.contains(p.1) { ports.push(p.1.clone()) } }
-        all.push(Fact { folder: folder.clone(), branch: read_branch(folder), ports: std.text.join(ports, " ") })
+        let since = match opened.get_view(folder) { .Some(x) => x.to_owned(), .None => 0 }
+        all.push(Fact { folder: folder.clone(), branch: read_branch(folder), ports: std.text.join(ports, " "), opened: since })
     }
     if all != d.store.state.facts { d.send(.Facts(all)) }
 }

@@ -44,3 +44,18 @@ test "a terminal remembers its workspace, whose folder has slashes" {
     assert back.space == "/home/x/code/shop" && back.side && back.spot == 2
     assert place_in("side/a////2").space == ""
 }
+
+test "what a pane said is listed once until it is seen" {
+    let s = blank()
+    hear(mut s, "a", "look")
+    hear(mut s, "a", "look")
+    assert s.heard.len() == 1 && s.unseen() == 1
+    saw(mut s, "a")
+    hear(mut s, "a", "look")
+    assert s.heard.len() == 2 && s.unseen() == 1
+}
+
+priv fn blank() -> State {
+    let theme = Inks.of(Theme { name: "Plain", bg: 0, line: 0, selection: 0, cursor: 0, invisibles: 0, colors: Vec.filled(TOKENS, 0), bold: Vec.filled(TOKENS, false), dark: true })
+    State { project: "demo", root: "/demo", branch: "main", themes: [theme], langs: [], keymap: [], entries: [], index: Index.new(), diagnostics: Map.new() }
+}
