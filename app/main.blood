@@ -28,6 +28,33 @@ pub struct Options {
 }
 
 /// Reads the command line, without the program's own name.
+/// The first argument that looks like an option and is none of those that [[parse_options]] reads.
+pub fn unknown_option(args: Vec<str>) -> Option<str> {
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        if a is "--snapshot" | "--theme" | "--do" | "--bench" | "--open" | "--size" { i += 2; continue }
+        // Finder of an older macOS adds `-psn_…` of its own.
+        if a.len() > 1 && a.starts_with("-") && !(a is "--wait" | "--foreground") && !a.starts_with("-psn_") { return .Some(a) }
+        i += 1
+    }
+    .None
+}
+
+/// The version of the installed app, which its `Info.plist` beside the resources has.
+pub fn version_of(resources: str) -> str needs { std.sys.Fs } {
+    let said = plist_version((try std.sys.Fs.read_text("$resources/../Info.plist")).ok() ?? "")
+    if said.is_empty() { "built from source" } else { said }
+}
+
+pub fn plist_version(plist: str) -> str {
+    let parts = plist.split("<key>CFBundleShortVersionString</key>")
+    if parts.len() < 2 { return "" }
+    let value = parts[1].split("<string>")
+    if value.len() < 2 { return "" }
+    value[1].split("</string>")[0].clone()
+}
+
 pub fn parse_options(args: Vec<str>) -> Options {
     let o = Options {}
     let i: u64 = 0
@@ -87,6 +114,7 @@ ycode agents              agents mode with no folder: work that needs none gets 
 ycode break ...           breakpoints, for agents and scripts; see `ycode break help`
 ycode comments ...        comments on the code, likewise; see `ycode comments help`
 ycode hold ...            terminal sessions; see `ycode hold help`
+ycode --version           the version that is installed
 ycode install-skills      install the ycode plugin for Claude Code, Codex, Antigravity, Copilot, and Bloodcode
 "
 
@@ -109,6 +137,9 @@ priv fn start_up() -> u8 needs { Host } {
     let agents = !args.is_empty() && args[0] == "agents"
     if agents { ensure_dir_all("${agents_home()}/$GOALS_DIR") }
     if args.contains("--help") || args.contains("-h") { std.sys.Stdio.write_out(std.bytes.of_str(HELP)) catch { _ => () }; return 0 }
+    if args.contains("--version") || args.contains("-V") { std.sys.Stdio.write_out(std.bytes.of_str("ycode ${version_of(find_resources() ?? "")}\n")) catch { _ => () }; return 0 }
+    // An option that isn't one would otherwise be dropped, and a window opened.
+    if unknown_option(args) is .Some(a) { say("there is no $a; see ycode --help"); return 2 }
     let o = parse_options(args)
     if agents { o.project = agents_home(); o.targets = [agents_home()] }
     if from_shell(o, launcher) is .Some(code) { return code }

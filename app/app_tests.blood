@@ -119,6 +119,13 @@ test "options read a size and a project in any order" {
     assert parse_options(["review"]).review == .Some("")
 }
 
+test "an option that isn't one opens nothing, and the version is the app's" {
+    assert unknown_option(["--verison"]) == .Some("--verison")
+    assert unknown_option(["src", "--size", "800x600", "--wait", "-"]) is .None
+    assert plist_version("<key>CFBundleShortVersionString</key>\n\t<string>1.2.3</string>") == "1.2.3"
+    assert plist_version("") == ""
+}
+
 test "the caret pulls a long line into view, and back" {
     let long = Vec.filled(400, "x")
     let st = opened(std.text.join(long, ""))

@@ -143,6 +143,19 @@ jobs:
           [ "$rested" -le 70 ] || { echo "It takes $rested MB at rest." >&2; exit 1; }
           bin=$(ps -o comm= -p "$pid"); "$bin" --bench app/view.blood "$PWD" || true
           if ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -i ycode; then exit 1; fi
+      # From a shell, as its user would: the version, and a window in agents mode.
+      - name: The command answers, and opens agents mode
+        run: |
+          osascript -e 'quit app "ycode"' || true; sleep 2; pkill -x ycode-bin || true
+          [ "$(ycode --version)" = "ycode $VERSION" ]
+          ycode --help | grep -q 'ycode agents'
+          if ycode --no-such-option; then exit 1; fi
+          ycode agents
+          sleep 12
+          ycode ls | tee ls.txt
+          grep -q '/ycode/agents' ls.txt
+          screencapture -x pictures/agents.png || true
+          osascript -e 'quit app "ycode"' || true; sleep 2; pkill -x ycode-bin || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
