@@ -1,0 +1,279 @@
+/// `ycode install-skills`: installs the `ycode` plugin (ycode-specific skills for local PR
+/// review, inline code comments, and live debugger/editor control) for Claude Code, Codex,
+/// Antigravity, GitHub Copilot, and Bloodcode.
+namespace ycode
+
+pub const INSTALL_SKILLS_HELP: str = "ycode install-skills [OPTIONS]
+Install the `ycode` plugin (ycode-specific skills) for coding agents.
+
+Supported targets: claude, codex, antigravity, copilot, bloodcode (default: all)
+
+Options:
+  --only LIST   comma-separated subset of targets to install
+  --home DIR    override home directory (default: $$HOME)
+  -h, --help    show this help
+"
+
+priv const YCODE_PLUGIN_JSON: str = r#"{
+  "name": "ycode",
+  "version": "1.0.0",
+  "description": "ycode editor workflows: local PR review, inline code comments, live breakpoints/debug sync, and opening files/windows.",
+  "author": {
+    "name": "ycode"
+  }
+}
+"#
+
+priv const SKILL_REVIEW: str = r#"---
+name: ycode-review
+description: Submit a local diff or pull request to ycode for interactive user review, add inline walkthrough notes, and read or reply to user review comments via `ycode pr`. Use when the user asks to "send this diff to ycode", "open a local PR in ycode", "submit for review in ycode", or "check my ycode review comments".
+---
+
+# Local PR & Diff Review in `ycode`
+
+`ycode pr` works headlessly — any open `ycode` window picks up changes within a second.
+
+## 1. Submit a diff / local PR
+- Uncommitted working tree changes:
+  ```sh
+  ycode pr new "Short title" --working --body "Summary of changes" --json
+  ```
+- Branch vs base (default: current branch vs `main`):
+  ```sh
+  ycode pr new "Short title" --base main --head HEAD --body "Summary" --json
+  ```
+- Arbitrary patch from stdin:
+  ```sh
+  git diff ... | ycode pr new "Short title" --patch - --json
+  ```
+- Add `--draft` if still in progress. The command prints the PR number `N`.
+
+## 2. Optional inline walkthrough notes
+Guide the reviewer with brief, neutral notes on key lines (`--old` for removed lines):
+```sh
+ycode pr comment N path/to/file.rs:42 "Why this changed"
+```
+
+## 3. Read, wait for, and resolve user feedback
+```sh
+ycode pr show N --json
+ycode pr wait N --timeout 300
+ycode pr reply N ID "Fixed in latest edit"
+ycode pr resolve N ID
+```
+"#
+
+priv const SKILL_COMMENTS: str = r#"---
+name: ycode-comments
+description: Add, list, reply to, and resolve inline code comments in ycode outside of a PR via `ycode comments`. Use when the user asks to leave notes on code in ycode or read comments they left in the editor.
+---
+
+# Inline Code Comments in `ycode`
+
+Use `ycode comments` to exchange line-anchored notes directly in the user's `ycode` window:
+
+```sh
+ycode comments add path/to/file.rs:42 "Why this invariant matters" --by agent
+ycode comments list --json
+ycode comments help
+```
+"#
+
+priv const SKILL_DEBUG: str = r#"---
+name: ycode-debug
+description: Manage breakpoints, navigate to files/lines, and inspect open workspaces in ycode via `ycode break`, `ycode ls/attach/detach`, and `ycode FILE:LINE`. Use when coordinating debugging or jumping the user's editor to a location.
+---
+
+# Editor Navigation & Breakpoint Sync in `ycode`
+
+- Jump the user's `ycode` window to a file and line:
+  ```sh
+  ycode path/to/file.rs:42
+  ```
+- Manage breakpoints in `ycode` (synced with the open window):
+  ```sh
+  ycode break add path/to/file.rs:42 --by agent
+  ycode break list
+  ycode break clear --by agent
+  ```
+- Inspect or manage open `ycode` windows/projects:
+  ```sh
+  ycode ls
+  ycode attach /path/to/repo
+  ycode detach /path/to/repo
+  ```
+"#
+
+priv fn ycode_skills() -> Vec<(str, str)> {
+    [
+        ("ycode-review", SKILL_REVIEW),
+        ("ycode-comments", SKILL_COMMENTS),
+        ("ycode-debug", SKILL_DEBUG),
+    ]
+}
+
+priv fn ensure_dir_all(path: str) needs { std.sys.Fs } {
+    if path.is_empty() || path == "/" { return }
+    let cur = if path.starts_with("/") { "/" } else { "" }
+    for part in std.text.split(path, "/") {
+        if part.is_empty() { continue }
+        cur = if cur.is_empty() || cur == "/" { "$cur$part" } else { "$cur/$part" }
+        let _ = try std.sys.Fs.create_dir(cur)
+    }
+}
+
+priv fn write_file_ensured(path: str, content: str) needs { std.sys.Fs } fails { Lost } {
+    if (try path.rfind("/")).ok() is .Some(at) && at > 0 {
+        ensure_dir_all(path[0..at].clone())
+    }
+    if (try std.sys.write_text(path, content)) is .Err(_) {
+        fail Lost.Because("can't write $path")
+    }
+}
+
+priv fn write_skills_under(skills_root: str) needs { std.sys.Fs } fails { Lost } {
+    for pair in ycode_skills() {
+        write_file_ensured("$skills_root/${pair.0}/SKILL.md", pair.1)?
+    }
+}
+
+/// Upserts `top_key -> entry_key = entry_json` into a JSON object string, preserving all other keys.
+pub fn ycode_json_upsert_nested(raw: str, top_key: str, entry_key: str, entry_json: str) -> str {
+    let root = (try std.json.Value.parse(raw)).ok() ?? .Null
+    let top_parts: Vec<str> = []
+    let found_top = false
+    if root is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let k = keys.get(i).clone()
+            let v = values.get(i)
+            if k == top_key {
+                found_top = true
+                let sub_parts: Vec<str> = []
+                let found_sub = false
+                if v is .Object { keys: sk, values: sv } {
+                    for j in 0..sk.len() {
+                        let ek = sk.get(j).clone()
+                        if ek == entry_key {
+                            found_sub = true
+                            sub_parts.push("${quote(ek)}:$entry_json")
+                        } else {
+                            sub_parts.push("${quote(ek)}:${std.json.encode(sv.get(j))}")
+                        }
+                    }
+                }
+                if !found_sub { sub_parts.push("${quote(entry_key)}:$entry_json") }
+                top_parts.push("${quote(k)}:{${std.text.join(sub_parts, ",")}}")
+            } else {
+                top_parts.push("${quote(k)}:${std.json.encode(v)}")
+            }
+        }
+    }
+    if !found_top {
+        top_parts.push("${quote(top_key)}:{${quote(entry_key)}:$entry_json}")
+    }
+    "{${std.text.join(top_parts, ",")}}\n"
+}
+
+priv fn install_antigravity(home: str) -> str needs { std.sys.Fs } fails { Lost } {
+    let dir = "$home/.gemini/config/plugins/ycode"
+    write_file_ensured("$dir/plugin.json", YCODE_PLUGIN_JSON)?
+    write_skills_under("$dir/skills")?
+    dir
+}
+
+priv fn install_claude(home: str) -> str needs { std.sys.Fs } fails { Lost } {
+    let dir = "$home/.claude/plugins/cache/local/ycode/1.0.0"
+    write_file_ensured("$dir/.claude-plugin/plugin.json", YCODE_PLUGIN_JSON)?
+    write_skills_under("$dir/skills")?
+    let reg_path = "$home/.claude/plugins/installed_plugins.json"
+    let reg_raw = (try std.sys.Fs.read_text(reg_path)).ok() ?? "{\"version\":2,\"plugins\":{}}"
+    let reg_entry = "[{\"scope\":\"user\",\"installPath\":${quote(dir)},\"version\":\"1.0.0\"}]"
+    write_file_ensured(reg_path, ycode_json_upsert_nested(reg_raw, "plugins", "ycode@local", reg_entry))?
+    let set_path = "$home/.claude/settings.json"
+    let set_raw = (try std.sys.Fs.read_text(set_path)).ok() ?? "{}"
+    write_file_ensured(set_path, ycode_json_upsert_nested(set_raw, "enabledPlugins", "ycode@local", "true"))?
+    dir
+}
+
+priv fn install_codex(home: str) -> str needs { std.sys.Fs } fails { Lost } {
+    let dir = "$home/.codex/plugins/ycode"
+    write_file_ensured("$dir/plugin.json", YCODE_PLUGIN_JSON)?
+    write_skills_under("$dir/skills")?
+    write_skills_under("$home/.codex/skills")?
+    dir
+}
+
+priv fn install_copilot(home: str) -> str needs { std.sys.Fs } fails { Lost } {
+    let dir = "$home/.copilot/installed-plugins/_direct/ycode"
+    write_file_ensured("$dir/plugin.json", YCODE_PLUGIN_JSON)?
+    write_skills_under("$dir/skills")?
+    write_skills_under("$home/.copilot/skills")?
+    dir
+}
+
+priv fn install_bloodcode(home: str) -> str needs { std.sys.Fs } fails { Lost } {
+    let dir = "$home/.bloodcode/plugins/ycode"
+    write_file_ensured("$dir/plugin.json", YCODE_PLUGIN_JSON)?
+    write_skills_under("$dir/skills")?
+    write_skills_under("$home/.bloodcode/own/skills")?
+    dir
+}
+
+pub fn install_skills_for(home: str, targets: Vec<str>) -> Vec<(str, str)> needs { std.sys.Fs } fails { Lost } {
+    let out: Vec<(str, str)> = []
+    for t in targets {
+        let path = match t {
+            "antigravity" => install_antigravity(home)?
+            "claude" | "claude-code" => install_claude(home)?
+            "codex" => install_codex(home)?
+            "copilot" => install_copilot(home)?
+            "bloodcode" => install_bloodcode(home)?
+            _ => fail Lost.Because("unknown target '$t' (expected claude, codex, antigravity, copilot, or bloodcode)")
+        }
+        out.push((t.clone(), path))
+    }
+    out
+}
+
+pub fn install_skills_command(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let only = ""
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "-h" || a == "--help" || a == "help" {
+            let _ = try std.sys.Stdio.write_out(std.bytes.of_str(INSTALL_SKILLS_HELP))
+            return 0
+        } else if a == "--only" && i + 1 < args.len() {
+            only = args[i + 1].clone()
+            i += 1
+        } else if a == "--home" && i + 1 < args.len() {
+            home = args[i + 1].clone()
+            i += 1
+        } else {
+            say("unknown option '$a'; see `ycode install-skills --help`")
+            return 2
+        }
+        i += 1
+    }
+    if home.is_empty() { say("HOME is not set; pass --home DIR"); return 2 }
+    let targets: Vec<str> = if only.is_empty() {
+        ["claude", "codex", "antigravity", "copilot", "bloodcode"]
+    } else {
+        let list: Vec<str> = []
+        for part in std.text.split(only, ",") {
+            let p = part.trim().clone()
+            if !p.is_empty() { list.push(p) }
+        }
+        list
+    }
+    match try install_skills_for(home, targets) {
+        .Ok(done) => {
+            for item in done {
+                let _ = try std.sys.Stdio.write_out(std.bytes.of_str("installed ycode plugin for ${item.0}: ${item.1}\n"))
+            }
+            0
+        }
+        .Err(Lost.Because(why)) => { say(why); 1 }
+    }
+}

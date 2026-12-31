@@ -83,6 +83,7 @@ ycode pr ...              pull requests that stay on this machine; see `ycode pr
 ycode break ...           breakpoints, for agents and scripts; see `ycode break help`
 ycode comments ...        comments on the code, likewise; see `ycode comments help`
 ycode hold ...            terminal sessions; see `ycode hold help`
+ycode install-skills      install the ycode plugin for Claude Code, Codex, Antigravity, Copilot, and Bloodcode
 "
 
 priv fn start_up() -> u8 needs { Host } {
@@ -90,6 +91,7 @@ priv fn start_up() -> u8 needs { Host } {
     let args = std.os.args()
     let launcher: Vec<str> = [(try std.sys.Process.self_path()).ok() ?? "ycode", "hold"]
     if !args.is_empty() && args[0] == "hold" { return hold.command(args.slice(1, args.len()), launcher) }
+    if !args.is_empty() && args[0] == "install-skills" { return install_skills_command(args.slice(1, args.len())) }
     if !args.is_empty() && args[0] == "break" { return break_command(args.slice(1, args.len())) }
     if !args.is_empty() && args[0] == "comments" { return comments_command(args.slice(1, args.len())) }
     if !args.is_empty() && args[0] == "pr" { return pull_command(args.slice(1, args.len())) }

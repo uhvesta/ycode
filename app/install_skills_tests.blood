@@ -1,0 +1,17 @@
+namespace ycode
+
+test "install_skills/json_upsert_preserves_existing" {
+    let raw = r#"{"model":"opus","enabledPlugins":{"other@x":true}}"#
+    let out = ycode_json_upsert_nested(raw, "enabledPlugins", "ycode@local", "true")
+    let v = (try std.json.Value.parse(out)).ok() ?? .Null
+    assert v.get_view("model") is .Some(m) && (m.as_str() ?? "") == "opus"
+    if v.get_view("enabledPlugins") is .Some(ep) {
+        assert ep.get_view("other@x") is .Some(a) && (a.as_bool() ?? false)
+        assert ep.get_view("ycode@local") is .Some(b) && (b.as_bool() ?? false)
+    } else {
+        assert false
+    }
+    // Idempotent second upsert
+    let out2 = ycode_json_upsert_nested(out, "enabledPlugins", "ycode@local", "true")
+    assert out2 == out
+}
