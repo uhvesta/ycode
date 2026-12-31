@@ -167,9 +167,10 @@ pub fn Driver.count_peers(mut d: Driver) {
 
 /// Adds the project at `root`, which stays behind the one in front: whoever is typing goes on.
 pub fn Driver.attach(mut d: Driver, root: str) needs { ts.Sys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Unix, std.sys.Net } fails { NotReady } {
-    if d.holds(root) { return }
+    let resolved = (try std.sys.Fs.resolve(root)).ok() ?? root.clone()
+    if d.holds(resolved) { return }
     let s = d.store.state
-    let o = Options { project: root.clone(), theme: s.themes[s.theme].name.clone(), resources: d.resources.clone(), width: s.width, height: s.height }
+    let o = Options { project: resolved, theme: s.themes[s.theme].name.clone(), resources: d.resources.clone(), width: s.width, height: s.height }
     let fresh = prepare(o)?
     fresh.launcher = d.launcher.clone()
     let last = d.nth

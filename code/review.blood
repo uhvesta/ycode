@@ -263,6 +263,7 @@ priv fn Review.with_draft(mut r: Review, lh: f32) {
     }
     let y = r.placed[k - 1].y + r.placed[k - 1].h
     let _ = try r.placed.insert(k, Placed { y, h, what: .Draft })
+    if r.at >= k { r.at += 1 }
     for i in k + 1..r.placed.len() { r.placed[i].y += h }
 }
 
@@ -343,13 +344,19 @@ pub fn Review.changed_at(r: Review, i: u64) -> bool {
     match r.placed[i].what {
         .Line { left, right, .. } => left != right
         // A comment inside a run doesn't cut it in two.
-        .Note(_) | .Draft => i > 0 && r.changed_at(i - 1) && i + 1 < r.placed.len() && (match r.placed[i + 1].what { .Line { left, right, .. } => left != right, _ => false })
+        .Note(_) | .Draft => {
+            if i == 0 || !r.changed_at(i - 1) { return false }
+            let j = i + 1
+            while j < r.placed.len() && r.placed[j].what is .Note(_) | .Draft { j += 1 }
+            j < r.placed.len() && (match r.placed[j].what { .Line { left, right, .. } => left != right, _ => false })
+        }
         _ => false
     }
 }
 
 /// Selects the next run of changed lines, or the one before.
 pub fn Review.jump(mut r: Review, down: bool) {
+    if r.placed.is_empty() { return }
     let i = r.at
     if down {
         while i < r.placed.len() && r.changed_at(i) { i += 1 }
@@ -428,11 +435,26 @@ pub fn Review.markdown(r: Review) -> str {
     let out = std.text.Builder.new()
     let what = match r.source { .Working => "the working changes", .Base(b) => "the changes since $b", .Patch(p) => p.clone(), .Pull(n) => "#$n" }
     out.push_str("Review of $what\n")
+    for n in r.notes {
+        if !n.path.is_empty() { continue }
+        out.push_str("\n${n.text}\n")
+        for a in n.replies {
+            let who = if a.by.is_empty() { "You" } else { a.by.clone() }
+            out.push_str("\n> **$who**: ${a.text}\n")
+        }
+    }
     for f in r.files {
         for n in r.notes {
             if n.path != f.path { continue }
+            let code = n.code()
+            let fence = "```"
+            while code.contains(fence) { fence = "$fence`" }
             out.push_str("\n**${n.path}:${n.line}**${if n.old_side { " (before)" } else { "" }}\n\n")
-            out.push_str("```\n${n.code()}\n```\n\n${n.lead()}${n.text}\n")
+            out.push_str("$fence\n$code\n$fence\n\n${n.lead()}${n.text}\n")
+            for a in n.replies {
+                let who = if a.by.is_empty() { "You" } else { a.by.clone() }
+                out.push_str("\n> **$who**: ${a.text}\n")
+            }
         }
     }
     out.finish()
@@ -529,6 +551,7 @@ pub fn Review.write(mut r: Review) {
         let existing = ""
         if r.saved_drafts.find_index({ x => x.0.path == path && x.0.old_side == old_side && x.0.line == line && x.0.reply is .None }) is .Some(k) {
             existing = r.saved_drafts[k].1.clone()
+            if r.about.is_empty() { r.about = r.saved_drafts[k].0.about.clone() }
             let _ = try r.saved_drafts.remove(k)
         }
         r.reply = .None
@@ -552,7 +575,8 @@ pub fn Review.marked(r: Review) -> Vec<(u64, bool, u64, u64)> {
         }
     }
     for (old, line, text) in about {
-        let .Some(last) = r.rows(r.file).find_index({ x => !(x.kind is .Hunk) && (if old { x.old } else { x.new }) == line }) else { continue }
+        if line == 0 { continue }
+        let .Some(last) = r.rows(r.file).find_index({ x => r.in_column(x, old) && (if old { x.old } else { x.new }) == line }) else { continue }
         let parts = text.split("\n")
         let k = parts.len()
         let i = last + 1

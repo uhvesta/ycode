@@ -52,9 +52,14 @@ pub fn shelved(mut s: State, move shelf: Shelf, clock: u64) {
     s.clock = clock
     let n = s.pull_number()
     if n is .Some(number) {
-        if find_pull(s.pulls, number) is .None { s.review = .None; s.reviewing = false; regrow(mut s); return }
+        let .Some(pi) = find_pull(s.pulls, number) else { s.review = .None; s.reviewing = false; regrow(mut s); return }
         let notes = match s.review { .Some(r) => s.kept_notes(r), .None => [] }
-        rework(mut s) { mut r => r.notes = notes.clone(); r.follow() }
+        let viewed = s.pulls[pi].viewed.clone()
+        rework(mut s) { mut r =>
+            r.notes = notes.clone()
+            for f in mut r.files { f.viewed = viewed.contains(f.path) }
+            r.follow()
+        }
     }
     regrow(mut s)
 }
@@ -138,14 +143,23 @@ pub fn end_sheet(mut s: State, keep: bool, mut fx: tca.Effect<Action, Request, S
     let p = Pull { title, body: sheet.body, base: if sheet.patch.is_empty() { sheet.base } else { "" }, head: if sheet.patch.is_empty() { sheet.head.clone() } else { "" }, folder: if sheet.patch.is_empty() && sheet.head.is_empty() { s.top.clone() } else { "" }, patch: !sheet.patch.is_empty(), state: if sheet.draft { .Draft } else { .Open }, notes: sheet.notes }
     fx.run(.PullDo { number: 0, act: .Open(Box.new(move p)), patch: sheet.patch })
     // The comments are the pull request's now.
-    if was is .Some(of) { fx.run(.KeepLoose { of, notes: [] }) }
+    if was is .Some(of) {
+        rework(mut s) { mut r => r.notes = [] }
+        fx.run(.KeepLoose { of, notes: [] })
+    }
 }
 
 /// Backspace and its relatives at the end of a text.
 pub fn cut_back(text: str, how: Move) -> str {
     match how {
         .LineStart => text[0..match (try text.rfind("\n")).ok() { .Some(at) => at, .None => 0 }].clone()
-        .WordLeft => { let bare = text.trim_end(); match (try bare.rfind(" ")).ok() { .Some(at) => text[0..at + 1].clone(), .None => "" } }
+        .WordLeft => {
+            let end = text.len()
+            while end > 0 && (text.byte(end - 1) == 32 || text.byte(end - 1) == 9) { end -= 1 }
+            if end > 0 && text.byte(end - 1) == 10 { return text[0..end - 1].clone() }
+            while end > 0 && text.byte(end - 1) != 32 && text.byte(end - 1) != 9 && text.byte(end - 1) != 10 { end -= 1 }
+            text[0..end].clone()
+        }
         _ => drop_last(text)
     }
 }
@@ -192,7 +206,7 @@ pub fn pull_command_in(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Reques
                 let by: f32 = match how { .Up => -60.0, .Down => 60.0, .PageUp => 60.0 - h, .PageDown => h - 60.0, .DocStart => -1.0e7, .DocEnd => 1.0e7, _ => 0.0 }
                 change(mut s.review) { mut r => r.told = if r.told + by < 0.0 { 0.0 } else { r.told + by } }
             }
-            .Copy => fx.run(.HandOver(match s.pull() { .Some(p) => pull_text(p, false), .None => "" }))
+            .Copy => fx.run(.Copy(match s.pull() { .Some(p) => pull_text(p, false), .None => "" }))
             .Delete(_) | .Submit | .NextIssue | .PrevIssue | .FindNext | .FindPrev | .ReviewMode => ()
             _ => return false
         }
@@ -277,12 +291,12 @@ pub fn talk_view(s: State, c: Chrome, r: Review, mut v: ui.View<Action>) {
     let kept: Option<Spoken> = if s.talk_box == 0 { .None } else { .Some(std.hot.box_take<Spoken>(s.talk_box)) }
     let set = kept ?? Spoken {}
     if set.number != p.number || set.rev != s.pulls_rev || set.width != inner { set.tries = 0 }
-    if set.tries < 5 {
+    if set.tries == 0 {
         let g = Gauge {}
         let texts: Vec<Vec<Slab>> = []
         texts.push(set_text(p.body, inner, size, mut g, mut v))
         for n in p.notes { texts.push(set_text(n.text, inner, size, mut g, mut v)); for a in n.replies { texts.push(set_text(a.text, inner - 32.0, size, mut g, mut v)) } }
-        set = Spoken { gauge: g, number: p.number, rev: s.pulls_rev, width: inner, tries: set.tries + 1, texts }
+        set = Spoken { gauge: g, number: p.number, rev: s.pulls_rev, width: inner, tries: 1, texts }
     }
     // First only how long it is, because the end may be what is wanted.
     let long: f32 = 0.0
@@ -331,7 +345,7 @@ priv fn lay_talk(s: State, c: Chrome, r: Review, p: Pull, texts: Vec<Vec<Slab>>,
     let bg = s.colors().bg
     let small = ink(12.0, 0)
     // Where a button would be off the top there is none.
-    let hot: fn(mut Vec<Hot>, bool, f32, f32, f32, f32, f32, str, Action) = { mut hots, on, room, x, y, w, h, text, does => if on && y > 0.0 && y < room { hots.push(Hot { x, y, w, h, text: text.clone(), main: false, does: does.clone() }) } }
+    let hot: fn(mut Vec<Hot>, bool, f32, f32, f32, f32, f32, str, Action) = { mut hots, on, room, x, y, w, h, text, does => if on && y + h > 0.0 && y < room { hots.push(Hot { x, y, w, h, text: text.clone(), main: false, does: does.clone() }) } }
     let big = ink(21.0, 3)
     let title = fit(mut v, p.title, w - 240.0, big)
     let tw = v.measure_text(title, big)
@@ -417,14 +431,16 @@ priv fn lay_talk(s: State, c: Chrome, r: Review, p: Pull, texts: Vec<Vec<Slab>>,
         if code > 0.0 {
             if on {
                 outline(mut v, x + 18.0, y, inner_of(w), code - 6.0, bg, c.popup_line, 5.0)
-                write(mut v, x + 28.0, y, inner_of(w) - 20.0, 22.0, fit(mut v, "${n.path}:${n.line}${if n.old_side { "  before" } else { "" }}", inner_of(w) - 20.0, ink(11.5, 1)), c.accent, ink(11.5, 1))
+                write(mut v, x + 28.0, y, inner_of(w) - 72.0, 22.0, fit(mut v, "${n.path}:${n.line}${if n.old_side { "  before" } else { "" }}", inner_of(w) - 72.0, ink(11.5, 1)), c.accent, ink(11.5, 1))
+                write_right(mut v, x + 18.0 + inner_of(w) - 52.0, y, 44.0, 22.0, "Open", c.dim, 11.0)
                 if !n.quoted.is_empty() {
                     rule(mut v, s, x + 18.0, y + 22.0, inner_of(w), 0.5, c.popup_line)
                     let mono = ink(12.0, ui.FACE_MONO)
                     write(mut v, x + 28.0, y + 23.0, inner_of(w), 24.0, fit(mut v, std.text.replace(n.quoted, "\t", "    ").trim(), inner_of(w) - 24.0, mono), if n.old_side { c.error } else { c.text }, mono)
                 }
             }
-            hot(mut hots, on, room, x + 18.0, y, inner_of(w), 22.0, "", .GoNote(n.id))
+            hot(mut hots, on, room, x + 18.0, y, inner_of(w) - 54.0, 22.0, "", .GoNote(n.id))
+            hot(mut hots, on, room, x + 18.0 + inner_of(w) - 52.0, y, 50.0, 22.0, "", .OpenAt { path: s.in_project(n.path), at: Pos { line: n.line.saturating_sub(1), col: 0 } })
             y += code
         }
         y = if on { paint_text(s, c, texts[mine], x + 18.0, y + 2.0, room, mut v) - 2.0 } else { y + body }

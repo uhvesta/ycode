@@ -66,13 +66,22 @@ priv fn unquoted(text: str) -> str {
 
 /// The file that `a/NAME b/NAME` is about, from a `diff --git` line. Of two names it is the last.
 pub fn patched_name(names: str) -> str {
+    if names.starts_with("\"") {
+        let i: u64 = 1
+        while i < names.len() {
+            let b = names.byte(i)
+            i += 1
+            if b == '\\' && i < names.len() { i += 1 } else if b == '"' { break }
+        }
+        if i < names.len() && names.byte(i) == ' ' { return patch_path(names[i + 1..].clone(), true) }
+    }
     let half = names.len() / 2
     // With a blank in the name, only that both are the same tells where one ends.
     if names.len() % 2 == 1 && names.byte(half) == ' ' {
         let name = patch_path(names[half + 1..].clone(), true)
         if patch_path(names[0..half].clone(), true) == name { return name }
     }
-    let from = if names.ends_with("\"") { (try names.rfind(" \"b/")).ok() } else { (try names.rfind(" b/")).ok() }
+    let from = if names.ends_with("\"") { (try names.find(" \"b/")).ok() } else { (try names.find(" b/")).ok() }
     patch_path(match from { .Some(i) => names[i + 1..].clone(), .None => names.clone() }, true)
 }
 
@@ -118,6 +127,7 @@ priv fn read_patch(text: str, lines: bool) -> Vec<FileDiff> {
                 f = out.len() - 1
                 if after.is_empty() { out[f].status = "D" } else if before.is_empty() { out[f].status = "A" }
                 out[f].path = if after.is_empty() { before.clone() } else { move after }
+                before = ""
             }
             .NoNewline { .. } => ()
             .Meta { text: t, .. } => {
@@ -126,6 +136,7 @@ priv fn read_patch(text: str, lines: bool) -> Vec<FileDiff> {
                     // Both names are the same unless `rename` or `---` lines say otherwise.
                     out.push(FileDiff { path: patched_name(line[11..].clone()) })
                     headed = true
+                    before = ""
                 } else if headed {
                     if line.starts_with("new file") { out[f].status = "A" } else if line.starts_with("deleted file") { out[f].status = "D" } else if line.starts_with("rename from ") {
                         out[f].status = "R"
@@ -235,7 +246,8 @@ pub fn whole_before(rows: Vec<DiffRow>, lines: Vec<str>) -> Option<Vec<DiffRow>>
 
 /// A hunk's header with its sides changed over.
 priv fn swapped(text: str) -> str {
-    let words = text.split(" ")
-    if words.len() < 4 { return text.clone() }
+    let words: Vec<str> = []
+    for w in text.split(" ") { if !w.is_empty() { words.push(w.clone()) } }
+    if words.len() < 4 || !words[1].is_char_boundary(1) || !words[2].is_char_boundary(1) { return text.clone() }
     "@@ -${words[2][1..].clone()} +${words[1][1..].clone()} @@"
 }

@@ -35,7 +35,7 @@ pub fn State.cards(s: State) -> Vec<Card> {
     let out: Vec<Card> = []
     if s.active >= s.docs.len() || (s.remarks.is_empty() && s.draft is .None) { return out }
     let path = s.docs[s.active].path.clone()
-    let last = s.docs[s.active].buffer.lines.len() - 1
+    let last = s.docs[s.active].buffer.lines.len().saturating_sub(1)
     let w = s.card_width()
     let lh = s.line_height()
     for i in 0..s.remarks.len() {
@@ -62,7 +62,7 @@ pub fn start_remark(mut s: State) {
     if s.docs[d].page is .Some(p) {
         let .Some((a, _)) = p.picked() else { return }
         let (top, foot) = page_lines(s, p)
-        line = lesser(foot, s.docs[d].buffer.lines.len() - 1)
+        line = lesser(foot, s.docs[d].buffer.lines.len().saturating_sub(1))
         count = line.saturating_sub(top) + 1
         quote = s.page_text().trim_end().clone()
         col = a.1
@@ -164,7 +164,7 @@ pub fn State.remarks_text(s: State, about: Vec<str>) -> str {
     let out = std.text.Builder.new()
     for i in s.remark_order() {
         let r = s.remarks[i].clone()
-        let from = r.line + 2 - r.count
+        let from = (r.line + 1).saturating_sub(r.count) + 1
         out.push_str("${if out.len() > 0 { "\n" } else { "" }}**${s.relative(r.path)}:${if r.count > 1 { "$from-${r.line + 1}" } else { "${r.line + 1}" }}**\n\n")
         let quoted = about[i].clone()
         if !quoted.is_empty() { out.push_str("```\n$quoted\n```\n\n") }
@@ -182,7 +182,7 @@ pub fn Driver.hand_remarks(mut d: Driver) needs { ts.Sys, std.sys.Fs, std.sys.Cl
         let lines = d.lines_of(r.path)
         let n = lines.len()
         let some: Vec<str> = []
-        for i in lesser(r.line + 1 - r.count, n)..lesser(r.line + 1, n) { some.push(lines[i].clone()) }
+        for i in lesser((r.line + 1).saturating_sub(r.count), n)..lesser(r.line + 1, n) { some.push(lines[i].clone()) }
         about.push(std.text.join(some, "\n"))
     }
     d.perform(.HandOver(d.store.state.remarks_text(about)))
@@ -243,10 +243,13 @@ pub fn Driver.recall_remarks(mut d: Driver) needs { std.sys.Env, std.sys.Fs } {
 
 pub fn Driver.keep_remarks(d: Driver) needs { std.sys.Env, std.sys.Fs } {
     let path = remarks_file(d.store.state.root)
+    let lock = "$path.lock"
     let has_draft = match d.store.state.draft { .Some(dr) => !dr.on.text.trim().is_empty(), .None => false }
     if d.store.state.remarks.is_empty() && !has_draft { let _ = try std.sys.Fs.remove(path); return }
     let _ = try std.sys.Fs.make_dir_all("${door_folder()}/comments")
-    let _ = try std.sys.write_text(path, remarks_json(d.store.state))
+    let locked = (try std.sys.Fs.create_dir_mode(lock, 0o700)).is_ok()
+    let _ = try std.sys.Fs.write_atomic(path, std.bytes.of_str(remarks_json(d.store.state)))
+    if locked { let _ = try std.sys.Fs.remove(lock) }
 }
 
 // ---- Drawing
@@ -263,7 +266,7 @@ pub fn paint_card(s: State, c: Chrome, which: Option<u64>, x: f32, y: f32, w: f3
         fill(mut v, x, y + 10.0, 3.0, h - 20.0, if r.by.is_empty() { c.accent } else { c.agent }, 1.5)
         let ww = v.measure_text(who, ink(11.5, 2))
         write(mut v, x + 14.0, y + 8.0, ww + 4.0, 18.0, who, c.text, ink(11.5, 2))
-        let place = if r.count > 1 { "Lines ${r.line + 2 - r.count} to ${r.line + 1}" } else { "Line ${r.line + 1}" }
+        let place = if r.count > 1 { "Lines ${(r.line + 1).saturating_sub(r.count) + 1} to ${r.line + 1}" } else { "Line ${r.line + 1}" }
         write(mut v, x + 22.0 + ww, y + 8.0, 200.0, 18.0, place, c.dim, ink(11.0, 0))
         if !r.quote.is_empty() {
             let from = x + 30.0 + ww + v.measure_text(place, ink(11.0, 0))
@@ -288,19 +291,25 @@ pub fn paint_card(s: State, c: Chrome, which: Option<u64>, x: f32, y: f32, w: f3
 pub fn card_buttons(s: State, c: Chrome, which: Option<u64>, x: f32, y: f32, w: f32, room: f32, mut v: ui.View<Action>) {
     let text = match which { .Some(i) => s.remarks[i].text.clone(), .None => match s.draft { .Some(d) => d.on.text.clone(), .None => return } }
     let h = card_height(text, w, which is .None)
-    if y < 0.0 || y > room { return }
+    if y + h < 0.0 || y > room { return }
     match which {
         .Some(i) => {
-            v.row("card$i", ui.Box { w: .Fill, h: .Fill, gap: 2.0, pad: ui.Insets { left: x + w - 56.0, top: y + 7.0 } }) { mut v =>
-                icon_button(mut v, "edit", .Pencil, 12.0, 24.0, 20.0, c.dim, c.hover, "Edit Comment", .EditRemark(i))
-                icon_button(mut v, "x", .Close, 9.0, 24.0, 20.0, c.dim, c.hover, "Delete Comment", .DropRemark(i))
+            if y + 7.0 > 0.0 {
+                v.row("card$i", ui.Box { w: .Fill, h: .Fill, gap: 2.0, pad: ui.Insets { left: x + w - 56.0, top: y + 7.0 } }) { mut v =>
+                    icon_button(mut v, "edit", .Pencil, 12.0, 24.0, 20.0, c.dim, c.hover, "Edit Comment", .EditRemark(i))
+                    icon_button(mut v, "x", .Close, 9.0, 24.0, 20.0, c.dim, c.hover, "Delete Comment", .DropRemark(i))
+                }
             }
         }
         .None => {
             // The card itself takes the keys back.
-            v.col("back", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y } }) { mut v =>
-                v.row("words", ui.Box { w: fixed(w), h: fixed(h - 44.0) }) { mut v => v.spacer("pad", fixed(1.0), .Fill) }
-                v.on_click(.ToRemark)
+            if y + h - 44.0 > 0.0 {
+                let top = greater_f(y, 0.0)
+                let body_h = y + h - 44.0 - top
+                v.col("back", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top } }) { mut v =>
+                    v.row("words", ui.Box { w: fixed(w), h: fixed(body_h) }) { mut v => v.spacer("pad", fixed(1.0), .Fill) }
+                    v.on_click(.ToRemark)
+                }
             }
             let end = y + h - 38.0
             if end > 0.0 {

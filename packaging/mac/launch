@@ -25,7 +25,18 @@ fi
 
 # macOS gives an app a bare PATH; language servers and build tools are on the shell's.
 if [ "$PWD" = / ]; then
-  path=$("${SHELL:-/bin/zsh}" -lic 'printf "\n%s\n" "$PATH"' 2>/dev/null </dev/null | tail -n 1)
+  sh_probe=${SHELL:-/bin/zsh}
+  case $(basename "$sh_probe") in
+    sh|bash|zsh|ksh|dash|ash)
+      path=$(perl -e 'alarm 5; exec @ARGV' "$sh_probe" -lic 'printf "\n%s\n" "$PATH"' 2>/dev/null </dev/null | tail -n 1)
+      ;;
+    fish)
+      path=$(perl -e 'alarm 5; exec @ARGV' "$sh_probe" -lic 'printf "\n"; string join : $PATH; printf "\n"' 2>/dev/null </dev/null | tail -n 1)
+      ;;
+    *)
+      path=$(perl -e 'alarm 5; exec @ARGV' /bin/zsh -lic 'printf "\n%s\n" "$PATH"' 2>/dev/null </dev/null | tail -n 1)
+      ;;
+  esac
   case $path in */*) export PATH="$path" ;; esac
 fi
 
@@ -33,11 +44,14 @@ folder=
 if [ "$#" -eq 0 ]; then folder=$(cat "$last" 2>/dev/null); fi
 if [ "${1:-}" = --choose ] || { [ "$#" -eq 0 ] && [ ! -d "$folder" ]; }; then
   folder=$(osascript -e 'POSIX path of (choose folder with prompt "Choose a project to open in ycode")' 2>/dev/null) || exit 0
-  folder=${folder%/}
+  if [ "$folder" != / ]; then folder=${folder%/}; fi
   set --
 fi
 if [ "$#" -eq 0 ]; then set -- "$folder"; fi
 if [ -d "$1" ]; then
-  mkdir -p "$(dirname "$last")" && (cd "$1" && pwd) > "$last"
+  if mkdir -p "$(dirname "$last")"; then
+    tmp="$last.$$"
+    if (cd "$1" && pwd) > "$tmp"; then mv -f "$tmp" "$last"; else rm -f "$tmp"; fi
+  fi
 fi
 exec "$contents/MacOS/ycode-bin" --foreground "$@"

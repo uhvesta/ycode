@@ -8,13 +8,15 @@ priv const MOST_SELECTION_BYTES: u64 = 16_384
 /// Directory where editors publish their live selection state files.
 pub fn ide_selection_dir() -> str needs { std.sys.Env } {
     if std.sys.Env.var("XDG_STATE_HOME") is .Some(dir) && !dir.is_empty() { return "$dir/ide-selection" }
-    let home = std.sys.Env.var("HOME") ?? "/tmp"
-    "$home/.local/state/ide-selection"
+    if std.sys.Env.var("HOME") is .Some(home) && !home.is_empty() { return "$home/.local/state/ide-selection" }
+    ""
 }
 
 /// This ycode process's selection state file path.
 pub fn ide_selection_path() -> str needs { std.sys.Env, std.sys.Process } {
-    "${ide_selection_dir()}/ycode-${std.sys.Process.pid()}.json"
+    let dir = ide_selection_dir()
+    if dir.is_empty() { return "" }
+    "$dir/ycode-${std.sys.Process.pid()}.json"
 }
 
 /// Truncates `text` to at most `max_bytes` on a valid UTF-8 character boundary.
@@ -51,17 +53,29 @@ pub fn selection_snapshot(s: State, far_folder: str, pid: u64, updated_ms: u64) 
 
 /// Publishes the current selection to disk when it has changed since the last write.
 pub fn Driver.publish_selection(mut d: Driver) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
-    let (key, json) = selection_snapshot(d.store.state, d.far, std.sys.Process.pid().to_u64(), wall_ms())
-    if key == d.sel_key { return }
+    let s = d.store.state
+    let host = s.far_host
+    let root = if !host.is_empty() && !s.far_root.is_empty() { s.far_root } else { s.root }
+    let fast_key = if s.doc() is .Some(doc) && doc.buffer.has_selection() {
+        let (from, to) = doc.buffer.range()
+        "$host\t$root\t${doc.path}\t${doc.buffer.rev}\t${from.line}:${from.col}-${to.line}:${to.col}"
+    } else {
+        "none\t$host\t$root"
+    }
+    if fast_key == d.sel_key { return }
     // Avoid creating a file before any selection has ever been made.
-    if d.sel_key.is_empty() && key.starts_with("none\t") { d.sel_key = key; return }
-    d.sel_key = key
+    if d.sel_key.is_empty() && fast_key.starts_with("none\t") { d.sel_key = fast_key; return }
+    d.sel_key = fast_key
     let dir = ide_selection_dir()
+    if dir.is_empty() { return }
+    let (_, json) = selection_snapshot(s, d.far, std.sys.Process.pid().to_u64(), wall_ms())
     make_folders(dir)
     let _ = try std.sys.Fs.write_atomic(ide_selection_path(), std.bytes.of_str(json))
 }
 
 /// Removes this process's selection file when exiting.
 pub fn Driver.clear_selection_file(d: Driver) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    let _ = try std.sys.Fs.remove(ide_selection_path())
+    let path = ide_selection_path()
+    if path.is_empty() { return }
+    let _ = try std.sys.Fs.remove(path)
 }

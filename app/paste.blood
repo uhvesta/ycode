@@ -48,10 +48,13 @@ pub fn looks_like_copied_image_names(text: str) -> bool {
 pub fn parse_uri_list(list: str) -> Vec<str> {
     let out: Vec<str> = []
     for line in list.split("\n") {
-        let t = line.trim()
+        let t = if line.ends_with("\r") { line[0..line.len() - 1] } else { line }
+        if t.is_empty() || t.starts_with("#") { continue }
         if t.starts_with("file://") {
+            let rest = t[7..]
+            if rest.starts_with("localhost/") { rest = rest[9..] }
             let path = ""
-            std.enc.push_percent_decode_lossy(mut path, t[7..])
+            std.enc.push_percent_decode_lossy(mut path, rest)
             if !path.is_empty() { out.push(path) }
         }
     }
@@ -74,9 +77,8 @@ priv fn plain_paste_path(path: str) -> bool {
 pub fn format_paste_paths(paths: Vec<str>) -> str {
     let parts: Vec<str> = []
     for p in paths {
-        let t = p.trim()
-        if t.is_empty() { continue }
-        if plain_paste_path(t) { parts.push(t.clone()) } else { parts.push(shell_quoted(t)) }
+        if p.is_empty() { continue }
+        if plain_paste_path(p) { parts.push(p.clone()) } else { parts.push(shell_quoted(p)) }
     }
     std.text.join(parts, " ")
 }
@@ -97,7 +99,7 @@ priv const MAC_CLIPBOARD_SCRIPT: [str; 20] = [
     "  if (!files.isNil() && files.count > 0) {"
     "    const all = [];"
     "    for (let i = 0; i < files.count; i++) all.push(ObjC.unwrap(files.objectAtIndex(i).path));"
-    "    return all.join(\"\\n\");"
+    "    return all.join(\"\\0\");"
     "  }"
     "  let data = board.dataForType(\"public.png\");"
     "  if (data.isNil()) {"
@@ -110,13 +112,18 @@ priv const MAC_CLIPBOARD_SCRIPT: [str; 20] = [
     "}"
 ]
 
-priv fn run_capture(args: Vec<str>) -> Option<std.bytes.Bytes> needs { std.sys.Process } {
+priv fn run_capture(args: Vec<str>, limit: u64) -> Option<std.bytes.Bytes> needs { std.sys.Process } {
     let cmd = std.sys.argv_command(args)
     match try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true }) {
         .Err(_) => .None
         .Ok(child) => {
             let said = std.bytes.Bytes.new()
-            while (try child.read_stdout_some(mut said)) is .Ok(n) && n > 0 {}
+            while (try child.read_stdout_some(mut said)) is .Ok(n) && n > 0 {
+                if said.len() > limit {
+                    std.sys.IoChild.abort(move child)
+                    return .None
+                }
+            }
             let done = try std.sys.IoChild.close_exit(move child)
             if done is .Ok(.Code { code: 0 }) && !said.is_empty() { .Some(said) } else { .None }
         }
@@ -124,25 +131,28 @@ priv fn run_capture(args: Vec<str>) -> Option<std.bytes.Bytes> needs { std.sys.P
 }
 
 priv fn linux_clipboard_type(kind: str) -> Option<std.bytes.Bytes> needs { std.sys.Process } {
-    if run_capture(["wl-paste", "-n", "-t", kind.clone()]) is .Some(b) { return .Some(b) }
-    run_capture(["xclip", "-selection", "clipboard", "-t", kind.clone(), "-o"])
+    if run_capture(["wl-paste", "-n", "-t", kind.clone()], MOST_PASTE) is .Some(b) { return .Some(b) }
+    run_capture(["xclip", "-selection", "clipboard", "-t", kind.clone(), "-o"], MOST_PASTE)
 }
 
-/// Reads copied file paths or image data from the OS clipboard, writing raw image data to a temp PNG.
+/// Reads copied file paths or image data from the OS clipboard, writing raw image data to a temp image.
 pub fn clipboard_files() -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let now_ms = (std.sys.Clock.wall().ns / 1_000_000).to_u64()
+    let mono = std.sys.Clock.now()
     let tmp = std.sys.Env.var("TMPDIR") ?? "/tmp"
-    let dir = if tmp.ends_with("/") { tmp[0..tmp.len() - 1].clone() } else { tmp }
-    let to = "$dir/ycode-paste-$now_ms.png"
+    let base = if tmp.ends_with("/") { tmp[0..tmp.len() - 1].clone() } else { tmp }
+    let priv_dir = "$base/ycode-paste-$now_ms-$mono"
+    if (try std.sys.Fs.create_dir_mode(priv_dir, 0o700)) is .Err(_) { return [] }
+    let to = "$priv_dir/paste.png"
     if std.os.macos() {
         let script: Vec<str> = []
         for l in MAC_CLIPBOARD_SCRIPT { script.push(l.clone()) }
-        let .Some(said) = run_capture(["osascript", "-l", "JavaScript", "-e", std.text.join(script, "\n"), to]) else { return [] }
-        let text = std.text.from_utf8_lossy(said.view_of())
+        let .Some(said) = run_capture(["osascript", "-l", "JavaScript", "-e", std.text.join(script, "\n"), to], MOST_PASTE) else { return [] }
+        let raw = std.text.from_utf8_lossy(said.view_of())
+        let text = if raw.ends_with("\r\n") { raw[0..raw.len() - 2].clone() } else if raw.ends_with("\n") { raw[0..raw.len() - 1].clone() } else { raw }
         let out: Vec<str> = []
-        for line in text.split("\n") {
-            let t = line.trim()
-            if !t.is_empty() { out.push(t.clone()) }
+        for part in text.split("\0") {
+            if !part.is_empty() { out.push(part.clone()) }
         }
         return out
     }
@@ -150,9 +160,21 @@ pub fn clipboard_files() -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Pr
         let all = parse_uri_list(std.text.from_utf8_lossy(b.view_of()))
         if !all.is_empty() { return all }
     }
-    let .Some(picture) = linux_clipboard_type("image/png") else { return [] }
-    if !picture.view_of().starts_with(b"\x89PNG") { return [] }
-    if (try std.sys.Fs.write_atomic(to, picture.view_of())).is_ok() { [to] } else { [] }
+    if linux_clipboard_type("image/png") is .Some(picture) && picture.view_of().starts_with(b"\x89PNG") {
+        return if (try std.sys.Fs.write_atomic(to, picture.view_of())).is_ok() { [to] } else { [] }
+    }
+    if linux_clipboard_type("image/jpeg") is .Some(picture) && picture.view_of().starts_with(b"\xff\xd8\xff") {
+        let jpg = "$priv_dir/paste.jpg"
+        return if (try std.sys.Fs.write_atomic(jpg, picture.view_of())).is_ok() { [jpg] } else { [] }
+    }
+    if linux_clipboard_type("image/webp") is .Some(picture) {
+        let v = picture.view_of()
+        if v.len >= 12 && v.starts_with(b"RIFF") && v[8..12] == b"WEBP" {
+            let webp = "$priv_dir/paste.webp"
+            return if (try std.sys.Fs.write_atomic(webp, v)).is_ok() { [webp] } else { [] }
+        }
+    }
+    []
 }
 
 /// Resolves image file paths from the clipboard when pasting into a terminal.

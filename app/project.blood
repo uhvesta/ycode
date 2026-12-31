@@ -96,6 +96,7 @@ pub fn same_folders(root: str, entries: Vec<Entry>, mut folders: Vec<(str, i64)>
         }
         for e in listing(dir) {
             while k < entries.len() && entries[k].depth > depth { k += 1 }
+            if k >= entries.len() && entries.len() >= MOST_ENTRIES { break }
             if k >= entries.len() || entries[k].depth < depth || entries[k].name != e.name || entries[k].is_dir != (e.kind is .Dir) { same = false; break }
             k += 1
         }
@@ -149,6 +150,39 @@ pub fn repository_of(root: str) -> str needs { std.sys.Fs } {
 /// What [[parse_status]] and [[parse_status_ignored]] read.
 pub const STATUS_ARGS: [str; 9] = ["-c", "core.quotepath=off", "status", "--porcelain=v2", "--branch", "--no-renames", "-uall", "--ignored=matching", "."]
 
+/// Unquotes a git C-quoted path (when surrounded by `"..."`).
+priv fn unquote_git_path(s: str) -> str {
+    if s.len() < 2 || s.byte(0) != '"' || s.byte(s.len() - 1) != '"' { return s.clone() }
+    let out = std.bytes.Bytes.with_capacity(s.len() - 2)
+    let i: u64 = 1
+    let end = s.len() - 1
+    while i < end {
+        let b = s.byte(i)
+        if b == '\\' && i + 1 < end {
+            i += 1
+            let esc = s.byte(i)
+            if esc == 'n' { out.push_byte('\n'); i += 1 }
+            else if esc == 't' { out.push_byte('\t'); i += 1 }
+            else if esc == 'r' { out.push_byte('\r'); i += 1 }
+            else if esc == '\\' { out.push_byte('\\'); i += 1 }
+            else if esc == '"' { out.push_byte('"'); i += 1 }
+            else if esc >= '0' && esc <= '7' && i + 2 < end {
+                let b1 = s.byte(i + 1)
+                let b2 = s.byte(i + 2)
+                if b1 >= '0' && b1 <= '7' && b2 >= '0' && b2 <= '7' {
+                    let val: u8 = ((esc - '0') * 64 + (b1 - '0') * 8 + (b2 - '0'))
+                    out.push_byte(val)
+                    i += 3
+                } else { out.push_byte(esc); i += 1 }
+            } else { out.push_byte(esc); i += 1 }
+        } else {
+            out.push_byte(b)
+            i += 1
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
 /// The commit checked out, the files that differ from it, and the gitignored paths.
 /// Ignored directories end with `/`. `top` is the repository's folder.
 pub fn parse_status_ignored(top: str, text: str) -> (str, Vec<FileChange>, Vec<str>) {
@@ -158,11 +192,11 @@ pub fn parse_status_ignored(top: str, text: str) -> (str, Vec<FileChange>, Vec<s
     for line in text.split("\n") {
         if line.starts_with("# branch.oid ") { head = line[13..].clone(); continue }
         if line.starts_with("! ") {
-            if line.len() > 2 { ignored.push("$top/${line[2..]}") }
+            if line.len() > 2 { ignored.push("$top/${unquote_git_path(line[2..].clone())}") }
             continue
         }
         if line.starts_with("!! ") {
-            if line.len() > 3 { ignored.push("$top/${line[3..]}") }
+            if line.len() > 3 { ignored.push("$top/${unquote_git_path(line[3..].clone())}") }
             continue
         }
         // The path follows a fixed number of fields: `1 .M N... 100644 100644 100644 hash hash path`.
@@ -171,7 +205,7 @@ pub fn parse_status_ignored(top: str, text: str) -> (str, Vec<FileChange>, Vec<s
         for _ in 0..skip { at = match (try line.find_from(" ", at)).ok() { .Some(i) => i + 1, .None => line.len() } }
         if at >= line.len() { continue }
         let status = if skip == 1 { "?" } else if line.byte(2) != '.' { line[2..3].clone() } else { line[3..4].clone() }
-        out.push(FileChange { path: "$top/${line[at..]}", status })
+        out.push(FileChange { path: "$top/${unquote_git_path(line[at..].clone())}", status })
     }
     (head, out, ignored)
 }
@@ -412,8 +446,15 @@ pub fn Hunt.new(needle: str) -> Hunt {
 /// Scans `data` for occurrences of `needle` (exact or ASCII case-insensitive) without allocating
 /// a lowercased copy or splitting non-matching lines.
 pub fn hunt_bytes(data: [u8], needle: [u8], exact: bool, path: str, mut hits: Vec<Hit>) {
-    let skip = make_skip(needle, exact)
-    hunt_bytes_fast(data, needle, exact, skip, true, path, mut hits)
+    if exact {
+        let skip = make_skip(needle, true)
+        hunt_bytes_fast(data, needle, true, skip, true, path, mut hits)
+    } else {
+        let low = std.bytes.Bytes.with_capacity(needle.len())
+        for b in needle { low.push_byte(if b >= 'A' && b <= 'Z' { b + 32 } else { b }) }
+        let skip = make_skip(low.view_of(), false)
+        hunt_bytes_fast(data, low.view_of(), false, skip, true, path, mut hits)
+    }
 }
 
 priv fn has_nul(data: [u8]) -> bool {

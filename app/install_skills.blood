@@ -65,7 +65,7 @@ ycode pr resolve N ID
 
 priv const SKILL_COMMENTS: str = r#"---
 name: ycode-comments
-description: Add, list, reply to, and resolve inline code comments in ycode outside of a PR via `ycode comments`. Use when the user asks to leave notes on code in ycode or read comments they left in the editor.
+description: Add, list, and resolve inline code comments in ycode outside of a PR via `ycode comments`. Use when the user asks to leave notes on code in ycode or read comments they left in the editor.
 ---
 
 # Inline Code Comments in `ycode`
@@ -74,7 +74,8 @@ Use `ycode comments` to exchange line-anchored notes directly in the user's `yco
 
 ```sh
 ycode comments add path/to/file.rs:42 "Why this invariant matters" --by agent
-ycode comments list --json
+ycode comments list
+ycode comments resolve path/to/file.rs:42
 ycode comments help
 ```
 "#
@@ -127,7 +128,7 @@ priv fn write_file_ensured(path: str, content: str) needs { std.sys.Fs } fails {
     if (try path.rfind("/")).ok() is .Some(at) && at > 0 {
         ensure_dir_all(path[0..at].clone())
     }
-    if (try std.sys.write_text(path, content)) is .Err(_) {
+    if (try std.sys.Fs.write_atomic(path, std.bytes.of_str(content))) is .Err(_) {
         fail Lost.Because("can't write $path")
     }
 }
@@ -175,6 +176,23 @@ pub fn ycode_json_upsert_nested(raw: str, top_key: str, entry_key: str, entry_js
     "{${std.text.join(top_parts, ",")}}\n"
 }
 
+priv fn ycode_json_upsert_nested_checked(path: str, raw: str, top_key: str, entry_key: str, entry_json: str) -> str fails { Lost } {
+    let parsed = (try std.json.Value.parse(raw)).ok() ?? .Null
+    if !parsed.is_object() {
+        fail Lost.Because("invalid JSON in $path; refusing to overwrite")
+    }
+    ycode_json_upsert_nested(raw, top_key, entry_key, entry_json)
+}
+
+test "ycode_json_upsert_nested_checked refuses invalid JSON" {
+    let bad = (try ycode_json_upsert_nested_checked("/tmp/x.json", "{broken", "plugins", "ycode@local", "true"))
+    assert bad is .Err(_)
+    let arr = (try ycode_json_upsert_nested_checked("/tmp/x.json", "[]", "plugins", "ycode@local", "true"))
+    assert arr is .Err(_)
+    let ok = (try ycode_json_upsert_nested_checked("/tmp/x.json", "{\"plugins\":{}}", "plugins", "ycode@local", "true"))
+    assert ok is .Ok(s) && s.contains("\"ycode@local\":true")
+}
+
 priv fn install_antigravity(home: str) -> str needs { std.sys.Fs } fails { Lost } {
     let dir = "$home/.gemini/config/plugins/ycode"
     write_file_ensured("$dir/plugin.json", YCODE_PLUGIN_JSON)?
@@ -215,12 +233,28 @@ priv fn install_claude(home: str) -> str needs { std.sys.Fs } fails { Lost } {
     write_file_ensured("$dir/hooks/hooks.json", CLAUDE_HOOKS)?
     write_file_ensured("$dir/.mcp.json", CLAUDE_MCP)?
     let reg_path = "$home/.claude/plugins/installed_plugins.json"
-    let reg_raw = (try std.sys.Fs.read_text(reg_path)).ok() ?? "{\"version\":2,\"plugins\":{}}"
+    let reg_raw = if (try std.sys.Fs.exists(reg_path)).ok() ?? false {
+        let got: Option<str> = try std.sys.Fs.read_text(reg_path)
+        match got {
+            .Some(t) => t
+            .None => fail Lost.Because("can't read $reg_path")
+        }
+    } else {
+        "{\"version\":2,\"plugins\":{}}"
+    }
     let reg_entry = "[{\"scope\":\"user\",\"installPath\":${quote(dir)},\"version\":\"1.0.0\"}]"
-    write_file_ensured(reg_path, ycode_json_upsert_nested(reg_raw, "plugins", "ycode@local", reg_entry))?
+    write_file_ensured(reg_path, ycode_json_upsert_nested_checked(reg_path, reg_raw, "plugins", "ycode@local", reg_entry)?)?
     let set_path = "$home/.claude/settings.json"
-    let set_raw = (try std.sys.Fs.read_text(set_path)).ok() ?? "{}"
-    write_file_ensured(set_path, ycode_json_upsert_nested(set_raw, "enabledPlugins", "ycode@local", "true"))?
+    let set_raw = if (try std.sys.Fs.exists(set_path)).ok() ?? false {
+        let got: Option<str> = try std.sys.Fs.read_text(set_path)
+        match got {
+            .Some(t) => t
+            .None => fail Lost.Because("can't read $set_path")
+        }
+    } else {
+        "{}"
+    }
+    write_file_ensured(set_path, ycode_json_upsert_nested_checked(set_path, set_raw, "enabledPlugins", "ycode@local", "true")?)?
     dir
 }
 
@@ -267,16 +301,26 @@ pub fn install_skills_for(home: str, targets: Vec<str>) -> Vec<(str, str)> needs
 pub fn install_skills_command(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let home = std.sys.Env.var("HOME") ?? ""
     let only = ""
+    let has_only = false
     let i: u64 = 0
     while i < args.len() {
         let a = args[i].clone()
         if a == "-h" || a == "--help" || a == "help" {
             let _ = try std.sys.Stdio.write_out(std.bytes.of_str(INSTALL_SKILLS_HELP))
             return 0
-        } else if a == "--only" && i + 1 < args.len() {
+        } else if a == "--only" {
+            if i + 1 >= args.len() {
+                say("missing value for '--only'; see `ycode install-skills --help`")
+                return 2
+            }
             only = args[i + 1].clone()
+            has_only = true
             i += 1
-        } else if a == "--home" && i + 1 < args.len() {
+        } else if a == "--home" {
+            if i + 1 >= args.len() {
+                say("missing value for '--home'; see `ycode install-skills --help`")
+                return 2
+            }
             home = args[i + 1].clone()
             i += 1
         } else {
@@ -286,13 +330,17 @@ pub fn install_skills_command(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys
         i += 1
     }
     if home.is_empty() { say("HOME is not set; pass --home DIR"); return 2 }
-    let targets: Vec<str> = if only.is_empty() {
+    let targets: Vec<str> = if !has_only {
         ["claude", "codex", "antigravity", "copilot", "bloodcode"]
     } else {
         let list: Vec<str> = []
         for part in std.text.split(only, ",") {
             let p = part.trim().clone()
             if !p.is_empty() { list.push(p) }
+        }
+        if list.is_empty() {
+            say("no targets specified for --only; see `ycode install-skills --help`")
+            return 2
         }
         list
     }

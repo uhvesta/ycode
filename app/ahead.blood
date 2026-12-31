@@ -48,6 +48,8 @@ pub fn Ahead.typed(mut a: Ahead, pane: ui.terminal.PaneState, bytes: [u8], now: 
     let term = pane.term
     if a.closed { return }
     let c = term.cursor()
+    if c.row >= term.rows() || c.col >= term.cols() { a.stop(); return }
+    if !a.keys.is_empty() && (a.row >= term.rows() || a.col >= term.cols() || a.ends() >= term.cols()) { a.stop() }
     for b in bytes {
         let at = a.ends()
         if a.keys.is_empty() {
@@ -73,6 +75,7 @@ pub fn Ahead.typed(mut a: Ahead, pane: ui.terminal.PaneState, bytes: [u8], now: 
 pub fn Ahead.heard(mut a: Ahead, pane: ui.terminal.PaneState, now: u64) {
     let term = pane.term
     if a.keys.is_empty() { return }
+    if a.row >= term.rows() || a.col >= term.cols() { a.stop(); return }
     let c = term.cursor()
     let line: Vec<u32> = []
     let col = a.col
@@ -81,8 +84,8 @@ pub fn Ahead.heard(mut a: Ahead, pane: ui.terminal.PaneState, now: u64) {
     let wrote = false
     for k in 0..a.keys.len() {
         let ch = a.keys[k].ch
-        if ch == 0 { col -= 1; let _ = try line.pop() } else { line.push(ch); col += 1 }
-        if c.row != a.row || c.col != col { continue }
+        if ch == 0 { if col == 0 { a.stop(); return }; col -= 1; let _ = try line.pop() } else { line.push(ch); col += 1 }
+        if c.row != a.row || c.col != col || col < line.len() || col > term.cols() { continue }
         let same = true
         for j in 0..line.len() { if term.cell(a.row, col - line.len() + j).codepoint() != line[j] { same = false; break } }
         if !same { continue }
@@ -127,32 +130,52 @@ priv fn Ahead.span(a: Ahead) -> (u64, u64) {
 priv fn Ahead.lay(mut a: Ahead, pane: ui.terminal.PaneState) {
     let term = pane.term
     if !a.shows() { a.strip = .None; return }
+    if a.row >= term.rows() { a.stop(); return }
     let (low, high) = a.span()
+    if high > term.cols() || low > a.col { a.stop(); return }
     let row: Vec<u32> = []
     for i in low..high { row.push(if i < a.col { term.cell(a.row, i).codepoint() } else { 32 }) }
     let col = a.col - low
     for k in a.keys { if k.ch == 0 { col -= 1; row[col] = 32 } else { row[col] = k.ch; col += 1 } }
     let text = std.bytes.Bytes.new()
-    text.push_str("\x1b[H")
-    for ch in row { text.push_byte(if ch >= 32 && ch < 127 { ch.to_u8() } else { 32 }) }
+    text.push_str("\x1b[H\x1b[2K")
+    for ch in row {
+        if ch >= 32 && ch < 127 { text.push_byte(ch.to_u8()) } else if ch >= 127 { text.push_str(std.text.from_scalar(ch)) } else { text.push_byte(32) }
+    }
     text.push_str("\x1b[1;${col + 1}H")
     let told: Vec<ui.terminal.PaneAction> = []
-    let p = ui.terminal.PaneState.with_scrollback(1, high - low + 1, .Dark, 0, ui.terminal.HostPlatform.current())
-    p.cursor_blink_enabled = false
-    if a.look is .Some((theme, dark)) { p.set_custom_theme(theme.clone(), if dark { .Dark } else { .Light }) }
-    p.set_metrics(ui.terminal.CellMetrics { pad_x: 0.0, pad_y: 0.0, ..pane.metrics }, pane.font_size_pt)
-    p.feed(text.view_of(), 0, mut told)
-    a.strip = .Some(p)
+    let need = high - low + 1
+    let reuse = match a.strip { .Some(p) => p.term.cols() >= need, .None => false }
+    if !reuse {
+        let p = ui.terminal.PaneState.with_scrollback(1, need, .Dark, 0, ui.terminal.HostPlatform.current())
+        p.cursor_blink_enabled = false
+        if a.look is .Some((theme, dark)) { p.set_custom_theme(theme.clone(), if dark { .Dark } else { .Light }) }
+        p.set_metrics(ui.terminal.CellMetrics { pad_x: 0.0, pad_y: 0.0, ..pane.metrics }, pane.font_size_pt)
+        p.feed(text.view_of(), 0, mut told)
+        a.strip = .Some(p)
+    } else {
+        match move a.strip {
+            .Some(p) => {
+                p.set_metrics(ui.terminal.CellMetrics { pad_x: 0.0, pad_y: 0.0, ..pane.metrics }, pane.font_size_pt)
+                p.feed(text.view_of(), 0, mut told)
+                a.strip = .Some(p)
+            }
+            .None => a.strip = .None
+        }
+    }
 }
 
 priv fn is_bare(term: vt.Terminal, row: u64, col: u64) -> bool {
-    if col >= term.cols() { return false }
+    if row >= term.rows() || col >= term.cols() { return false }
     let ch = term.cell(row, col).codepoint()
     ch == 0 || ch == 32
 }
 
 /// Whether what is there is in another colour than usual, as shells show what they would complete.
-priv fn is_faint(term: vt.Terminal, row: u64, col: u64) -> bool { !term.style_at(row, col).is_default() }
+priv fn is_faint(term: vt.Terminal, row: u64, col: u64) -> bool {
+    if row >= term.rows() || col >= term.cols() { return false }
+    !term.style_at(row, col).is_default()
+}
 
 /// Draws what was typed ahead over the terminal, which fills the current view.
 pub fn draw_ahead(a: Ahead, pane: ui.terminal.PaneState, mut v: ui.View<Action>) {

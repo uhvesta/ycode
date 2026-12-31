@@ -28,7 +28,7 @@ pub const QUERIES: [(str, str); 16] = [
 (call function: (identifier) @func)
 (call function: (attribute attribute: (identifier) @func))
 ((call function: (identifier) @func.builtin) (#any-of? @func.builtin "load" "glob" "select" "package" "exports_files" "rule" "attr" "provider" "aspect" "depset" "struct" "module" "bazel_dep" "use_extension" "use_repo" "register_toolchains" "len" "range" "enumerate" "zip" "fail" "print" "dict" "list" "str" "sorted" "archive_override" "git_override" "workspace"))
-((identifier) @type.builtin (#any-of? @type.builtin "attr" "ctx" "native" "DefaultInfo" "OutputGroupInfo" "RunEnvironmentInfo" "PyInfo" "CcInfo" "JavaInfo"))
+((identifier) @type.builtin (#any-of? @type.builtin "attr" "ctx" "native"))
 ((identifier) @type (#match? @type "^[A-Z][A-Za-z0-9]*Info$"))
 ((identifier) @type.builtin (#any-of? @type.builtin "DefaultInfo" "OutputGroupInfo" "RunEnvironmentInfo" "PyInfo" "CcInfo" "JavaInfo"))
 (parameters (identifier) @prop)
@@ -171,7 +171,6 @@ pub const QUERIES: [(str, str); 16] = [
 ["abstract" "assert" "break" "case" "catch" "class" "continue" "default" "do" "else" "enum" "extends" "final" "finally" "for" "if" "implements" "import" "instanceof" "interface" "@interface" "native" "new" "non-sealed" "package" "permits" "private" "protected" "public" "record" "return" "sealed" "static" "strictfp" "switch" "synchronized" "throw" "throws" "transient" "try" "volatile" "when" "while" "yield"] @keyword
 [(this) (super) (true) (false) (null_literal)] @keyword
 [(void_type) (boolean_type) (integral_type) (floating_point_type)] @type.builtin
-((type_identifier) @keyword (#eq? @keyword "var"))
 (type_identifier) @type
 ((type_identifier) @type.builtin (#any-of? @type.builtin "String" "Object" "Integer" "Long" "Double" "Boolean" "List" "Map" "Set" "HashMap" "ArrayList" "Optional" "Override" "Duration" "Instant" "Clock" "Exception" "Runnable" "Function" "Supplier" "Predicate" "Comparator" "ConcurrentHashMap" "ConcurrentMap" "AtomicLong" "ExecutorService" "Executors" "Objects" "Stream" "Collectors"))
 ((type_identifier) @keyword (#eq? @keyword "var"))
@@ -447,7 +446,8 @@ pub const QUERIES: [(str, str); 16] = [
 (public_field_definition name: (property_identifier) @decl.prop)
 (program (export_statement (lexical_declaration (variable_declarator name: (identifier) @decl.const))))
 (program (lexical_declaration (variable_declarator name: (identifier) @decl.const)))
-(lexical_declaration (variable_declarator name: (identifier) @decl.func value: (arrow_function)))
+(program (export_statement (lexical_declaration (variable_declarator name: (identifier) @decl.func value: (arrow_function)))))
+(program (lexical_declaration (variable_declarator name: (identifier) @decl.func value: (arrow_function))))
 "##),
     ("yaml", r##"(comment) @comment
 [(single_quote_scalar) (double_quote_scalar) (block_scalar)] @string

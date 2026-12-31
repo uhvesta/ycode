@@ -25,9 +25,9 @@ pub fn lsp_key(args: Vec<str>) -> str { lsp.server_key(args) }
 
 /// Uses a bundled executable under `resources/bin/` for local projects when one is present.
 pub fn resolve_lsp_cmd(args: Vec<str>, root: str, folder: str, resources: str) -> Vec<str> needs { std.sys.Fs } {
-    if args.is_empty() || far_of(folder, root) is .Some(_) || args[0].contains("/") || resources.is_empty() { return args.clone() }
+    if args.is_empty() || far_of(folder, root) is .Some(_) || args[0].contains("/") || args[0] == "." || args[0] == ".." || resources.is_empty() { return args.clone() }
     let bundled = "$resources/bin/${args[0]}"
-    if (try std.sys.Fs.exists(bundled)).ok() ?? false {
+    if (try std.sys.Fs.stat(bundled)).ok() is .Some(st) && st.kind is .File {
         let out = args.clone()
         out[0] = (try std.sys.Fs.resolve(bundled)).ok() ?? bundled
         return out
@@ -75,7 +75,7 @@ priv fn to_lsp_file_events(changes: Vec<WatchedFile>) -> Vec<lsp.FileEvent> {
     let events = Vec.with_capacity<lsp.FileEvent>(changes.len())
     for c in changes {
         let kind: lsp.FileChangeType = match c.kind { .Created => .Created, .Changed => .Changed, .Deleted => .Deleted }
-        events.push(lsp.FileEvent { uri: c.path.clone(), kind })
+        events.push(lsp.FileEvent { uri: uri_of(c.path), kind })
     }
     events
 }
@@ -132,8 +132,8 @@ priv fn from_lsp_places(list: Vec<lsp.Place>) -> Vec<Place> {
 
 priv fn from_lsp_call(c: lsp.CallItem) -> CallItem { CallItem { name: c.name.clone(), kind: from_lsp_kind(c.kind), path: c.path.clone(), at: c.at, raw: c.raw.clone() } }
 
-priv fn from_lsp_event(e: lsp.Event) -> Heard {
-    match e {
+priv fn from_lsp_event(e: lsp.Event) -> Option<Heard> {
+    let h: Heard = match e {
         .Ready { by_range, inlay_hints } => .Ready { by_range, inlay_hints }
         .Unfit(why) => .Unfit(why.clone())
         .Diagnosed { path, list } => {
@@ -192,15 +192,17 @@ priv fn from_lsp_event(e: lsp.Event) -> Heard {
             .WorkspaceSymbols { query: query.clone(), items: move items }
         }
         .CodeLenses { uri, lenses } => {
+            let .Some(path) = path_of(uri) else { return .None }
             let out = Vec.with_capacity<RawCodeLens>(lenses.len())
             for l in lenses { out.push(RawCodeLens { line: l.line, title: l.title.clone(), command: l.command.clone(), arguments_json: l.arguments_json.clone() }) }
-            .CodeLenses { path: path_of(uri) ?? "", lenses: move out }
+            .CodeLenses { path, lenses: move out }
         }
         .CommandExecuted { command, arguments_json, result } => .CommandExecuted { command: command.clone(), arguments_json: arguments_json.clone(), result: result.clone() }
         .CommandRefused { command, arguments_json, reason } => .CommandRefused { command: command.clone(), arguments_json: arguments_json.clone(), reason: reason.clone() }
         .Refused(why) => .Refused(why.clone())
         .Reply(body) => .Reply(body.clone())
     }
+    .Some(h)
 }
 
 priv fn to_lsp_asked(a: Asked) -> lsp.Asked {
@@ -229,6 +231,7 @@ pub fn Server.start(args: Vec<str>, root: str, folder: str, resources: str) -> S
 
 /// Starts the server `args` in `root` with optional raw JSON `initializationOptions`.
 pub fn Server.start_with_options(args: Vec<str>, root: str, folder: str, resources: str, init_options: str) -> Server needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    if args.is_empty() { fail std.sys.IoError { kind: .Invalid, path: "" } }
     let resolved = resolve_lsp_cmd(args, root, folder, resources)
     let cmd = command_at(folder, resolved, root, How { login: true })
     let near = match far_of(folder, root) { .Some((host, _)) => "${uri_of("$folder/$host")}/", .None => "" }
@@ -241,6 +244,7 @@ pub fn Server.start_with_options(args: Vec<str>, root: str, folder: str, resourc
 pub fn Server.sync(mut s: Server, lsp_id: str, path: str, text: str) { s.client.sync(lsp_id, path, text) }
 
 pub fn Server.sync_buffer(mut s: Server, lsp_id: str, path: str, mut b: Buffer, prev_rev: u64) {
+    if !b.lsp_dirty && b.rev == prev_rev && s.client.doc_version(path) is .Some(_) { return }
     if b.lsp_dirty && s.client.try_sync_range(path, b.lines, b.rev, prev_rev, b.lsp_from, b.lsp_old_to, b.lsp_new_to) {
         b.lsp_dirty = false
         return
@@ -289,14 +293,27 @@ pub fn Server.execute_command(mut s: Server, command: str, arguments_json: str) 
 
 /// Whether a run ended well only because no test had the name that was asked for.
 pub fn ran_none(result: str) -> bool {
-    if result.contains("no tests to run") || result.contains("no tests ran") { return true }
+    let text = match (try std.json.Value.parse(result)).ok() {
+        .Some(v) => {
+            let out = field_str(v, "output")
+            if out.is_empty() { result.clone() } else { out }
+        }
+        .None => result.clone()
+    }
+    if text.contains("test result: FAILED.") { return false }
     // Cargo counts for each program that it runs, most of which have none by that name.
-    result.contains("test result: ok. 0 passed") && !result.replace("test result: ok. 0 passed", "").contains("test result: ok. ")
+    if text.contains("test result: ok. 0 passed") && !text.replace("test result: ok. 0 passed", "").contains("test result: ok. ") { return true }
+    if text.contains(" passed") { return false }
+    for raw in text.split("\n") {
+        let line = raw.trim()
+        if line == "no tests to run" || line == "no tests ran" || line.ends_with("no tests to run") || line.ends_with("no tests ran") || line.contains("[no tests to run]") { return true }
+    }
+    false
 }
 
 /// What a test's run wrote, for the console.
 pub fn run_said(result: str) -> str {
-    let .Some(v) = (try std.json.Value.parse(result)).ok() else { return "" }
+    let .Some(v) = (try std.json.Value.parse(result)).ok() else { return result.trim().clone() }
     let out = field_str(v, "output").trim().clone()
     if field_str(v, "command").is_empty() { out } else { "$$ ${field_str(v, "command")}\n$out" }
 }
@@ -304,7 +321,8 @@ pub fn run_said(result: str) -> str {
 pub fn Server.poll(mut s: Server, mut heard: Vec<Heard>) -> bool {
     let raw: Vec<lsp.Event> = []
     let ok = s.client.poll(mut raw)
-    for e in raw { heard.push(from_lsp_event(e)) }
+    s.alive = ok
+    for e in raw { if from_lsp_event(e) is .Some(h) { heard.push(h) } }
     ok
 }
 
@@ -315,5 +333,5 @@ pub fn Server.stop(move s: Server) needs { std.sys.Process } {
 
 pub fn understand(v: std.json.Value, asked: Option<Asked>) -> Option<Heard> {
     let a: Option<lsp.Asked> = match asked { .Some(x) => .Some(to_lsp_asked(x)), .None => .None }
-    match lsp.understand(v, a) { .Some(e) => .Some(from_lsp_event(e)), .None => .None }
+    match lsp.understand(v, a) { .Some(e) => from_lsp_event(e), .None => .None }
 }

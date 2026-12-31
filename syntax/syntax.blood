@@ -36,7 +36,20 @@ priv fn fill_holes(text: [u8], how: Holes, at: u64, mut toks: Vec<u8>, from: u64
             if i + 1 < n && text[i + 1] == '%' { i += 2; continue }
             end = i + 1
             // Flags, a width, a precision and a length, and then what it is.
-            while end < n && (text[end] >= '0' && text[end] <= '9' || text[end] == '.' || text[end] == '-' || text[end] == '+' || text[end] == '#' || text[end] == '*' || text[end] == '$' || text[end] == 'l' || text[end] == 'h' || text[end] == 'z') { end += 1 }
+            while end < n {
+                let b = text[end]
+                if b == '[' {
+                    let j = end + 1
+                    while j < n && text[j] >= '0' && text[j] <= '9' { j += 1 }
+                    if j > end + 1 && j < n && text[j] == ']' { end = j + 1; continue }
+                    break
+                }
+                if b >= '0' && b <= '9' || b == '.' || b == '-' || b == '+' || b == ' ' || b == '#' || b == '*' || b == '$' || b == 'l' || b == 'h' || b == 'z' {
+                    end += 1
+                } else {
+                    break
+                }
+            }
             end = if end < n && (text[end] | 32 >= 'a' && text[end] | 32 <= 'z' || text[end] == '@') { end + 1 } else { i }
         }
         if end == i { i += 1; continue }
@@ -184,6 +197,8 @@ priv struct Edit { rev: u64 = 0, from: u64 = 0, old_to: u64 = 0, new_to: u64 = 0
 /// Per-open-file tree-sitter state and cached line byte offsets for O(edit) incremental updates.
 priv struct HeldDoc {
     path: str
+    grammar: str = ""
+    query: str = ""
     held: ts.Held
     meant: Meant
     rev: u64 = 0
@@ -232,6 +247,7 @@ pub fn Syntax.held_count(x: Syntax) -> u64 { x.held.len() }
 pub fn Syntax.trim(mut x: Syntax) {
     x.buf = std.bytes.Bytes.new()
     x.toks = []
+    x.ts_out = []
     x.cap_raw = []
     x.caps = []
     x.raw_syms = []
@@ -335,7 +351,9 @@ pub fn Syntax.sort_out(mut x: Syntax, lang: ycode.Lang, crew: ts.Crew, move foun
     let at = x.need(lang, x.patience)
     into.open(path)
     while crew.next(mut found) is .Some(f) {
-        if x.loaded[at].meanings[f.capture.to_u64()].symbol is .Some(kind) { into.push(crew.name(f), kind, f.row, f.col) }
+        let idx = f.capture.to_u64()
+        if idx >= x.loaded[at].meanings.len() { continue }
+        if x.loaded[at].meanings[idx].symbol is .Some(kind) { into.push(crew.name(f), kind, f.row, f.col) }
     }
 }
 
@@ -360,6 +378,16 @@ pub fn Syntax.follow(mut x: Syntax, lang: ycode.Lang, path: str, b: ycode.Buffer
     }
     let i = x.held_index(path)
     let doc = std.mem.replace(mut x.held[i], HeldDoc { path: "", held: ts.Held { handle: 0 }, meant: Meant.new() })
+    if doc.grammar != lang.grammar || doc.query != lang.query {
+        doc.held.drop()
+        doc.held = ts.Held.new()
+        doc.meant = Meant.new()
+        doc.rev = 0
+        doc.starts.clear()
+        doc.total_len = 0
+        doc.grammar = lang.grammar.clone()
+        doc.query = lang.query.clone()
+    }
     let p = x.paint(lang, mut doc, b.lines, spans, symbols, Edit { rev: b.rev, from: b.edit_from, old_to: b.edit_old_to, new_to: b.edit_new_to }, index)
     x.held[i] = move doc
     p
@@ -368,7 +396,6 @@ pub fn Syntax.follow(mut x: Syntax, lang: ycode.Lang, path: str, b: ycode.Buffer
 /// Colours Markdown, and each fence as the language it names.
 priv fn Syntax.read_page(mut x: Syntax, lines: Vec<str>, index: ycode.Index) -> (Vec<Vec<ycode.Span>>, Vec<ycode.Symbol>) needs { ts.Sys, std.sys.Fs } {
     let (spans, symbols, fences) = ycode.read_prose(lines)
-    let seen: Vec<(str, Vec<str>, Vec<Vec<ycode.Span>>)> = []
     for f in fences {
         let .Some(l) = x.langs.find_index({ l => l.id == f.lang || l.extensions.contains(f.lang) || std.text.lower(l.name) == f.lang }) else { continue }
         if x.langs[l].prose || f.from >= f.to { continue }
@@ -379,9 +406,11 @@ priv fn Syntax.read_page(mut x: Syntax, lines: Vec<str>, index: ycode.Index) -> 
         let rows = match old { .Some(i) => x.fenced[i].2.clone(), .None => x.read(lang, code, index).0 }
         for i in 0..rows.len() { spans[f.from + i] = rows[i].clone() }
         // Colours for want of a grammar aren't the last word.
-        if !x.waits() { seen.push((f.lang.clone(), code, rows)) }
+        if old is .None && !x.waits() {
+            if x.fenced.len() >= 64 { let _ = x.fenced.try_remove(0) }
+            x.fenced.push((f.lang.clone(), code, rows))
+        }
     }
-    if !fences.is_empty() { x.fenced = move seen }
     (spans, symbols)
 }
 
@@ -391,9 +420,24 @@ priv fn Syntax.lay_under(mut x: Syntax, lang: ycode.Lang, lines: Vec<str>, mut s
     let p = x.paint(ycode.Lang { id: lang.under.clone(), grammar: lang.under.clone(), query: lang.under.clone(), under: "", ..lang.clone() }, mut doc, without_marks(lines), [], [], Edit {}, index)
     doc.held.drop()
     for i in 0..lines.len() {
-        let over = Vec.filled<u8>(lines[i].len(), ycode.T_PLAIN)
-        for sp in p.spans[i] { for k in sp.start.to_u64()..sp.end.to_u64() { over[k] = sp.tok } }
-        for sp in spans[i] { if sp.tok != ycode.T_PLAIN { for k in sp.start.to_u64()..sp.end.to_u64() { over[k] = sp.tok } } }
+        let n = lines[i].len()
+        let over = Vec.filled<u8>(n, ycode.T_PLAIN)
+        if i < p.spans.len() {
+            for sp in p.spans[i] {
+                let lo = std.num.min(sp.start.to_u64(), n)
+                let hi = std.num.min(sp.end.to_u64(), n)
+                for k in lo..hi { over[k] = sp.tok }
+            }
+        }
+        if i < spans.len() {
+            for sp in spans[i] {
+                if sp.tok != ycode.T_PLAIN {
+                    let lo = std.num.min(sp.start.to_u64(), n)
+                    let hi = std.num.min(sp.end.to_u64(), n)
+                    for k in lo..hi { over[k] = sp.tok }
+                }
+            }
+        }
         spans[i] = ycode.spans_of(over)
     }
 }
@@ -543,6 +587,12 @@ priv fn patch_starts(mut starts: Vec<u64>, mut total_len: u64, lines: Vec<str>, 
 
 priv fn Syntax.paint(mut x: Syntax, lang: ycode.Lang, mut doc: HeldDoc, lines: Vec<str>, old_spans: Vec<Vec<ycode.Span>>, old_syms: Vec<ycode.Symbol>, edit: Edit, index: ycode.Index) -> ycode.Paint needs { ts.Sys, std.sys.Fs } {
     let had = old_spans.len()
+    if lines.is_empty() {
+        doc.starts.clear()
+        doc.total_len = 0
+        doc.rev = 0
+        return ycode.Paint { from: 0, to: 0, old_to: had, spans: [], symbols: [] }
+    }
     let at = x.need(lang, x.patience)
     let buf = std.mem.replace(mut x.buf, std.bytes.Bytes.new())
     let toks = std.mem.replace(mut x.toks, [])
@@ -596,7 +646,7 @@ priv fn Syntax.paint(mut x: Syntax, lang: ycode.Lang, mut doc: HeldDoc, lines: V
             }
             if touched.late {
                 let old_to = (to + had).saturating_sub(lines.len())
-                if old_to < from {
+                if old_to < from || to == 0 || to < from || from >= doc.starts.len() {
                     x.buf = move buf; x.toks = move toks; x.ts_out = move ts_out; x.cap_raw = move cap_raw; x.caps = move caps; x.raw_syms = move raw_syms
                     return ycode.Paint { from: 0, to: 0, old_to: 0, spans: [], symbols: [] }
                 }
@@ -604,7 +654,7 @@ priv fn Syntax.paint(mut x: Syntax, lang: ycode.Lang, mut doc: HeldDoc, lines: V
                 let widths = Vec.with_capacity<u64>(to - from)
                 for i in from..to { widths.push(lines[i].len()) }
                 let tail = (doc.starts[to - 1] + lines[to - 1].len()).saturating_sub(touched.to.to_u64())
-                let head = touched.from.to_u64() - doc.starts[from]
+                let head = touched.from.to_u64().saturating_sub(doc.starts[from])
                 x.buf = move buf; x.toks = move toks; x.ts_out = move ts_out; x.cap_raw = move cap_raw; x.caps = move caps; x.raw_syms = move raw_syms
                 return ycode.Paint { from, to, old_to, spans: [], symbols: [], guess: .Some(ycode.Guess { head, tail, widths }) }
             }
@@ -631,7 +681,7 @@ priv fn Syntax.paint(mut x: Syntax, lang: ycode.Lang, mut doc: HeldDoc, lines: V
                     fresh.push(Defined { name: if m.path { module_of(name) } else { name }, line: ycode.line_of(doc.starts, cs), what: m.defines })
                 }
                 let whole = from == 0 && to == lines.len()
-                let old_to: u64 = if whole { NO_ROW } else { to + had - lines.len() }
+                let old_to: u64 = if whole { NO_ROW } else { std.num.max(from, (to + had).saturating_sub(lines.len())) }
                 let changed = doc.meant.take(from, if whole { NO_ROW } else { to }, old_to, move fresh)
                 // A name that means something else now is looked for in the rows that didn't change.
                 if !whole && changed.any({ w => lines_have_word(lines, 0, from, std.bytes.of_str(w)) || lines_have_word(lines, to, lines.len(), std.bytes.of_str(w)) }) {
@@ -690,7 +740,7 @@ priv fn Syntax.paint(mut x: Syntax, lang: ycode.Lang, mut doc: HeldDoc, lines: V
         }
         // A long comment can start above these rows and end below them.
         // `fn Queue.push` declares all of `Queue.push`; its first word alone is captured.
-        if m.symbol is .Some(.Function) && b >= buf_base {
+        if lang.query == "blood" && m.symbol is .Some(.Function) && b >= buf_base {
             while b + 1 < bytes_end && bytes[b - buf_base] == '.' && ycode.is_word(bytes[b + 1 - buf_base]) {
                 b += 1
                 while b < bytes_end && ycode.is_word(bytes[b - buf_base]) { b += 1 }
@@ -715,7 +765,7 @@ priv fn Syntax.paint(mut x: Syntax, lang: ycode.Lang, mut doc: HeldDoc, lines: V
     }
     let trim_from = from
     let trim_to = to
-    let trim_old_to = if had == 0 { 0 } else { to + had - lines.len() }
+    let trim_old_to = if had == 0 { 0 } else { (to + had).saturating_sub(lines.len()) }
     if had > 0 && trim_old_to <= had {
         while trim_from < trim_to && trim_from < trim_old_to {
             if !row_matches_toks(old_spans[trim_from], toks, doc.starts[trim_from] - base, lines[trim_from].len()) { break }

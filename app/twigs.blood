@@ -32,9 +32,9 @@ pub fn regrow(mut s: State) {
             out.push(Twig { what: .OldPulls, depth: 0, name: "$gone Closed", path: OLD, open: old })
             if old { for i in 0..s.pulls.len() { let p = s.pulls[s.pulls.len() - 1 - i]; if !p.state.is_live() && s.pull_number() != .Some(p.number) { out.push(Twig { what: .Pull(p.number), depth: 1, name: "#${p.number} ${p.title}" }) } } }
         }
-        if s.review is .Some(r) && !(r.source is .Working) { out.push(Twig { what: .Mine, depth: 0, name: "Working Changes" }) }
+        if s.reviewing && s.review is .Some(r) && !(r.source is .Working) { out.push(Twig { what: .Mine, depth: 0, name: "Working Changes" }) }
     }
-    if s.review is .Some(r) {
+    if s.reviewing && s.review is .Some(r) {
         let all: u64 = 0
         for f in r.files { all += changes_of(f.rows).len() }
         for f in 0..r.files.len() {
@@ -52,12 +52,12 @@ pub fn regrow(mut s: State) {
     }
     let waits = false
     let name = "Changes"
-    if s.review is .Some(r) {
+    if s.reviewing && s.review is .Some(r) {
         waits = r.waiting
         name = match r.source { .Working => "Changes", .Base(b) => "Changes since $b", .Patch(p) => p.clone(), .Pull(n) => "#$n" }
     }
-    if s.review is .Some(_) || !s.top.is_empty() { out.push(Twig { what: .Title, depth: 0, name: if waits { "Comparing…" } else if paths.is_empty() { "No Changes" } else { name } }) }
-    if s.review is .Some(r) && r.source is .Pull(_) {
+    if s.in_review() || !s.top.is_empty() { out.push(Twig { what: .Title, depth: 0, name: if waits { "Comparing…" } else if paths.is_empty() { "No Changes" } else { name } }) }
+    if s.reviewing && s.review is .Some(r) && r.source is .Pull(_) {
         out.push(Twig { what: .Talk, depth: 0, name: "Conversation" })
         if !r.commits.is_empty() { out.push(Twig { what: .Commits, depth: 0, name: "Commits" }) }
     }
@@ -101,7 +101,12 @@ priv fn show_hunk(mut s: State, f: u64, row: u64, mut fx: tca.Effect<Action, Req
 /// Shows one of the changed files alone, comparing it first if no review is open.
 priv fn show_change(mut s: State, path: str, mut fx: tca.Effect<Action, Request, Slot>) {
     s.wanted = path.clone()
-    if s.review is .None { reduce(mut s, .Command(.Review), mut fx) }
+    if !s.in_review() {
+        if s.review is .Some(r) && !(r.source is .Working) {
+            s.review = .Some(Review { source: .Working, split: r.split, hunks: r.hunks })
+        }
+        reduce(mut s, .Command(.Review), mut fx)
+    }
 }
 
 /// How tall the tree is.
@@ -140,7 +145,7 @@ pub fn twig_list(s: State, c: Chrome, mut v: ui.View<Action>) {
                     .File(f) => file_row(s, c, f, t, x, at == .Some(f), working, mut v)
                     .Hunk { file, row } => hunk_row(s, c, file, row, t, x, hunk == .Some((file, row)), mut v)
                 }
-                let opens = match t.what { .Folder | .OldPulls => true, .File(f) => match s.review { .Some(r) => r.files[f].rows.len() > 0, .None => false }, _ => false }
+                let opens = match t.what { .Folder | .OldPulls => true, .File(f) => match s.review { .Some(r) => f < r.files.len() && r.files[f].rows.len() > 0, .None => false }, _ => false }
                 if opens {
                     v.spacer("in", fixed(x - 3.0), .Fill)
                     v.row("chevron", ui.Box { w: fixed(16.0), h: .Fill, align: .Center, justify: .Center }) { mut v => icon(mut v, "i", if t.open { .ChevronDown } else { .ChevronRight }, 9.0, if t.what is .File(f) && at == .Some(f) { WHITE } else { c.dim }) }
@@ -154,7 +159,8 @@ pub fn twig_list(s: State, c: Chrome, mut v: ui.View<Action>) {
                 }
                 if t.what is .File(_) && working {
                     v.space()
-                    let path = s.in_project(t.path)
+                    let base = if s.top.is_empty() { s.root.clone() } else { s.top.clone() }
+                    let path = if t.path.starts_with("/") { t.path.clone() } else { "$base/${t.path}" }
                     v.row("take", ui.Box { w: fixed(26.0), h: .Fill }) { mut v =>
                         let on = !s.left_out.contains(path)
                         outline(mut v, 4.0, 5.0, 13.0, 13.0, if on { c.accent } else { c.pill }, c.faint, 3.0)
@@ -247,7 +253,10 @@ priv fn file_row(s: State, c: Chrome, f: u64, t: Twig, x: f32, on: bool, working
     if on { fill(mut v, 8.0, 0.0, s.nav_width - 17.0, TWIG, c.row, 5.0) }
     let white = on
     file_icon(mut v, x + 14.0, 5.0, 13.0, s.langs, lang_for(s.langs, t.path))
-    let status = match s.review { .Some(r) => r.files[f].status.clone(), .None => s.changes[f].status.clone() }
+    let status = match s.review {
+        .Some(r) => if f < r.files.len() { r.files[f].status.clone() } else { return }
+        .None => if f < s.changes.len() { s.changes[f].status.clone() } else { return }
+    }
     let right = s.nav_width - (if working { 32.0 } else { 18.0 })
     let viewed = false
     if s.review is .Some(r) {
@@ -273,6 +282,7 @@ priv fn file_row(s: State, c: Chrome, f: u64, t: Twig, x: f32, on: bool, working
 
 priv fn hunk_row(s: State, c: Chrome, f: u64, row: u64, t: Twig, x: f32, on: bool, mut v: ui.View<Action>) {
     let .Some(r) = s.review else { return }
+    if f >= r.files.len() { return }
     let (_, line, gone, new) = hunk_start(r.files[f].rows, row)
     if on { fill(mut v, 8.0, 0.0, s.nav_width - 17.0, TWIG, c.hover, 5.0) }
     fill(mut v, x + 8.0, 6.0, 3.0, TWIG - 12.0, if gone && new { c.accent } else if gone { c.error } else { c.ok }, 1.5)

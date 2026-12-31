@@ -18,17 +18,53 @@ priv const QUICK: u64 = 12_000_000
 
 pub enum Lost { Because(str) }
 
+priv fn is_all_digits(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { return false }
+    }
+    true
+}
+
+priv fn is_ssh_authority(s: str) -> bool {
+    if s.is_empty() || s.byte(0) == '-' { return false }
+    let body = if (try s.find("@")).ok() is .Some(at) {
+        let user = s[0..at]
+        if user.is_empty() || !is_host(user) { return false }
+        s[at + 1..].clone()
+    } else {
+        s.clone()
+    }
+    if body.is_empty() { return false }
+    if body.starts_with("[") {
+        let .Some(end) = (try body.find("]")).ok() else { return false }
+        let ip = body[1..end]
+        if ip.is_empty() { return false }
+        for i in 0..ip.len() {
+            let b = ip.byte(i)
+            if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F') || b == ':' || b == '.') { return false }
+        }
+        if end + 1 == body.len() { return true }
+        return body.byte(end + 1) == ':' && is_all_digits(body[end + 2..].clone())
+    }
+    if (try body.rfind(":")).ok() is .Some(col) {
+        return is_host(body[0..col]) && is_all_digits(body[col + 1..].clone())
+    }
+    is_host(body)
+}
+
 /// `HOST:PATH` or `ssh://HOST/PATH`, taken apart. `.None` for what names something here.
 pub fn far_place(text: str) -> Option<(str, str)> {
     if text.starts_with("ssh://") {
         let rest = text[6..].clone()
         let at = (try rest.find("/")).ok() ?? rest.len()
-        return if is_host(rest[0..at]) { .Some((rest[0..at].clone(), if at + 1 >= rest.len() { "/" } else { rest[at..].clone() })) } else { .None }
+        return if is_ssh_authority(rest[0..at]) { .Some((rest[0..at].clone(), if at + 1 >= rest.len() { "/" } else { rest[at..].clone() })) } else { .None }
     }
     let .Some(at) = (try text.find(":")).ok() else { return .None }
     let path = text[at + 1..].clone()
     // `file:12` is a line of a file.
-    if !is_host(text[0..at]) || path.is_empty() || (path.byte(0) >= '0' && path.byte(0) <= '9') { return .None }
+    if !is_host(text[0..at]) || path.is_empty() || is_all_digits(path) { return .None }
     .Some((text[0..at].clone(), path))
 }
 
@@ -42,10 +78,22 @@ pub fn is_host(s: str) -> bool {
     true
 }
 
+priv fn trim_trailing_slashes(s: str) -> str {
+    let out = s.clone()
+    while out.len() > 1 && out.ends_with("/") { out = out[0..out.len() - 1].clone() }
+    out
+}
+
 /// The folder that copies of other machines' files are under, and one machine's.
 pub fn far_folder() -> str needs { std.sys.Env } {
     let set = std.sys.Env.var("XDG_CACHE_HOME") ?? ""
-    "${if set.starts_with("/") { set } else { "${std.sys.Env.var("HOME") ?? ""}/.cache" }}/ycode/far"
+    let base = if set.starts_with("/") {
+        trim_trailing_slashes(set)
+    } else {
+        let home = trim_trailing_slashes(std.sys.Env.var("HOME") ?? "")
+        if !home.is_empty() { "$home/.cache" } else { trim_trailing_slashes(std.sys.Env.var("TMPDIR") ?? "/tmp") }
+    }
+    "$base/ycode/far"
 }
 
 pub fn far_base(host: str) -> str needs { std.sys.Env } { "${far_folder()}/$host" }
@@ -104,7 +152,7 @@ pub fn command_at(folder: str, args: Vec<str>, cwd: str, how: How) -> std.sys.Co
 pub fn far_script(folder: str, host: str, script: str, how: How) -> std.sys.Command {
     let args: Vec<str> = if how.tty { ["-tt", "-o", "LogLevel=ERROR"] } else { [] }
     for a in ssh_args(folder, host, false) { args.push(a.clone()) }
-    args.push(if how.login { "exec \"$$SHELL\" -lc ${shell_quoted(script)}" } else { "exec /bin/sh -c ${shell_quoted(script)}" })
+    args.push(if how.login { "exec \"$${SHELL:-/bin/sh}\" -lc ${shell_quoted("exec /bin/sh -c ${shell_quoted(script)}")}" } else { "exec /bin/sh -c ${shell_quoted(script)}" })
     if !how.settled { return std.sys.Command { args, ..std.sys.command("ssh") } }
     let unsent = shell_quoted("$folder/.unsent/$host")
     let failed = shell_quoted("$folder/.failed/$host")
@@ -112,8 +160,22 @@ pub fn far_script(folder: str, host: str, script: str, how: How) -> std.sys.Comm
     std.sys.Command { args: ["-c", wait], ..std.sys.command("/bin/sh") }
 }
 
+priv fn ensure_socket_dir(folder: str) needs { std.sys.Env, std.sys.Fs } {
+    if folder.len() >= 50 {
+        let home = trim_trailing_slashes(std.sys.Env.var("HOME") ?? "")
+        if !home.is_empty() { make_folders("$home/.ssh") }
+    }
+}
+
+priv fn best_socket(folder: str, host: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let own = socket_of(folder, host, true)
+    let at = if own.starts_with("~/") { "${std.sys.Env.var("HOME") ?? ""}/${own[2..]}" } else { own.clone() }
+    if (try std.sys.Fs.exists(at)).ok() ?? false { own } else { socket_of(folder, host, false) }
+}
+
 /// Makes the connection for files, if that takes no password.
-priv fn open_files(folder: str, host: str) needs { std.sys.Process } {
+priv fn open_files(folder: str, host: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    ensure_socket_dir(folder)
     let args = ssh_over(socket_of(folder, host, true), host, false)
     args.push("exit 0")
     let cmd = std.sys.Command { args, ..std.sys.command("ssh") }
@@ -122,19 +184,50 @@ priv fn open_files(folder: str, host: str) needs { std.sys.Process } {
 
 /// Runs `script` over there in a plain shell, with `input`, and returns what it wrote.
 priv fn over(folder: str, host: str, script: str, input: [u8]) -> std.bytes.Bytes needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Lost } {
+    ensure_socket_dir(folder)
     // Only if it is there, which `open_files` sees to: a machine that asks for a password has just the one.
-    let own = socket_of(folder, host, true)
-    let at = if own.starts_with("~/") { "${std.sys.Env.var("HOME") ?? ""}/${own[2..]}" } else { own.clone() }
-    let args = ssh_over(if (try std.sys.Fs.exists(at)).ok() ?? false { own } else { socket_of(folder, host, false) }, host, false)
+    let args = ssh_over(best_socket(folder, host), host, false)
     args.push("exec /bin/sh -c ${shell_quoted(script)}")
     let cmd = std.sys.Command { args, ..std.sys.command("ssh") }
     let .Some(child) = (try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })).ok() else { fail Lost.Because("can't run ssh") }
-    let _ = try child.write_all(input)
-    child.close_stdin()
     let out = std.bytes.Bytes.new()
-    loop { match try child.read_stdout_some(mut out) { .Ok(n) => if n == 0 { break }, .Err(_) => break } }
     let said = std.bytes.Bytes.new()
-    loop { match try child.read_stderr_some(mut said) { .Ok(n) => if n == 0 { break }, .Err(_) => break } }
+    let out_done = false
+    let err_done = false
+    let sent: u64 = 0
+    while sent < input.len() {
+        let end = if sent + 8192 < input.len() { sent + 8192 } else { input.len() }
+        if (try child.write_all(input[sent..end])) is .Err(_) { break }
+        sent = end
+        if !out_done {
+            match try child.read_stdout_within(mut out, 0) {
+                .Ok(n) => if n == 0 { out_done = true }
+                .Err(e) => if !(e.kind is .TimedOut) { out_done = true }
+            }
+        }
+        if !err_done {
+            match try child.read_stderr_within(mut said, 0) {
+                .Ok(n) => if n == 0 { err_done = true }
+                .Err(e) => if !(e.kind is .TimedOut) { err_done = true }
+            }
+        }
+    }
+    child.close_stdin()
+    while !out_done || !err_done {
+        let wait_ns: u64 = if !out_done && !err_done { 10_000_000 } else { 100_000_000 }
+        if !out_done {
+            match try child.read_stdout_within(mut out, wait_ns) {
+                .Ok(n) => if n == 0 { out_done = true }
+                .Err(e) => if !(e.kind is .TimedOut) { out_done = true }
+            }
+        }
+        if !err_done {
+            match try child.read_stderr_within(mut said, wait_ns) {
+                .Ok(n) => if n == 0 { err_done = true }
+                .Err(e) => if !(e.kind is .TimedOut) { err_done = true }
+            }
+        }
+    }
     let exit: Option<std.sys.Exit> = try std.sys.IoChild.wait(move child)
     if exit is .Some(e) && e == (.Code { code: 0 }) { return out }
     let why = std.text.from_utf8_lossy(said.view_of()).trim().clone()
@@ -143,14 +236,15 @@ priv fn over(folder: str, host: str, script: str, input: [u8]) -> std.bytes.Byte
 
 /// What came, unpacked if it was packed. Neither a list nor an archive starts as gzip or zstd does.
 pub fn unpacked(move got: std.bytes.Bytes) -> std.bytes.Bytes fails { Lost } {
+    let cap: u64 = LOAD * 4
     if got.len() > 4 && got.view_of()[0] == 0x28 && got.view_of()[1] == 0xb5 && got.view_of()[2] == 0x2f && got.view_of()[3] == 0xfd {
-        let .Ok(plain) = try std.compress.zstd.decompress(got.view_of(), 1_000_000_000) else { fail Lost.Because("what came was cut short") }
+        let .Ok(plain) = try std.compress.zstd.decompress(got.view_of(), cap) else { fail Lost.Because("what came was cut short") }
         let out = std.bytes.Bytes.new()
         out.push_bytes(plain.view_of())
         return out
     }
     if got.len() < 2 || got.view_of()[0] != 0x1f || got.view_of()[1] != 0x8b { return got }
-    let .Ok(plain) = try std.compress.gzip.decompress(got.view_of(), 1_000_000_000) else { fail Lost.Because("what came was cut short") }
+    let .Ok(plain) = try std.compress.gzip.decompress(got.view_of(), cap) else { fail Lost.Because("what came was cut short") }
     let out = std.bytes.Bytes.new()
     out.push_bytes(plain.view_of())
     out
@@ -211,13 +305,17 @@ pub fn settle_in(folder: str, host: str) -> str needs { std.sys.Env, std.sys.Fs,
     let bin = "d=\"$${XDG_CACHE_HOME:-$$HOME/.cache}/ycode/bin\"; "
     let said = std.text.from_utf8_lossy(over(folder, host, "${bin}uname -sm; command -v gzip >/dev/null && echo gzip || echo; for f in$names; do if [ \"$$(\"$$d/$$f\" hello 2>/dev/null)\" = there ]; then echo \"$$d/$$f\"; fi; done; exit 0", [])?.view_of()).split("\n")
     if said.len() > 3 { return said[2].clone() }
+    if said.len() < 2 { return "" }
     let kind: u64 = if said[0] == "Linux x86_64" { 0 } else if said[0] == "Linux aarch64" { 1 } else if said[0] == "Darwin arm64" { 2 } else { return "" }
     if named[kind].is_empty() { return "" }
     let .Some(body) = (try std.sys.Fs.read("$place/there/${kinds[kind]}")).ok() else { return "" }
     let zip = said[1] == "gzip"
     let sent: Vec<u8> = if zip { std.compress.gzip.compress_level(body.view_of(), 6) } else { body.clone() }
-    let put = "${bin}t=\"$$d/${named[kind]}\"; mkdir -p \"$$d\" && ${if zip { "gzip -dc" } else { "cat" }} > \"$$t.$$$$\" && chmod 755 \"$$t.$$$$\" && mv -f \"$$t.$$$$\" \"$$t\" && [ \"$$(\"$$t\" hello)\" = there ] && echo \"$$t\"; exit 0"
-    std.text.from_utf8_lossy(over(folder, host, put, sent.view_of())?.view_of()).trim().clone()
+    let put = "${bin}t=\"$$d/${named[kind]}\"; trap 'rm -f \"$$t.$$$$\"' EXIT; mkdir -p \"$$d\" && ${if zip { "gzip -dc" } else { "cat" }} > \"$$t.$$$$\" && chmod 755 \"$$t.$$$$\" && mv -f \"$$t.$$$$\" \"$$t\" && [ \"$$(\"$$t\" hello)\" = there ] && echo \"$$t\""
+    match try over(folder, host, put, sent.view_of()) {
+        .Ok(got) => std.text.from_utf8_lossy(got.view_of()).trim().clone()
+        .Err(_) => ""
+    }
 }
 
 // ---- Keeping in step
@@ -248,7 +346,7 @@ pub fn list_script(root: str, was: str, tool: str) -> str {
 d=$$(date +%s); l=$$($LIST
 )
 k=$$(printf %s \"$$l\" | { sha256sum || shasum || cksum; } 2>/dev/null)
-if [ \"$$k\" = ${shell_quoted(was)} ]; then echo same; exit 0; fi
+if [ -n \"$$k\" ] && [ \"$$k\" = ${shell_quoted(was)} ]; then echo same; exit 0; fi
 printf '%s\\n' \"$$k\" \"$$d\" \"$$l\" | if [ $${#l} -ge $SMALL ]; then z; else cat; fi"
 }
 
@@ -264,7 +362,7 @@ pub fn Mirror.open(host: str, path: str) -> Mirror needs { std.sys.Env, std.sys.
         let from_home = if path == "~" { "." } else if path.starts_with("~/") { path[2..].clone() } else { path.clone() }
         whole = std.text.from_utf8_lossy(over(folder, host, "cd ${shell_quoted(if from_home.is_empty() { "." } else { from_home })} && pwd -P", [])?.view_of()).trim().clone()
     }
-    if !whole.starts_with("/") || whole.contains("/../") || whole.contains("\n") { fail Lost.Because("$host: can't open $path") }
+    if !whole.starts_with("/") || "${whole}/".contains("/../") || whole.contains("\n") { fail Lost.Because("$host: can't open $path") }
     while whole.len() > 1 && whole.ends_with("/") { whole = whole[0..whole.len() - 1].clone() }
     let tool = settle_in(folder, host)?
     make_folders(folder)
@@ -293,16 +391,18 @@ pub fn Mirror.sync(mut m: Mirror) -> u64 needs { std.sys.Env, std.sys.Clock, std
     let all = got.split("\n")
     if all.len() < 5 { fail Lost.Because("${m.host}: can't list ${m.root}") }
     let sum = all[0].clone()
-    let clock = (try std.text.parse_u64(all[1])).ok() ?? 0
+    let .Some(clock) = (try std.text.parse_u64(all[1])).ok() else { fail Lost.Because("${m.host}: bad clock for ${m.root}") }
+    if clock == 0 { fail Lost.Because("${m.host}: bad clock for ${m.root}") }
     // The folder, its repository and the branch, then a line for each file.
     let lines = all.slice(2, all.len())
-    if lines[1].starts_with("/") {
+    if lines[1].starts_with("/") && !"${lines[1]}/".contains("/../") && !lines[1].contains("\n") {
         // Enough of a repository for the editor to see where it starts and which branch it is on.
         let git = "${m.folder}/${m.host}${lines[1]}/.git"
         make_folders(git)
         write_if_new("$git/HEAD", if lines[2].starts_with("refs/") { "ref: ${lines[2]}\n" } else { "${lines[2]}\n" })
     } else { make_folders(m.here()) }
     let there: Map<str, str> = Map.new()
+    let oversized: Map<str, u8> = Map.new()
     let fetch: Vec<str> = []
     let fresh: Map<str, u8> = Map.new()
     for line in lines.slice(3, lines.len()) {
@@ -311,7 +411,8 @@ pub fn Mirror.sync(mut m: Mirror) -> u64 needs { std.sys.Env, std.sys.Clock, std
         let .Some(c) = (try line.find(":")).ok() else { continue }
         if !line[0..c].contains("egular") { continue }
         let path = if line[c + 1..].starts_with("./") { line[c + 3..].clone() } else { line[c + 1..].clone() }
-        if !is_inside(path) || ((try std.text.parse_u64(line[0..a])).ok() ?? BIGGEST) >= BIGGEST { continue }
+        if !is_inside(path) { continue }
+        if ((try std.text.parse_u64(line[0..a])).ok() ?? BIGGEST) >= BIGGEST { oversized.insert(path.clone(), 1); continue }
         let stamp = line[0..a + 1 + b].clone()
         if !(there.get_view(path) is .None) { continue }
         there.insert(path.clone(), stamp.clone())
@@ -323,7 +424,7 @@ pub fn Mirror.sync(mut m: Mirror) -> u64 needs { std.sys.Env, std.sys.Clock, std
     if there.len() > MOST_FILES { fail Lost.Because("${m.host}:${m.root} has ${there.len()} files; open a folder inside it") }
     let count: u64 = 0
     for path in m.known.keys_view() {
-        if !(there.get_view(path) is .None) || m.is_unsent(path) { continue }
+        if !(there.get_view(path) is .None) || !(oversized.get_view(path) is .None) || m.is_unsent(path) { continue }
         let _ = try std.sys.Fs.remove("${m.here()}/$path")
         // A folder with nothing left in it goes too.
         let dir = folder_of("${m.here()}/$path")
@@ -346,13 +447,14 @@ pub fn Mirror.sync(mut m: Mirror) -> u64 needs { std.sys.Env, std.sys.Clock, std
         let size: u64 = 0
         while at < fetch.len() && names.len() < 40_000 && size < LOAD {
             if there.get_view(fetch[at]) is .Some(stamp) && (try stamp.find(" ")).ok() is .Some(i) { size += (try std.text.parse_u64(stamp[0..i])).ok() ?? 0 }
-            names.push_str("./${fetch[at]}\n")
+            names.push_str("./${fetch[at]}")
+            names.push_bytes([0])
             wanted.insert(fetch[at].clone(), local_time("${m.here()}/${fetch[at]}"))
             at += 1
         }
         let packs = m.pace.packs(size)
         let began = std.sys.Clock.now()
-        let came = over(m.folder, m.host, "${packer(m.tool)}${head}tar -cf - -T - 2>/dev/null | ${if packs { "z" } else { "cat" }}; exit 0", names.view_of())?
+        let came = over(m.folder, m.host, "${packer(m.tool)}${head}tar --null -cf - -T - 2>/dev/null | ${if packs { "z" } else { "cat" }}", names.view_of())?
         let carried = came.len()
         let files = untar(unpacked(move came)?)
         m.pace.took(packs, size, carried, std.sys.Clock.now() - began)
@@ -367,6 +469,7 @@ pub fn Mirror.sync(mut m: Mirror) -> u64 needs { std.sys.Env, std.sys.Clock, std
             let old: Option<Vec<u8>> = try std.sys.Fs.read(to)
             let same = match old { .Some(o) => o.view_of() == f.body.view_of(), .None => false }
             if !same {
+                if m.is_unsent(path) || local_time(to) != time { continue }
                 if (try std.sys.Fs.write_atomic(to, f.body.view_of())) is .Err(e) { fail Lost.Because("can't write $to: ${e.kind}") }
                 let _ = try std.sys.Fs.remove(synced_mark(m.folder, m.host, "${m.root}/$path"))
                 count += 1
@@ -407,9 +510,23 @@ pub fn untar(all: std.bytes.Bytes) -> Vec<Packed> {
     while at + 512 <= b.len() && b[at] != 0 {
         let h = b[at..at + 512]
         let size: u64 = 0
-        for d in h[124..136] { if d >= '0' && d <= '7' { size = size * 8 + (d - '0').to_u64() } }
+        let bad_size = false
+        if (h[124] & 0x80) != 0 {
+            if h[124] != 0x80 || h[125] != 0 || h[126] != 0 || h[127] != 0 {
+                bad_size = true
+            } else {
+                for d in h[128..136] { size = (size << 8) | d.to_u64() }
+            }
+        } else {
+            for d in h[124..136] {
+                if d >= '0' && d <= '7' {
+                    if size > b.len() { bad_size = true; break }
+                    size = size * 8 + (d - '0').to_u64()
+                }
+            }
+        }
         let from = at + 512
-        if size > b.len() || from + size > b.len() { break }
+        if bad_size || size > b.len() || from + size > b.len() { break }
         let body = b[from..from + size]
         let kind = h[156]
         if kind == 'L' { long = until_zero(body) } else if kind == 'x' {
@@ -473,13 +590,25 @@ priv fn expected_stamp(folder: str, host: str, there: str) -> str needs { std.sy
         if !e.name.starts_with(prefix) { continue }
         let text = (try std.sys.Fs.read_text("$folder/${e.name}")).ok() ?? ""
         let found = lookup_list_stamp(text, there)
-        if !found.is_empty() { return found }
+        if !found.is_empty() {
+            make_folders("$folder/.synced/$host")
+            let _ = try std.sys.Fs.write_atomic(synced_mark(folder, host, there), std.bytes.of_str(found))
+            return found
+        }
     }
     ""
 }
 
 /// Whether a send failure message indicates a remote conflict (file changed since last sync).
-pub fn is_conflict_error(why: str) -> bool { why.contains("CONFLICT") }
+pub fn is_conflict_error(why: str) -> bool { why == "CONFLICT" || why.ends_with(": CONFLICT") || why.ends_with("\nCONFLICT") }
+
+priv fn is_missing_tool_error(why: str) -> bool {
+    why.contains("not found") || why.contains("No such file") || why.contains("cannot execute") || why.contains("126") || why.contains("127")
+}
+
+priv fn is_connection_error(why: str) -> bool {
+    why.contains("the connection was lost") || why.contains("Connection timed out") || why.contains("Connection refused") || why.contains("No route to host") || why.contains("Could not resolve") || why.contains("Connection closed") || why.contains("Broken pipe") || why.contains("can't run ssh")
+}
 
 /// Builds the remote shell script for sending a file, with an atomic conflict guard when
 /// `expected_stamp` is non-empty, and printing the updated remote `(size mtime)` stamp on success.
@@ -491,7 +620,7 @@ pub fn send_script(there: str, body_len: u64, packs: bool, tool: str, expected_s
     } else {
         "if [ -f \"$$f\" ]; then cur=$$($stat_cmd); if [ -n \"$$cur\" ] && [ \"$$cur\" != ${shell_quoted(expected_stamp)} ]; then rm -f \"$$t\"; echo CONFLICT >&2; exit 42; fi; fi && "
     }
-    "f=${shell_quoted(there)}; t=\"$$f.ycode~\"; mkdir -p \"$${f%/*}/\" && $unpack > \"$$t\" && [ \"$$(wc -c < \"$$t\")\" -eq $body_len ] && ${guard}cat \"$$t\" > \"$$f\" && rm -f \"$$t\" && $stat_cmd"
+    "f=${shell_quoted(there)}; t=\"$$f.ycode.$$$$\"; trap 'rm -f \"$$t\"' EXIT; mkdir -p \"$${f%/*}/\" && $unpack > \"$$t\" && [ \"$$(wc -c < \"$$t\")\" -eq $body_len ] && ${guard}( [ ! -f \"$$f\" ] || chmod --reference=\"$$f\" \"$$t\" 2>/dev/null || true ) && mv -f \"$$t\" \"$$f\" && $stat_cmd"
 }
 
 /// Notes that the copy at `path` is newer than its original, until [[send_copy]] has sent it.
@@ -499,7 +628,8 @@ pub fn mark_unsent(folder: str, path: str, now: u64) needs { std.sys.Fs } {
     let .Some((host, there)) = far_of(folder, path) else { return }
     make_folders("$folder/.unsent/$host")
     let _ = try std.sys.Fs.remove(failed_mark(folder, host, there))
-    let _ = try std.sys.Fs.write_atomic(unsent_mark(folder, host, there), std.bytes.of_str("$now\n$there"))
+    let hash = match (try std.sys.Fs.read(path)).ok() { .Some(b) => std.hash.xxh64(b.view_of(), 0), .None => 0 }
+    let _ = try std.sys.Fs.write_atomic(unsent_mark(folder, host, there), std.bytes.of_str("$now:$hash\n$there"))
 }
 
 /// Sends the copy at `path` to where it came from.
@@ -511,7 +641,7 @@ pub fn send_copy(folder: str, path: str) needs { std.sys.Env, std.sys.Fs, std.sy
         match try send_with(folder, path, tool) {
             .Ok(_) => return
             .Err(Lost.Because(why)) => {
-                if is_conflict_error(why) {
+                if !is_missing_tool_error(why) {
                     make_folders("$folder/.failed/$host")
                     let _ = try std.sys.Fs.write_atomic(failed_mark(folder, host, there), std.bytes.of_str("$why\n$there"))
                     fail Lost.Because(why)
@@ -585,7 +715,9 @@ priv fn Mirror.send_rest(mut m: Mirror) needs { std.sys.Env, std.sys.Fs, std.sys
             .Ok(_) => .None
             .Err(Lost.Because(why)) => .Some(why)
         }
+        let conn_lost = match err { .Some(w) => is_connection_error(w), .None => false }
         attempts.push((there, err))
+        if conn_lost { break }
     }
     let _ = collect_send_batch(attempts, mut m.failed)
 }
@@ -606,6 +738,7 @@ pub fn fetch_copy(host: str, there: str) -> str needs { std.sys.Env, std.sys.Fs,
 pub fn connect(host: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Lost } {
     let folder = far_folder()
     make_folders(folder)
+    ensure_socket_dir(folder)
     let args = ssh_args(folder, host, true)
     args.push("exit 0")
     let cmd = std.sys.Command { args, ..std.sys.command("ssh") }
@@ -625,7 +758,7 @@ pub fn paste_files(host: str, paths: Vec<str>) -> Vec<str> needs { std.sys.Env, 
         let .Some(body) = (try std.sys.Fs.read(path)).ok() else { fail Lost.Because("can't read $path") }
         if body.len() > MOST_PASTE { fail Lost.Because("$path is larger than 30 MB") }
         let name = remote_paste_name(now_ms, i, path)
-        let script = "umask 077; d=\"$${TMPDIR:-/tmp}\"; f=\"$$d/$name\"; cat > \"$$f\" && printf '%s\\n' \"$$f\""
+        let script = "umask 077; d=$$(mktemp -d \"$${TMPDIR:-/tmp}/ycode-paste.XXXXXX\") || exit 1; f=\"$$d/\"${shell_quoted(name)}; cat > \"$$f\" && printf '%s\\n' \"$$f\""
         let got = over(folder, host, script, body.view_of())?
         let remote = std.text.from_utf8_lossy(got.view_of()).trim().clone()
         if remote.is_empty() { fail Lost.Because("$host: couldn't write $name") }
@@ -649,9 +782,10 @@ priv fn far_run(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process
         return
     }
     if args.len() != 4 { fail Lost.Because("ycode far is for the editor's own use") }
+    let .Some(editor) = (try std.text.parse_u64(args[3])).ok() else { fail Lost.Because("invalid editor pid") }
+    if editor == 0 { fail Lost.Because("invalid editor pid") }
     let m = Mirror.open(args[1], args[2])?
     let lost = false
-    let editor = (try std.text.parse_u64(args[3])).ok() ?? 0
     // The helper that tells of changes, while there is one.
     let eyes = Vec.new_linear<std.sys.IoChild>()
     let blind = m.tool.is_empty()
@@ -681,7 +815,20 @@ priv fn far_run(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process
             // Its first word: it is watching from now on, so what happened until now is looked for once more.
             if word is .Here && awake { continue }
             // One that never said anything doesn't work there.
-            if word is .Gone { shut(mut eyes); if !awake { blind = true } } else if !awake { awake = true } else { std.sys.Clock.sleep(std.time.millis(((began + took * 5).saturating_sub(std.sys.Clock.now()) / 1_000_000).to_i64())) }
+            if word is .Gone {
+                shut(mut eyes)
+                if !awake { blind = true }
+            } else if !awake {
+                awake = true
+            } else {
+                let raw = (began + took * 5).saturating_sub(std.sys.Clock.now())
+                let cool_until = std.sys.Clock.now() + (if raw > 5_000_000_000 { 5_000_000_000 } else { raw })
+                while std.sys.Clock.now() < cool_until {
+                    if (try std.sys.Process.kill(editor, 0)) is .Err(_) { for c in move eyes { std.sys.IoChild.abort(move c) }; return }
+                    let rem_ms = (cool_until.saturating_sub(std.sys.Clock.now()) / 1_000_000).to_i64()
+                    std.sys.Clock.sleep(std.time.millis(if rem_ms > 1000 { 1000 } else if rem_ms > 0 { rem_ms } else { 1 }))
+                }
+            }
             break
         }
     }
@@ -704,8 +851,9 @@ priv fn shut(mut eyes: Vec<std.sys.IoChild>) needs { std.sys.Process } {
 }
 
 /// Starts the helper that tells of changes.
-priv fn Mirror.watch(m: Mirror, mut eyes: Vec<std.sys.IoChild>) needs { std.sys.Process } {
-    let args = ssh_over(socket_of(m.folder, m.host, true), m.host, false)
+priv fn Mirror.watch(m: Mirror, mut eyes: Vec<std.sys.IoChild>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    ensure_socket_dir(m.folder)
+    let args = ssh_over(best_socket(m.folder, m.host), m.host, false)
     args.push("exec ${shell_quoted(m.tool)} watch ${shell_quoted(m.root)}")
     let cmd = std.sys.Command { args, ..std.sys.command("ssh") }
     match try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }) { .Ok(child) => eyes.push_linear(move child), .Err(_) => () }

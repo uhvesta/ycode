@@ -10,8 +10,23 @@
 int main(int count, char **given) {
     char path[PATH_MAX], real[PATH_MAX], script[PATH_MAX + 32];
     uint32_t size = sizeof path;
+    char *dyn = NULL;
+    char *exe = path;
     char **args = calloc((size_t)count + 2, sizeof *args);
-    if (!args || _NSGetExecutablePath(path, &size) != 0 || !realpath(path, real)) return 127;
+    if (!args) return 127;
+    if (_NSGetExecutablePath(path, &size) != 0) {
+        dyn = malloc(size);
+        if (!dyn || _NSGetExecutablePath(dyn, &size) != 0) {
+            free(dyn);
+            return 127;
+        }
+        exe = dyn;
+    }
+    if (!realpath(exe, real)) {
+        free(dyn);
+        return 127;
+    }
+    free(dyn);
     // Contents/MacOS/ycode, less its last two parts.
     for (int i = 0; i < 2; i++) {
         char *slash = strrchr(real, '/');

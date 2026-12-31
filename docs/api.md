@@ -13,9 +13,10 @@ other, and Run stops at it too.
 ycode break add src/cache.rs:24 src/lib.rs:3 --by claude
 ```
 
-`ycode break` lists every breakpoint as JSON, `ycode break remove FILE:LINE` takes some away, and
-`ycode break clear --by claude` takes away what that name set. `ycode FILE:LINE` opens a place.
-It exits with 1 when no window has the project open.
+`ycode break` lists every breakpoint as JSON, `ycode break remove FILE:LINE` takes some away,
+`ycode break clear --by claude` takes away what that name set, and `ycode break sync JSON` syncs
+external debugger state (`breakpoints`, `stopped`, `continued`, or `terminated`). `ycode FILE:LINE`
+opens a place. It exits with 1 when no window has the project open.
 
 ```bash
 ycode comments
@@ -59,7 +60,9 @@ the `root` that `hello` answers with, so say file names relative to it.
 | `watch` | | From now on you hear of every change, the person's and your own |
 | `stopped` | `file`, `line`, `reason`, `show` | Marks where your program stopped. With `show` true the window goes there |
 | `running` | | Your program went on, or ended |
+| `sync` | `event` (`breakpoints`, `stopped`, `continued`, `terminated`) and event fields | Syncs external debugger state (breakpoints, stack frames, variables, execution state) |
 | `open` | `file`, `line` | Opens a file |
+| `selection` | | Answers with the current editor selection snapshot |
 | `comments` | | Answers with every comment: `file`, `line` (its last), `count` of lines, `text`, and `by`, null for the person. `quote` is the text it is about, if some was selected, and `col` where that began |
 | `comment` | `file`, `line`, `count`, `text` | Comments on lines, as your name |
 | `resolve` | `file`, `line` | Takes away the comments on that line, whoever wrote them |

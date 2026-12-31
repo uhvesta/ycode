@@ -220,19 +220,19 @@ pub fn State.term_places(s: State, side: bool) -> Vec<TermPlace> {
     let out: Vec<TermPlace> = []
     let (w, h) = s.term_room(side)
     // A line parts those that share a place.
-    let part: fn(f32, f32, f32) -> f32 = { room, share, all => (room * share / all).floor() - 1.0 }
+    let part: fn(f32, f32, f32) -> f32 = { room, share, all => if all > 0.0 { let v = (room * share / all).floor() - 1.0; if v > 0.0 { v } else { 0.0 } } else { 0.0 } }
     let columns = s.term_columns(side)
     let all_wide: f32 = 0.0
     for col in columns { all_wide += s.terms[col[0]].wide }
     let x: f32 = 0.0
     for col in columns {
         // The last has what is left.
-        let cw = if col == columns[columns.len() - 1] { w.floor() - x } else { part(w, s.terms[col[0]].wide, all_wide) }
+        let cw = if col == columns[columns.len() - 1] { let v = w.floor() - x; if v > 0.0 { v } else { 0.0 } } else { part(w, s.terms[col[0]].wide, all_wide) }
         let all_tall: f32 = 0.0
         for i in col { all_tall += s.terms[i].tall }
         let y: f32 = 0.0
         for i in col {
-            let ch = if i == col[col.len() - 1] { h.floor() - y } else { part(h, s.terms[i].tall, all_tall) }
+            let ch = if i == col[col.len() - 1] { let v = h.floor() - y; if v > 0.0 { v } else { 0.0 } } else { part(h, s.terms[i].tall, all_tall) }
             out.push(TermPlace { term: i, x, y, w: cw, h: ch })
             y += ch + 1.0
         }
@@ -431,7 +431,7 @@ pub fn follow(mut s: State, i: u64, told: Vec<ui.terminal.PaneAction>, mut fx: t
             .OpenLink(.Url(url)) => if url.starts_with("https://") || url.starts_with("http://") { fx.run(.Browse(url.clone())) }
             .OpenLink(.File { path, line, col }) => {
                 let at = Pos { line: (line ?? 1).saturating_sub(1), col: (col ?? 1).saturating_sub(1) }
-                let under = if s.terms[i].cwd.is_empty() { s.root.clone() } else { s.terms[i].cwd.clone() }
+                let under = if s.terms[i].cwd.is_empty() { if !s.terms[i].host.is_empty() { s.far_root.clone() } else { s.root.clone() } } else { s.terms[i].cwd.clone() }
                 fx.run(.TermFile { host: s.terms[i].host.clone(), path: if path.starts_with("/") { path.clone() } else { "$under/$path" }, at })
             }
             .Bell | .OscExt(_) | .TmuxControl(_) => ()
@@ -587,6 +587,7 @@ pub fn term_command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request, 
         .Find => act(mut s, i, .OpenFind, mut fx)
         .ClearConsole => {
             s.terms[i].pane.clear_scrollback()
+            s.terms[i].sent([12], s.now)
             fx.run(.TermSend { name: s.terms[i].name.clone(), bytes: [12] })
         }
         .CloseTab => {
@@ -856,6 +857,7 @@ pub fn terminals_beside(s: State, c: Chrome, mut v: ui.View<Action>) {
             rule(mut v, s, 0.0, TERM_BAR - 0.5, w, 0.5, c.line)
             let heads = s.groups(true)
             let each = lesser_f((w - 160.0) / heads.len().to_f32(), 170.0)
+            if each < 40.0 { each = 40.0 }
             let at: f32 = 0.0
             for i in heads {
                 let mates = s.group_of(i)
@@ -865,7 +867,9 @@ pub fn terminals_beside(s: State, c: Chrome, mut v: ui.View<Action>) {
                 v.row(s.terms[i].name, ui.Box { w: fixed(each), h: fixed(22.0), align: .Center, style: v.style(ui.Style { bg: if on { .Some(c.pill) } else { .None }, hover_bg: if on { .None } else { .Some(c.hover) }, radius: 5.0 }) }) { mut v =>
                     let font = ink(11.5, if on { 1 } else { 0 })
                     write(mut v, 6.0, 0.0, 16.0, 22.0, "›_", if s.terms[i].host.is_empty() { c.accent } else { c.ok }, ink(9.0, 4))
-                    write(mut v, 22.0, 0.0, each - 26.0, 22.0, fit(mut v, label, each - 40.0, font), if on { c.text } else { c.dim }, font)
+                    let tw = if each > 26.0 { each - 26.0 } else { 0.0 }
+                    let fw = if each > 40.0 { each - 40.0 } else { 0.0 }
+                    write(mut v, 22.0, 0.0, tw, 22.0, fit(mut v, label, fw, font), if on { c.text } else { c.dim }, font)
                     if s.agents && mates.find_index({ m => s.wants(m) }) is .Some(_) { fill(mut v, each - 12.0, 8.0, 6.0, 6.0, c.accent, 3.0) }
                     v.spacer("pad", fixed(1.0), .Fill)
                 }
@@ -888,14 +892,15 @@ priv fn problems(s: State, c: Chrome, mut v: ui.View<Action>) {
     let h = s.low_inside()
     let (skip, top) = first_of(s.problem_scroll, PROBLEM_ROW, 4.0)
     let total: u64 = 0
-    for list in s.diagnostics.values_view() { total += list.len() + 1 }
+    for list in s.diagnostics.values_view() { if !list.is_empty() { total += list.len() + 1 } }
     rolling(mut v, "problems", skip, top, total) { mut v =>
-        if s.diagnostics.len() == 0 { write(mut v, 16.0, 8.0, w - 30.0, 20.0, "No problems have been found in the project.", c.dim, ink(12.0, 0)) }
+        if total == 0 { write(mut v, 16.0, 8.0, w - 30.0, 20.0, "No problems have been found in the project.", c.dim, ink(12.0, 0)) }
         let paths = s.diagnostics.keys_view()
         let lists = s.diagnostics.values_view()
         let room = (h / PROBLEM_ROW).to_u64() + 2
         let k: u64 = 0
         for f in 0..paths.len() {
+            if lists[f].is_empty() { continue }
             for i in 0..lists[f].len() + 1 {
                 k += 1
                 if k <= skip || k > skip + room { continue }

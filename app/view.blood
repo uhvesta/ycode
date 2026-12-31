@@ -23,7 +23,17 @@ pub fn draw(s: State, mut v: ui.View<Action>) {
                         tab_bar(s, c, mut v)
                         if s.reviewing && s.review is .Some(r) {
                             review_bar(s, c, r, mut v)
-                            match r.page { .Files => review(s, c, r, mut v), .Talk => talk_view(s, c, r, mut v), .Commits => commits_view(s, c, r, mut v) }
+                            match r.page {
+                                .Files => {
+                                    review(s, c, r, mut v)
+                                    if s.has_review_aside() {
+                                        jump_bar(s, c, mut v)
+                                        editor(s, c, mut v)
+                                    }
+                                }
+                                .Talk => talk_view(s, c, r, mut v)
+                                .Commits => commits_view(s, c, r, mut v)
+                            }
                         } else if s.graph is .Some(g) {
                             graph_bar(s, c, g, mut v)
                             graph_view(s, c, g, mut v)
@@ -81,12 +91,18 @@ pub fn State.pointer_at(s: State, x: f32, y: f32) -> ui.PointerCursor {
         return if tab is .Terminal && y >= panel + TERM_BAR && x < right - s.list_room() { term_pointer(s, false, x - left, y - panel - TERM_BAR) } else { .Default }
     }
     if y >= panel { return .Default }
-    if s.in_review() { return if s.aim is .Some(_) { .Pointer } else if s.on_diff_text(x - left, y - s.toolbar() - TABS - JUMP) { .Text } else { .Default } }
+    if s.in_review() {
+        let rev_top = s.toolbar() + TABS + JUMP
+        if s.has_review_aside() && y >= rev_top + s.review_height() + JUMP {
+            return if s.aim is .Some(_) { .Pointer } else if x >= left + s.gutter() && x < right - (if s.show_minimap { MINIMAP } else { 0.0 }) { .Text } else { .Default }
+        }
+        return if s.aim is .Some(_) { .Pointer } else if s.on_diff_text(x - left, y - rev_top) { .Text } else { .Default }
+    }
     if s.graph is .Some(_) { return .Default }
     let code = panel - s.editor_height()
     if s.find is .Some(_) && y >= code - FIND && y < code { return if x >= left + 54.0 && x < right - 206.0 { .Text } else { .Default } }
     if y < code || s.doc() is .None { return .Default }
-    if s.on_page() { return s.page_pointer(x - left, y - s.toolbar() - TABS - JUMP) }
+    if s.on_page() { return s.page_pointer(x - left, y - code) }
     // A name that ⌘ would follow is a link.
     if s.aim is .Some(_) { return .Pointer }
     if x >= left + s.gutter() && x < right - (if s.show_minimap { MINIMAP } else { 0.0 }) { .Text } else { .Default }
@@ -138,26 +154,42 @@ priv fn toolbar(s: State, c: Chrome, mut v: ui.View<Action>) {
             let (status, color, when) = activity_text(s)
             let f12 = ink(12.0, 0)
             let head = "${s.project}: "
-            let hw = v.measure_text(head, f12)
-            write(mut v, ax + 12.0, 12.0, hw + 4.0, 28.0, head, c.text, f12)
             let bf = ink(12.0, 2)
-            let bw = v.measure_text(status, bf)
-            write(mut v, ax + 12.0 + hw, 12.0, bw + 6.0, 28.0, status, if s.activity is .Idle { c.text } else { color }, bf)
             let (errors, warnings) = s.issue_counts()
             let right = ax + aw - 12.0
             if warnings > 0 {
-                write_right(mut v, right - 30.0, 12.0, 30.0, 28.0, "$warnings", c.text, 12.0)
-                fill(mut v, right - 26.0, 20.5, 11.0, 11.0, c.warning, 3.0)
-                write_center(mut v, right - 30.0, 20.5, 19.0, 11.0, "!", ui.Color.srgb(60, 40, 0, 1.0), 9.0, 3)
-                right -= 38.0
+                let wt = "$warnings"
+                let nw = greater_f(v.measure_text(wt, f12), 10.0)
+                write_right(mut v, right - nw, 12.0, nw, 28.0, wt, c.text, 12.0)
+                let ix = right - nw - 15.0
+                fill(mut v, ix, 20.5, 11.0, 11.0, c.warning, 3.0)
+                write_center(mut v, ix - 4.0, 20.5, 19.0, 11.0, "!", ui.Color.srgb(60, 40, 0, 1.0), 9.0, 3)
+                right = ix - 8.0
             }
             if errors > 0 {
-                write_right(mut v, right - 30.0, 12.0, 30.0, 28.0, "$errors", c.text, 12.0)
-                fill(mut v, right - 26.0, 20.5, 11.0, 11.0, c.error, 5.5)
-                write_center(mut v, right - 30.0, 20.5, 19.0, 11.0, "×", WHITE, 10.0, 3)
-                right -= 38.0
+                let et = "$errors"
+                let nw = greater_f(v.measure_text(et, f12), 10.0)
+                write_right(mut v, right - nw, 12.0, nw, 28.0, et, c.text, 12.0)
+                let ix = right - nw - 15.0
+                fill(mut v, ix, 20.5, 11.0, 11.0, c.error, 5.5)
+                write_center(mut v, ix - 4.0, 20.5, 19.0, 11.0, "×", WHITE, 10.0, 3)
+                right = ix - 8.0
             }
-            if !when.is_empty() { write(mut v, ax + 18.0 + hw + bw, 12.0, 180.0, 28.0, "|  $when", c.dim, f12) }
+            let head_room = greater_f(right - (ax + 12.0), 0.0)
+            let shown_head = fit(mut v, head, head_room, f12)
+            let shw = v.measure_text(shown_head, f12)
+            write(mut v, ax + 12.0, 12.0, shw + 4.0, 28.0, shown_head, c.text, f12)
+            let status_room = greater_f(right - (ax + 12.0 + shw) - 4.0, 0.0)
+            let shown_status = fit(mut v, status, status_room, bf)
+            let bw = v.measure_text(shown_status, bf)
+            write(mut v, ax + 12.0 + shw, 12.0, bw + 6.0, 28.0, shown_status, if s.activity is .Idle { c.text } else { color }, bf)
+            if !when.is_empty() {
+                let when_x = ax + 18.0 + shw + bw
+                let when_room = right - when_x - 8.0
+                if when_room > 24.0 {
+                    write(mut v, when_x, 12.0, when_room, 28.0, fit(mut v, "|  $when", when_room, f12), c.dim, f12)
+                }
+            }
             let prog: Option<Progress> = if s.activity is .Idle { s.active_progress() } else { .None }
             if prog is .Some(p) {
                 let frac: f32 = match p.percentage {
@@ -242,9 +274,9 @@ priv fn tab_bar(s: State, c: Chrome, mut v: ui.View<Action>) {
             v.row_ix(i, ui.Box { w: fixed(each), h: .Fill, align: .Center, style, pad: ui.Insets { left: 8.0 } }) { mut v =>
                 rule(mut v, s, each - 0.5, 6.0, 0.5, TABS - 12.0, c.popup_line)
                 let font = ink(12.0, if on { 1 } else { 0 })
-                let name = fit(mut v, s.docs[i].name, each - 62.0, font)
+                let name = fit(mut v, s.docs[i].name, greater_f(each - 62.0, 0.0), font)
                 let tw = v.measure_text(name, font)
-                let x = (each - tw - 18.0) * 0.5
+                let x = greater_f((each - tw - 18.0) * 0.5, if on { 28.0 } else { 6.0 })
                 file_icon(mut v, x, 8.5, 13.0, s.langs, s.docs[i].lang)
                 write(mut v, x + 18.0, 0.0, tw + 6.0, TABS, name, if s.docs[i].is_passing() { if on { c.dim } else { c.faint } } else if on { c.text } else { c.dim }, font)
                 if s.docs[i].buffer.is_dirty() { fill(mut v, each - 18.0, 12.0, 6.0, 6.0, c.dim, 3.0) }
@@ -260,8 +292,8 @@ priv fn tab_bar(s: State, c: Chrome, mut v: ui.View<Action>) {
                 rule(mut v, s, each - 0.5, 6.0, 0.5, TABS - 12.0, c.popup_line)
                 let font = ink(12.0, if on { 1 } else { 0 })
                 let title = match s.pull() { .Some(p) => "#${p.number} ${p.title}", .None => "Code Review" }
-                let name = fit(mut v, title, each - 62.0, font)
-                let x = (each - v.measure_text(name, font) - 18.0) * 0.5
+                let name = fit(mut v, title, greater_f(each - 62.0, 0.0), font)
+                let x = greater_f((each - v.measure_text(name, font) - 18.0) * 0.5, if on { 28.0 } else { 6.0 })
                 write(mut v, x - 2.0, 0.0, 16.0, TABS, "±", if r.notes.is_empty() { c.dim } else { c.accent }, ink(14.0, 2))
                 write(mut v, x + 18.0, 0.0, each, TABS, name, if on { c.text } else { c.dim }, font)
                 if on { icon_button(mut v, "x", .Close, 9.0, 16.0, 16.0, c.dim, c.hover, tip(s, "Close Tab", .CloseTab), .Command(.CloseTab)) }
@@ -285,6 +317,7 @@ priv fn jump_bar(s: State, c: Chrome, mut v: ui.View<Action>) {
     let bg = v.style(ui.Style { bg: .Some(s.colors().bg), clip_children: true })
     v.row("jump", ui.Box { w: .Fill, h: fixed(JUMP), align: .Center, style: bg, pad: ui.Insets { left: 6.0, right: 8.0 } }) { mut v =>
         rule(mut v, s, 0.0, JUMP - 0.5, s.editor_width(), 0.5, c.line)
+        let prose_pad: f32 = if s.doc() is .Some(d) && d.lang is .Some(l) && l < s.langs.len() && s.langs[l].prose { 26.0 } else { 0.0 }
         // Each part of the path: from where to where it is, and the folder it shows.
         let crumbs: Vec<(f32, f32, Option<str>)> = []
         if s.doc() is .Some(d) {
@@ -305,7 +338,7 @@ priv fn jump_bar(s: State, c: Chrome, mut v: ui.View<Action>) {
             let widths: Vec<f32> = []
             for p in trail { let w = v.measure_text(p.0, font) + 37.0; widths.push(w); wide += w }
             let skip: u64 = 0
-            while skip + 1 < trail.len() && x + wide > s.editor_width() - 150.0 { wide -= widths[skip]; skip += 1 }
+            while skip + 1 < trail.len() && x + wide > s.editor_width() - 150.0 - prose_pad { wide -= widths[skip]; skip += 1 }
             if skip > 0 { write(mut v, x, 0.0, 14.0, JUMP, "…", c.dim, font); write(mut v, x + 17.0, 0.0, 10.0, JUMP - 1.0, "›", c.faint, ink(13.0, 0)); x += 30.0 }
             for i in skip..trail.len() {
                 to = x
@@ -326,7 +359,7 @@ priv fn jump_bar(s: State, c: Chrome, mut v: ui.View<Action>) {
         icon_button(mut v, "forward", .Forward, 12.0, 24.0, 20.0, if s.forward.is_empty() { c.faint } else { c.dim }, c.hover, tip(s, "Go Forward", .Forward), .Command(.Forward))
         // Each lies over what is painted of it.
         let at: f32 = 54.0
-        let room = s.editor_width() - 126.0
+        let room = s.editor_width() - 126.0 - prose_pad
         for i in 0..crumbs.len() {
             let (from, to, folder) = crumbs[i].clone()
             let (from, to) = (from - 4.0, to - 12.0)
@@ -351,14 +384,17 @@ priv fn field(mut v: ui.View<Action>, c: Chrome, x: f32, y: f32, w: f32, h: f32,
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - 1.0, y - 1.0, w + 2.0, h + 2.0), fill: ui.Color.clear(), radius: 7.0, border_w: 2.0, border_color: c.accent.with_alpha(0.55) })
     }
     let font = ink(12.0, 0)
+    let inner_w = greater_f(w - 28.0, 0.0)
+    if inner_w <= 0.0 { return }
     if text.is_empty() {
-        write(mut v, x + 24.0, y, w - 28.0, h, hint, c.faint, font)
+        write(mut v, x + 24.0, y, inner_w, h, fit(mut v, hint, inner_w, font), c.faint, font)
         if focused { fill(mut v, x + 23.0, y + 4.0, 1.0, h - 8.0, c.accent, 0.0) }
         return
     }
-    write(mut v, x + 24.0, y, w - 28.0, h, text, c.text, font)
+    let shown = fit(mut v, text, inner_w, font)
+    write(mut v, x + 24.0, y, inner_w, h, shown, c.text, font)
     if focused {
-        let tw = v.measure_text(text, font)
+        let tw = lesser_f(v.measure_text(shown, font), inner_w)
         fill(mut v, x + 25.0 + tw, y + 4.0, 1.0, h - 8.0, c.accent, 0.0)
     }
 }
@@ -369,7 +405,7 @@ priv fn find_bar(s: State, c: Chrome, f: Find, mut v: ui.View<Action>) {
     v.row("find", ui.Box { w: .Fill, h: fixed(FIND), align: .Center, gap: 2.0, style: bg, pad: ui.Insets { left: 60.0, right: 10.0 } }) { mut v =>
         rule(mut v, s, 0.0, FIND - 0.5, w, 0.5, c.line)
         write(mut v, 14.0, 0.0, 40.0, FIND, "Find", c.dim, ink(12.0, 1))
-        field(mut v, c, 54.0, 6.0, w - 260.0, 22.0, f.needle, "Find in file", s.focus is .Find)
+        field(mut v, c, 54.0, 6.0, greater_f(w - 260.0, 0.0), 22.0, f.needle, "Find in file", s.focus is .Find)
         let count = if f.hits.is_empty() { if f.needle.is_empty() { "" } else { "No matches" } } else { "${f.current + 1} of ${f.hits.len()}" }
         write_right(mut v, w - 196.0, 0.0, 80.0, FIND, count, c.dim, 11.5)
         icon(mut v, "glyph", .Search, 12.0, c.dim)
@@ -389,7 +425,7 @@ pub const NOWHERE: (f32, f32) = (-1.0, -1.0)
 
 priv fn editor(s: State, c: Chrome, mut v: ui.View<Action>) {
     let t = s.colors()
-    let h = s.editor_height()
+    let h = s.aside_height()
     let w = s.editor_width()
     let bg = v.style(ui.Style { bg: .Some(t.bg), clip_children: true })
     v.stack("editor", ui.Box { w: .Fill, h: fixed(h), style: bg }) { mut v =>
@@ -455,18 +491,21 @@ priv fn paint_code(s: State, c: Chrome, d: Doc, w: f32, h: f32, mut v: ui.View<A
 
     let tall: fn(Doc, u64, f32) -> f32 = { d, line, lh => d.height_of(line).to_f32() * lh }
     if !selecting { fill(mut v, 0.0, top(d, caret.line, lh), code_w, tall(d, caret.line, lh), t.line, 0.0) }
-    let issues: Vec<Diagnostic> = match s.diagnostics.get_view(d.path) { .Some(list) => list.to_owned(), .None => [] }
     // One pill a line: the worst diagnostic on it.
     let pills: Vec<u64> = []
-    for i in 0..issues.len() {
-        let line = issues[i].from.line
-        if line < first || line >= last || d.hidden_by(line) is .Some(_) { continue }
-        let taken = pills.find_index({ p => issues[p].from.line == line })
-        if taken is .None { pills.push(i) }
-    }
-    for i in pills {
-        let color = if issues[i].severity is .Error { c.error } else if issues[i].severity is .Warning { c.warning } else { c.dim }
-        fill(mut v, gutter - 6.0, top(d, issues[i].from.line, lh), code_w - gutter + 6.0, tall(d, issues[i].from.line, lh), tint(t.bg, color, 0.17), 0.0)
+    if s.diagnostics.get_view(d.path) is .Some(issues) {
+        for i in 0..issues.len() {
+            let line = issues[i].from.line
+            if line < first || line >= last || d.hidden_by(line) is .Some(_) { continue }
+            match pills.find_index({ p => issues[p].from.line == line }) {
+                .None => pills.push(i)
+                .Some(idx) => if severity_rank(issues[i].severity) > severity_rank(issues[pills[idx]].severity) { pills[idx] = i }
+            }
+        }
+        for i in pills {
+            let color = severity_color(c, issues[i])
+            fill(mut v, gutter - 6.0, top(d, issues[i].from.line, lh), code_w - gutter + 6.0, tall(d, issues[i].from.line, lh), tint(t.bg, color, 0.17), 0.0)
+        }
     }
     let picked: Vec<(Pos, Pos)> = if selecting { [(from, to)] } else { [] }
     for m in d.buffer.more { if m.0 < m.1 { picked.push((m.0, m.1)) } else if m.1 < m.0 { picked.push((m.1, m.0)) } }
@@ -477,7 +516,7 @@ priv fn paint_code(s: State, c: Chrome, d: Doc, w: f32, h: f32, mut v: ui.View<A
     for (line, why, color) in halts {
         if line >= d.buffer.lines.len() || d.hidden_by(line) is .Some(_) { continue }
         let y = top(d, line, lh)
-        fill(mut v, 0.0, y, w, tall(d, line, lh), tint(t.bg, color, 0.24), 0.0)
+        fill(mut v, 0.0, y, code_w, tall(d, line, lh), tint(t.bg, color, 0.24), 0.0)
         let font = ink(11.0, 1)
         let long = v.measure_text(why, font)
         // Only where the line leaves room for it.
@@ -514,19 +553,24 @@ priv fn paint_code(s: State, c: Chrome, d: Doc, w: f32, h: f32, mut v: ui.View<A
             let p = f.hits[i]
             if p.line < first || p.line >= last || d.hidden_by(p.line) is .Some(_) { continue }
             let a = display_col(d.buffer.lines[p.line], p.col)
-            let b = display_col(d.buffer.lines[p.line], p.col + f.needle.len())
+            let b = display_col(d.buffer.lines[p.line], lesser(p.col + f.needle.len(), d.buffer.lines[p.line].len()))
             let color = if i == f.current { tint(t.bg, ui.Color.srgb(255, 214, 10, 1.0), 0.62) } else { tint(t.bg, ui.Color.srgb(255, 214, 10, 1.0), 0.26) }
             for (part, x0, x1) in d.pieces(p.line, a, b) { fill(mut v, left + x0.to_f32() * cell - 1.0, top(d, p.line, lh) + part.to_f32() * lh + 1.0, (x1 - x0).to_f32() * cell + 2.0, lh - 2.0, color, 3.0) }
         }
     }
+    let hint_idx: u64 = 0
+    if s.show_hints && !d.hints.is_empty() {
+        let lo: u64 = 0
+        let hi = d.hints.len()
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if d.hints[mid].pos.line < first { lo = mid + 1 } else { hi = mid }
+        }
+        hint_idx = lo
+    }
     for line in first..last {
         if d.hidden_by(line) is .Some(_) { continue }
         let y = top(d, line, lh)
-        let stop = d.breakpoints.contains(line)
-        let rejected = d.unverified.find_index({ u => u.0 == line }) is .Some(_)
-        let on = line == caret.line
-        let number = if stop && !rejected { WHITE } else if on { t.colors[T_PLAIN].with_alpha(0.85) } else { t.colors[T_COMMENT].with_alpha(0.75) }
-        write(mut v, 0.0, y, gutter - 15.0, lh, "${line + 1}", number, small)
         let text = d.buffer.lines[line]
         let wrap = d.wrap_of(line)
         if line < d.spans.len() && (d.spans[line].is_empty() || d.spans[line][d.spans[line].len() - 1].end.to_u64() == text.len()) {
@@ -550,28 +594,30 @@ priv fn paint_code(s: State, c: Chrome, d: Doc, w: f32, h: f32, mut v: ui.View<A
                 write_center(mut v, x - 4.0, y - 2.0, 30.0, lh, "…", t.colors[T_PLAIN], 12.0, 3)
             }
         }
-        if s.show_hints && !d.hints.is_empty() {
-            let has_hint = false
-            for hi in d.hints { if hi.pos.line == line { has_hint = true; break } }
-            if has_hint {
+        if s.show_hints && hint_idx < d.hints.len() {
+            while hint_idx < d.hints.len() && d.hints[hint_idx].pos.line < line { hint_idx += 1 }
+            if hint_idx < d.hints.len() && d.hints[hint_idx].pos.line == line {
                 let (row, col) = d.spot(line, display_col(text, text.len()))
                 let fold_pad: f32 = if d.folds.find_index({ f => f.0 == line }) is .Some(_) { 28.0 } else { 0.0 }
                 let hx = left + (col.to_f32() + 1.0) * cell + fold_pad
                 let hy = row.to_f32() * lh - d.scroll
                 // Leave room for any right-aligned inline diagnostic banner on this line.
                 let limit_x = code_w - 8.0
-                for issue in issues {
-                    if issue.from.line == line {
-                        let why = issue.message.split("\n")[0]
-                        let long = v.measure_text(why, ink(11.0, 1))
-                        let diag_x = code_w - long - 28.0
-                        if diag_x < limit_x { limit_x = diag_x }
-                        break
+                if s.diagnostics.get_view(d.path) is .Some(issues) {
+                    for p in pills {
+                        if issues[p].from.line == line {
+                            let why = issues[p].message.split("\n")[0]
+                            let long = v.measure_text(why, ink(11.5, 1))
+                            let diag_x = code_w - long - 34.0
+                            if diag_x < limit_x { limit_x = diag_x }
+                            break
+                        }
                     }
                 }
                 let hint_font = ink(greater_f(s.font_size - 1.5, 10.0), ui.FACE_MONO)
-                for hi in d.hints {
-                    if hi.pos.line != line { continue }
+                while hint_idx < d.hints.len() && d.hints[hint_idx].pos.line == line {
+                    let hi = d.hints[hint_idx]
+                    hint_idx += 1
                     let lw = v.measure_text(hi.label, hint_font)
                     let pill_w = lw + 10.0
                     if hx + pill_w > limit_x { break }
@@ -587,20 +633,32 @@ priv fn paint_code(s: State, c: Chrome, d: Doc, w: f32, h: f32, mut v: ui.View<A
             }
         }
     }
-    if s.aim is .Some(a) && a.from.line >= first && a.from.line < last && a.to.col <= d.buffer.lines[a.from.line].len() {
+    if s.aim is .Some(a) && a.from.line >= first && a.from.line < last && d.hidden_by(a.from.line) is .None && a.to.col <= d.buffer.lines[a.from.line].len() {
         // Under ⌘ the word is lit; with ⌃ as well it is a link.
         let line = d.buffer.lines[a.from.line]
-        let (row, col) = d.spot(a.from.line, display_col(line, a.from.col))
-        let wide = (display_col(line, a.to.col) - display_col(line, a.from.col)).to_f32() * cell
-        let x = left + col.to_f32() * cell
-        let y = row.to_f32() * lh - d.scroll
-        if x >= gutter {
-            if a.jump {
-                fill(mut v, x, y, wide, lh, t.bg, 0.0)
-                write(mut v, x, y, wide + cell, lh, line[a.from.col..a.to.col], c.accent, code)
-                fill(mut v, x, y + lh - 3.0, wide, 1.0, c.accent, 0.0)
-            } else {
-                fill(mut v, x - 2.0, y + 1.0, wide + 4.0, lh - 2.0, c.accent.with_alpha(0.28), 4.0)
+        let y = top(d, a.from.line, lh)
+        let c0 = display_col(line, a.from.col)
+        let c1 = display_col(line, a.to.col)
+        if a.jump {
+            for (part, x0, x1) in d.pieces(a.from.line, c0, c1) {
+                let px = left + x0.to_f32() * cell
+                let pw = (x1 - x0).to_f32() * cell
+                let py = y + part.to_f32() * lh
+                if px + pw > gutter {
+                    let sx = greater_f(px, gutter)
+                    fill(mut v, sx, py, px + pw - sx, lh, t.bg, 0.0)
+                    fill(mut v, sx, py + lh - 3.0, px + pw - sx, 1.0, c.accent, 0.0)
+                }
+            }
+            run_rows(mut v, d, d.wrap_of(a.from.line), h, gutter, y, lh, cell, shown, c0, line[a.from.col..a.to.col], c.accent, code)
+        } else {
+            for (part, x0, x1) in d.pieces(a.from.line, c0, c1) {
+                let px = left + x0.to_f32() * cell
+                let pw = (x1 - x0).to_f32() * cell
+                if px + pw > gutter {
+                    let sx = greater_f(px - 2.0, gutter)
+                    fill(mut v, sx, y + part.to_f32() * lh + 1.0, px + pw + 2.0 - sx, lh - 2.0, c.accent.with_alpha(0.28), 4.0)
+                }
             }
         }
     }
@@ -613,38 +671,51 @@ priv fn paint_code(s: State, c: Chrome, d: Doc, w: f32, h: f32, mut v: ui.View<A
         for (part, x0, x1) in d.pieces(p.line, display_col(line, p.col), display_col(line, to)) { fill(mut v, left + x0.to_f32() * cell - 1.0, y + part.to_f32() * lh + 1.0, (x1 - x0).to_f32() * cell + 2.0, lh - 2.0, ui.Color.srgb(255, 214, 10, 1.0), 3.0) }
         run_rows(mut v, d, d.wrap_of(p.line), h, gutter, y, lh, cell, shown, display_col(line, p.col), line[p.col..to], ui.Color.srgb(0, 0, 0, 1.0), code)
     }
-    for issue in issues {
-        if issue.from.line < first || issue.from.line >= last || d.hidden_by(issue.from.line) is .Some(_) { continue }
-        let line = d.buffer.lines[issue.from.line]
-        let a = display_col(line, issue.from.col)
-        let end = if issue.to.line == issue.from.line { issue.to.col } else { line.len() }
-        let b = greater(display_col(line, end), a + 1)
-        let color = if issue.severity is .Error { c.error } else if issue.severity is .Warning { c.warning } else { c.dim }
-        for (part, x0, x1) in d.pieces(issue.from.line, a, b) { fill(mut v, left + x0.to_f32() * cell, top(d, issue.from.line, lh) + (part.to_f32() + 1.0) * lh - 2.0, (x1 - x0).to_f32() * cell, 1.5, color, 0.75) }
+    if s.diagnostics.get_view(d.path) is .Some(issues) {
+        for i in 0..issues.len() {
+            let issue = issues[i]
+            if issue.from.line < first || issue.from.line >= last || d.hidden_by(issue.from.line) is .Some(_) { continue }
+            let line = d.buffer.lines[issue.from.line]
+            let a = display_col(line, issue.from.col)
+            let end = if issue.to.line == issue.from.line { issue.to.col } else { line.len() }
+            let b = greater(display_col(line, end), a + 1)
+            let color = severity_color(c, issue)
+            for (part, x0, x1) in d.pieces(issue.from.line, a, b) { fill(mut v, left + x0.to_f32() * cell, top(d, issue.from.line, lh) + (part.to_f32() + 1.0) * lh - 2.0, (x1 - x0).to_f32() * cell, 1.5, color, 0.75) }
+        }
     }
     if across > 0 {
         fill(mut v, 0.0, 0.0, gutter - 6.0, h, t.bg, 0.0)
         if !selecting { fill(mut v, 0.0, top(d, caret.line, lh), gutter - 6.0, tall(d, caret.line, lh), t.line, 0.0) }
     }
     for line in d.breakpoints {
-        if d.hidden_by(line) is .Some(_) { continue }
+        if line < first || line >= last || d.hidden_by(line) is .Some(_) { continue }
         let rejected = d.unverified.find_index({ u => u.0 == line }) is .Some(_)
         let color = if rejected { c.dim } else if d.placed.find_index({ p => p.0 == line }) is .None { c.accent } else { c.agent }
         let alpha: f32 = if rejected || s.stops_off { 0.35 } else { 1.0 }
         fill(mut v, 5.0, top(d, line, lh) + 1.5, gutter - 16.0, lh - 3.0, color.with_alpha(alpha), 3.5)
     }
+    for line in first..last {
+        if d.hidden_by(line) is .Some(_) { continue }
+        let y = top(d, line, lh)
+        let stop = d.breakpoints.contains(line)
+        let rejected = d.unverified.find_index({ u => u.0 == line }) is .Some(_)
+        let on = line == caret.line
+        let number = if stop && !rejected { WHITE } else if on { t.colors[T_PLAIN].with_alpha(0.85) } else { t.colors[T_COMMENT].with_alpha(0.75) }
+        write(mut v, 0.0, y, gutter - 15.0, lh, "${line + 1}", number, small)
+    }
     for b in d.bars {
+        if b.line + b.count < first || b.line >= last { continue }
         if b.count > 0 && d.hidden_by(b.line) is .Some(f) && b.line + b.count <= f.1 + 1 { continue }
         let y = top(d, b.line, lh)
         if b.kind is .Removed { fill(mut v, 0.0, y - 2.0, 7.0, 4.0, c.error, 1.0) } else { fill(mut v, 0.0, y, 3.0, top(d, b.line + b.count, lh) - y, if b.kind is .Added { c.ok } else { c.accent }, 0.0) }
     }
-    for line in d.bookmarks { if d.hidden_by(line) is .None { fill(mut v, gutter - 11.0, top(d, line, lh) + 4.0, 3.0, lh - 8.0, c.warning, 1.5) } }
+    for line in d.bookmarks { if line >= first && line < last && d.hidden_by(line) is .None { fill(mut v, gutter - 11.0, top(d, line, lh) + 4.0, 3.0, lh - 8.0, c.warning, 1.5) } }
     for lens in d.test_lenses {
-        if d.hidden_by(lens.line) is .Some(_) { continue }
+        if lens.line < first || lens.line >= last || d.hidden_by(lens.line) is .Some(_) { continue }
         let color = match lens.state { .Idle => c.dim, .Running => c.accent, .Passed => c.ok, .Failed => c.error }
         write(mut v, 4.0, top(d, lens.line, lh), 14.0, lh, test_diamond_glyph(lens.state), color, small)
     }
-    for i in pills { pill(s, c, issues[i], d, code_w, mut v) }
+    if s.diagnostics.get_view(d.path) is .Some(issues) { for i in pills { pill(s, c, issues[i], d, code_w, mut v) } }
     if s.focus is .Editor {
         for k in 0..d.buffer.more.len() + 1 {
             let at = if k == d.buffer.more.len() { caret } else { d.buffer.more[k].0 }
@@ -658,7 +729,9 @@ priv fn paint_code(s: State, c: Chrome, d: Doc, w: f32, h: f32, mut v: ui.View<A
                 fill(mut v, x, y, long + 2.0, lh, tint(t.bg, t.colors[T_PLAIN], 0.1), 0.0)
                 write(mut v, x, y, long + 8.0, lh, text, t.colors[T_PLAIN], code)
                 fill(mut v, x, y + lh - 2.0, long, 1.0, t.colors[T_PLAIN], 0.0)
-                x += v.measure_text(text[0..lesser(inner, text.len())], code)
+                let cut = lesser(inner, text.len())
+                while cut > 0 && cut < text.len() && text.byte(cut) >= 128 && text.byte(cut) < 192 { cut -= 1 }
+                x += v.measure_text(text[0..cut], code)
             }
             fill(mut v, x - 0.75, y + 1.0, 1.75, lh - 2.0, t.cursor, 0.5)
         }
@@ -749,6 +822,8 @@ priv fn pill(s: State, c: Chrome, d: Diagnostic, doc: Doc, code_w: f32, mut v: u
 
 pub fn severity_color(c: Chrome, d: Diagnostic) -> ui.Color { if d.severity is .Error { c.error } else if d.severity is .Warning { c.warning } else { c.dim } }
 
+priv fn severity_rank(s: Severity) -> u8 { if s is .Error { 3 } else if s is .Warning { 2 } else if s is .Note { 1 } else { 0 } }
+
 /// Says what is wrong at the right end of a row, whose text ends at `used`.
 pub fn pill_at(s: State, c: Chrome, d: Diagnostic, used: f32, code_w: f32, y: f32, mut v: ui.View<Action>) {
     let lh = s.line_height()
@@ -780,28 +855,31 @@ priv fn minimap(s: State, c: Chrome, d: Doc, x: f32, h: f32, mut v: ui.View<Acti
     let most = MINIMAP - 16.0
     let plain_rows = d.folds.is_empty() && d.wraps.is_empty()
     let line_limit = lesser(d.spans.len(), d.buffer.lines.len())
-    for row in first..last {
+    let row = first
+    while row < last {
         let line = row
-        let from: u64 = 0
-        let to: u64 = 1_000_000_000
-        let inset: u64 = 0
+        let wrap: Option<u64> = .None
+        let part0: u64 = 0
+        let h_line: u64 = 1
         if !plain_rows {
             let (ln, part) = d.seat(row)
             line = ln
             if line >= line_limit { break }
-            let wrap = d.wrap_of(line)
-            let h_line: u64 = match wrap { .Some(wi) => d.wraps[wi].starts.len() + 1, .None => 1 }
+            wrap = d.wrap_of(line)
+            h_line = match wrap { .Some(wi) => d.wraps[wi].starts.len() + 1, .None => 1 }
             // Here is a comment.
-            if part >= h_line { continue }
-            let (f0, t0, i0) = d.part(wrap, part)
-            from = f0; to = t0; inset = i0
+            if part >= h_line { row += 1; continue }
+            part0 = part
         } else if line >= line_limit {
             break
         }
-        let y = 6.0 + row.to_f32() * MINI_LINE - shift
+        let end_part = lesser(h_line, part0 + (last - row))
         let text = d.buffer.lines[line]
         let at: u64 = 0
         let col: u64 = 0
+        let cur_part = part0
+        let (from, to, inset) = d.part(wrap, cur_part)
+        let y = 6.0 + (row + cur_part - part0).to_f32() * MINI_LINE - shift
         let has_bar = false
         let bar_x0: f32 = 0.0
         let bar_x1: f32 = 0.0
@@ -812,32 +890,56 @@ priv fn minimap(s: State, c: Chrome, d: Doc, x: f32, h: f32, mut v: ui.View<Acti
             while a < b && (text.byte(a) == ' ' || text.byte(a) == '\t') { a += 1 }
             if a >= b { continue }
             let start = display_from(text, at, col, a)
-            if start >= to { break }
             col = display_from(text, a, start, b)
             at = b
-            let c0 = greater(start, from)
-            let c1 = lesser(col, to)
-            if c1 <= c0 { continue }
-            let x0 = (c0 - from + inset).to_f32() * 0.95
-            let x1 = (c1 - from + inset).to_f32() * 0.95
-            if x0 >= most { break }
-            if x1 > most { x1 = most }
-            if has_bar && sp.tok == bar_tok && x0 <= bar_x1 + 2.0 {
-                if x1 > bar_x1 { bar_x1 = x1 }
-            } else {
-                if has_bar { fill(mut v, x + 8.0 + bar_x0, y, bar_x1 - bar_x0, 1.6, t.colors[bar_tok.to_u64()].with_alpha(0.6), 0.0) }
-                has_bar = true
-                bar_x0 = x0
-                bar_x1 = x1
-                bar_tok = sp.tok
+            while cur_part < end_part && start >= to {
+                if has_bar { fill(mut v, x + 8.0 + bar_x0, y, bar_x1 - bar_x0, 1.6, t.colors[bar_tok.to_u64()].with_alpha(0.6), 0.0); has_bar = false }
+                cur_part += 1
+                if cur_part >= end_part { break }
+                let (f0, t0, i0) = d.part(wrap, cur_part)
+                from = f0; to = t0; inset = i0
+                y = 6.0 + (row + cur_part - part0).to_f32() * MINI_LINE - shift
+            }
+            if cur_part >= end_part { break }
+            let p = cur_part
+            while p < end_part {
+                let (pf, pt, pi) = if p == cur_part { (from, to, inset) } else { d.part(wrap, p) }
+                if start >= pt { p += 1; continue }
+                if col <= pf { break }
+                if p != cur_part {
+                    if has_bar { fill(mut v, x + 8.0 + bar_x0, y, bar_x1 - bar_x0, 1.6, t.colors[bar_tok.to_u64()].with_alpha(0.6), 0.0); has_bar = false }
+                    cur_part = p; from = pf; to = pt; inset = pi
+                    y = 6.0 + (row + cur_part - part0).to_f32() * MINI_LINE - shift
+                }
+                let c0 = greater(start, pf)
+                let c1 = lesser(col, pt)
+                let x0 = (c0 - pf + pi).to_f32() * 0.95
+                let x1 = (c1 - pf + pi).to_f32() * 0.95
+                if x0 < most {
+                    if x1 > most { x1 = most }
+                    if has_bar && sp.tok == bar_tok && x0 <= bar_x1 + 2.0 {
+                        if x1 > bar_x1 { bar_x1 = x1 }
+                    } else {
+                        if has_bar { fill(mut v, x + 8.0 + bar_x0, y, bar_x1 - bar_x0, 1.6, t.colors[bar_tok.to_u64()].with_alpha(0.6), 0.0) }
+                        has_bar = true
+                        bar_x0 = x0
+                        bar_x1 = x1
+                        bar_tok = sp.tok
+                    }
+                }
+                if col <= pt { break }
+                p += 1
             }
         }
         if has_bar { fill(mut v, x + 8.0 + bar_x0, y, bar_x1 - bar_x0, 1.6, t.colors[bar_tok.to_u64()].with_alpha(0.6), 0.0) }
+        row += end_part - part0
     }
     if s.diagnostics.get_view(d.path) is .Some(list) {
         for i in 0..list.len() {
-            let color = if list[i].severity is .Error { c.error } else { c.warning }
-            fill(mut v, x + 2.0, 5.0 + d.row_of(list[i].from.line).to_f32() * MINI_LINE - shift, 3.0, 3.0, color, 1.5)
+            let r = d.row_of(list[i].from.line)
+            if r < first || r >= last { continue }
+            let color = severity_color(c, list[i])
+            fill(mut v, x + 2.0, 5.0 + r.to_f32() * MINI_LINE - shift, 3.0, 3.0, color, 1.5)
         }
     }
 }
@@ -853,8 +955,18 @@ pub fn State.typing_at(s: State) -> (f32, f32, f32) {
         let top = s.toolbar() + TABS + JUMP + (if s.find is .Some(_) { FIND } else { 0.0 })
         return (left + s.gutter() + col.saturating_sub(d.across).to_f32() * s.cell(), top + row.to_f32() * lh - d.scroll, lh)
     }
+    if s.focus is .Find { return (left + 78.0, s.toolbar() + TABS + JUMP + 6.0, 22.0) }
     if s.focus is .Terminal(side) { return (if side { left + s.editor_width() } else { left }, s.height - (if side { s.height * 0.5 } else { s.low_room() + STATUS }), lh) }
     (left + s.editor_width() * 0.5, s.toolbar() + 60.0, lh)
+}
+
+priv fn selected_len(b: Buffer) -> u64 {
+    let (a, z) = b.range()
+    if a == z { return 0 }
+    if a.line == z.line { return z.col - a.col }
+    let n = b.lines[a.line].len() - a.col + 1
+    for line in a.line + 1..z.line { n += b.lines[line].len() + 1 }
+    n + z.col
 }
 
 priv fn status_bar(s: State, c: Chrome, mut v: ui.View<Action>) {
@@ -865,8 +977,11 @@ priv fn status_bar(s: State, c: Chrome, mut v: ui.View<Action>) {
         if s.doc() is .Some(d) {
             let at = d.buffer.cursor
             let col = display_col(d.buffer.lines[at.line], at.col) + 1
-            let selected = if d.buffer.has_selection() { "${d.buffer.selected().len()} selected   " } else { "" }
-            if d.conflict { write(mut v, 300.0, 0.0, 330.0, STATUS, "Changed on disk. Saving keeps your version.", c.warning, ink(11.0, 1)) }
+            let selected = if d.buffer.has_selection() { "${selected_len(d.buffer)} selected   " } else { "" }
+            if d.conflict {
+                let cw = greater_f(w - 600.0, 0.0)
+                if cw > 40.0 { write(mut v, 300.0, 0.0, cw, STATUS, fit(mut v, "Changed on disk. Saving keeps your version.", cw, ink(11.0, 1)), c.warning, ink(11.0, 1)) }
+            }
             write_right(mut v, w - 294.0, 0.0, 280.0, STATUS, "${selected}Line: ${at.line + 1}  Col: $col", c.dim, 11.0)
         }
         let server = match s.lang() {
@@ -907,13 +1022,13 @@ priv fn debugger(s: State, c: Chrome, k: Session, mut v: ui.View<Action>) {
         v.row("panes", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             v.stack("variables", ui.Box { w: fixed(half), h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
                 let rows = k.visible()
-                for r in 0..rows.len() {
-                    let y = 4.0 + r.to_f32() * 18.0 - s.debug_scroll
-                    if y < -18.0 || y > room { continue }
-                    let x = k.variables[rows[r]].clone()
-                    let left = 24.0 + x.depth.to_f32() * 14.0
-                    v.col("at${x.id}", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: if y > 0.0 { y } else { 0.0 } } }) { mut v =>
-                        v.row("row", ui.Box { w: .Fill, h: fixed(18.0), style: v.style(ui.Style { hover_bg: .Some(c.hover) }) }) { mut v =>
+                let (first, top) = first_of(s.debug_scroll, 18.0, 4.0)
+                let shown = (room / 18.0).to_u64() + 2
+                rolling(mut v, "vars", first, top, rows.len()) { mut v =>
+                    for r in first..lesser(first + shown, rows.len()) {
+                        let x = k.variables[rows[r]].clone()
+                        let left = 24.0 + x.depth.to_f32() * 14.0
+                        v.row_ix(r, ui.Box { w: .Fill, h: fixed(18.0), style: v.style(ui.Style { hover_bg: .Some(c.hover) }) }) { mut v =>
                             if x.under > 0 { chevron(mut v, left - 13.0, 4.0, x.open, c.dim) }
                             let nw = v.measure_text(x.name, font)
                             write(mut v, left, 0.0, nw + 4.0, 18.0, x.name, t.colors[T_VAR], font)
@@ -937,7 +1052,7 @@ priv fn debugger(s: State, c: Chrome, k: Session, mut v: ui.View<Action>) {
                 for i in 0..s.console.len() {
                     let y = 6.0 + i.to_f32() * 17.0 - s.console_scroll
                     if y < -17.0 || y > room { continue }
-                    write(mut v, 10.0, y, w - half - 14.0, 17.0, s.console[i], if s.console[i].starts_with("$$ ") { t.colors[T_COMMENT] } else { t.colors[T_PLAIN] }, font)
+                    write(mut v, 10.0, y, w - half - 14.0, 17.0, s.console[i], if s.console[i].starts_with("$ ") { t.colors[T_COMMENT] } else { t.colors[T_PLAIN] }, font)
                 }
                 v.spacer("fill", .Fill, .Fill)
             }

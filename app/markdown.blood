@@ -31,7 +31,7 @@ pub enum Backing { Block, Bar, Rule, Chip, Box, Ticked, Stroke }
 pub struct Slab { pub from: u64, pub to: u64, pub words: Vec<Words> = [], pub plates: Vec<Plate> = [], pub text: Vec<u8> = [], pub code: Option<u64> = .None, pub h: f32, pub tight: bool = false, pub shots: Vec<Shot> = [] }
 
 /// A page set in type, and what it was made of. The blocks from `first` on were last drawn at `tops`.
-pub struct Setting { gauge: Gauge = Gauge {}, first: u64 = 0, tops: Vec<f32> = [], path: str = "", rev: u64 = 0, painted: u64 = 0, pictures: u64 = 0, slabs: Vec<Slab> = [], links: Vec<str> = [], left: f32 = 0.0, scroll: f32 = 0.0, most: f32 = 0.0, width: f32 = 0.0, tries: u8 = 0 }
+pub struct Setting { gauge: Gauge = Gauge {}, first: u64 = 0, tops: Vec<f32> = [], path: str = "", rev: u64 = 0, painted: u64 = 0, pictures: u64 = 0, slabs: Vec<Slab> = [], links: Vec<str> = [], left: f32 = 0.0, scroll: f32 = 0.0, most: f32 = 0.0, width: f32 = 0.0, size: f32 = 0.0, tries: u8 = 0 }
 
 const HUE_TEXT: u8 = 40
 const HUE_DIM: u8 = 41
@@ -81,12 +81,13 @@ priv struct Look { size: f32, face: u8 = 0, hue: u8 = HUE_TEXT, link: u32 = 0, c
 /// How wide each character is in each size on the page: a font spaces its letters by size, so one size
 /// says little of another. The view only guesses at a text it hasn't measured yet and takes few at a
 /// time, too few for all the words of a long page.
-pub struct Gauge { rows: Vec<GaugeRow> = [], odd: Map<u64, f32> = Map.new() }
+pub struct Gauge { rows: Vec<GaugeRow> = [], odd: Map<u64, f32> = Map.new(), measured: u64 = 0 }
 pub struct GaugeRow { size: f32, face: u8, w: Vec<f32> }
 
 priv fn Gauge.row(mut g: Gauge, mut v: ui.View<Action>, size: f32, face: u8) -> u64 {
     if g.rows.find_index({ r => r.size == size && r.face == face }) is .Some(k) { return k }
-    g.rows.push(GaugeRow { size, face, w: Vec.filled<f32>(95, if face == ui.FACE_MONO { v.measure_text("M", ink(size, face)) } else { -1.0 }) })
+    let init = if face == ui.FACE_MONO { g.measured += 1; v.measure_text("M", ink(size, face)) } else { -1.0 }
+    g.rows.push(GaugeRow { size, face, w: Vec.filled<f32>(95, init) })
     g.rows.len() - 1
 }
 
@@ -112,12 +113,12 @@ pub fn Gauge.of(mut g: Gauge, mut v: ui.View<Action>, text: str, size: f32, face
         let b = text.byte(i)
         if b >= 32 && b < 127 {
             let at = b.to_u64() - 32
-            if g.rows[k].w[at] < 0.0 { g.rows[k].w[at] = v.measure_text(text[i..end], ink(size, face)) }
+            if g.rows[k].w[at] < 0.0 { g.rows[k].w[at] = v.measure_text(text[i..end], ink(size, face)); g.measured += 1 }
             sum += g.rows[k].w[at]
         } else {
             let key = odd_key(text, i, end, size, face)
             let w = g.odd.get(key) ?? -1.0
-            if w < 0.0 { w = v.measure_text(text[i..end], ink(size, face)); let _ = g.odd.insert(key, w) }
+            if w < 0.0 { w = v.measure_text(text[i..end], ink(size, face)); let _ = g.odd.insert(key, w); g.measured += 1 }
             sum += w
         }
         i = end
@@ -221,7 +222,7 @@ priv fn Reading.take(mut r: Reading, ev: md.Inline) {
             add_words(mut r.bits, shown, Look { link: r.links.len().to_u32(), hue: HUE_LINK, ..now }, mut r.gap)
         }
         .Open { tag } => match tag { .Em => r.em += 1, .Strong => r.strong += 1, .Del => r.struck += 1 }
-        .Close { tag } => match tag { .Em => r.em -= 1, .Strong => r.strong -= 1, .Del => r.struck -= 1 }
+        .Close { tag } => match tag { .Em => r.em = r.em.saturating_sub(1), .Strong => r.strong = r.strong.saturating_sub(1), .Del => r.struck = r.struck.saturating_sub(1) }
         .Link { dest, .. } => { r.links.push(std.text.from_utf8_lossy(dest)); r.link = r.links.len().to_u32() }
         .EndLink => r.link = 0
         .Image { dest, .. } => {
@@ -257,7 +258,7 @@ pub fn set_page(d: Doc, w: f32, size: f32, pictures: [Picture], mut g: Gauge, mu
     let text = std.text.Builder.new()
     let starts: Vec<u64> = []
     // What comes before the first `---` and the next is about the page, not on it.
-    let skip: u64 = if d.buffer.lines[0] == "---" { match d.buffer.lines[1..].find_index({ l => l == "---" }) { .Some(at) => at + 2, .None => 0 } } else { 0 }
+    let skip: u64 = if !d.buffer.lines.is_empty() && d.buffer.lines[0] == "---" { match d.buffer.lines[1..].find_index({ l => l == "---" }) { .Some(at) => at + 2, .None => 0 } } else { 0 }
     for i in 0..d.buffer.lines.len() {
         starts.push(text.len())
         if i >= skip { text.push_str(d.buffer.lines[i]) }
@@ -402,6 +403,7 @@ priv fn code_line(mut g: Gauge, mut v: ui.View<Action>, mut out: Slab, d: Doc, l
 
 priv fn set_table(mut g: Gauge, mut v: ui.View<Action>, mut out: Slab, text: [u8], heads: [md.TableColumn], body: u64, base: Look, x: f32, room: f32, mut inlines: md.Inlines, mut links: Vec<str>) -> f32 {
     let n = heads.len
+    if n == 0 { return 0.0 }
     let rows: Vec<Vec<Vec<Bit>>> = []
     let first: Vec<Vec<Bit>> = []
     for h in heads { first.push(inline_bits(text[h.cell.start..h.cell.end], Look { face: 3, ..base }, true, mut inlines, mut links)) }
@@ -435,7 +437,9 @@ priv fn set_table(mut g: Gauge, mut v: ui.View<Action>, mut out: Slab, text: [u8
         let spare: f32 = 0.0
         let want: f32 = 0.0
         for w in widths { if w <= share { spare += share - w } else { want += w - share } }
-        for k in 0..n { if widths[k] > share { widths[k] = share + spare * (widths[k] - share) / want } }
+        if want > 0.0 {
+            for k in 0..n { if widths[k] > share { widths[k] = share + spare * (widths[k] - share) / want } }
+        }
         all = room
     }
     let y: f32 = 0.0
@@ -890,12 +894,14 @@ pub fn page_view(s: State, c: Chrome, d: Doc, p: Page, mut v: ui.View<Action>) {
     // Setting it in type is the work, so it is done when something changed and kept in between.
     let kept: Option<Setting> = if s.page_box == 0 { .None } else { .Some(std.hot.box_take<Setting>(s.page_box)) }
     let set = kept ?? Setting {}
-    if set.path != d.path || set.rev != d.buffer.rev || set.width != w * size || set.painted != d.painted || set.pictures != s.pictures.len() { set.tries = 0 }
+    if set.path != d.path || set.rev != d.buffer.rev || set.width != w || set.size != size || set.painted != d.painted || set.pictures != s.pictures.len() { set.tries = 0 }
     // The first few times go by widths that the view had yet to measure.
     if set.tries < 5 {
-        let g = Gauge {}
+        let g = std.mem.replace(mut set.gauge, Gauge {})
+        let before = g.measured
         let (slabs, links) = set_page(d, w, size, s.pictures, mut g, mut v)
-        set = Setting { path: d.path.clone(), rev: d.buffer.rev, width: w * size, painted: d.painted, pictures: s.pictures.len(), slabs, links, tries: set.tries + 1, gauge: g }
+        let next_tries: u8 = if g.measured == before { 5 } else { set.tries + 1 }
+        set = Setting { path: d.path.clone(), rev: d.buffer.rev, width: w, size, painted: d.painted, pictures: s.pictures.len(), slabs, links, tries: next_tries, gauge: g }
     }
     // A comment goes under the block that its line is in, and one between blocks under the one before.
     let cards = s.cards()

@@ -23,6 +23,12 @@ pub fn navigator(s: State, c: Chrome, mut v: ui.View<Action>) {
                 icon_button(mut v, NAVIGATORS[i], NAV_ICONS[i], 14.0, 26.0, 22.0, if on { c.accent } else { c.dim }, c.hover, tip(s, "${NAVIGATORS[i]} Navigator", .Navigator(i.to_u8())), .Command(.Navigator(i.to_u8())))
             }
         }
+        if s.in_review() {
+            v.row("review_nav", ui.Box { w: .Fill, h: fixed(28.0), align: .Center, justify: .Center, pad: ui.Insets { left: 8.0, right: 8.0 } }) { mut v =>
+                rule(mut v, s, 0.0, 27.5, s.nav_width, 0.5, c.line)
+                choice(mut v, c, "mode", ["All Files", "Changes"], if s.navigator == 1 { 1 } else { 0 }, { i => .Command(.Navigator(i.to_u8())) })
+            }
+        }
         match s.navigator {
             0 => project_tree(s, c, mut v)
             1 => change_list(s, c, mut v)
@@ -264,19 +270,39 @@ priv fn issue_list(s: State, c: Chrome, mut v: ui.View<Action>) {
     if s.diagnostics.len() == 0 { empty(s, c, "No Issues", mut v); return }
     let paths = s.diagnostics.keys_view()
     let lists = s.diagnostics.values_view()
-    let tall: Vec<f32> = []
-    for list in lists { tall.push(ROW); for _ in 0..list.len() { tall.push(36.0) } }
-    let (first, top) = first_among(s.list_scroll, tall, LIST_PAD)
-    rolling(mut v, "issues", first, top, tall.len()) { mut v =>
+    let total: u64 = 0
+    let first: u64 = 0
+    let top: f32 = LIST_PAD - s.list_scroll
+    let found = false
+    let scan_y: f32 = LIST_PAD
+    for list in lists {
+        if !found && scan_y + ROW > s.list_scroll { first = total; top = scan_y - s.list_scroll; found = true }
+        scan_y += ROW
+        total += 1
+        let n = list.len()
+        if !found && scan_y + n.to_f32() * 36.0 > s.list_scroll {
+            let k = if s.list_scroll > scan_y { ((s.list_scroll - scan_y) / 36.0).to_u64() } else { 0 }
+            first = total + k
+            top = scan_y + k.to_f32() * 36.0 - s.list_scroll
+            found = true
+        }
+        scan_y += n.to_f32() * 36.0
+        total += n
+    }
+    if !found { first = total; top = scan_y - s.list_scroll }
+    rolling(mut v, "issues", first, top, total) { mut v =>
         let y = LIST_PAD
+        let row_ix: u64 = 0
         for f in 0..paths.len() {
             if s.lists(y, ROW) { file_header(s, c, paths[f], lists[f].len(), mut v, f) }
             y += ROW
             for i in 0..lists[f].len() {
+                let key = row_ix
+                row_ix += 1
                 y += 36.0
                 if !s.lists(y - 36.0, 36.0) { continue }
                 let d = lists[f][i].clone()
-                v.row_at("issue", f * 10000 + i, ui.Box { w: .Fill, h: fixed(36.0) }) { mut v =>
+                v.row_at("issue", key, ui.Box { w: .Fill, h: fixed(36.0) }) { mut v =>
                     let error = d.severity is .Error
                     fill(mut v, 42.0, 5.0, 12.0, 12.0, if error { c.error } else { c.warning }, if error { 6.0 } else { 3.0 })
                     write_center(mut v, 38.0, 5.0, 20.0, 12.0, if error { "×" } else { "!" }, if error { WHITE } else { ui.Color.srgb(50, 35, 0, 1.0) }, 9.5, 3)
@@ -316,10 +342,23 @@ priv fn search_results(s: State, c: Chrome, mut v: ui.View<Action>) {
         v.col("glyph", ui.Box { w: fixed(30.0), h: .Fill, pad: ui.Insets { left: 14.0, top: 32.0 } }) { mut v => icon(mut v, "i", .Search, 12.0, c.dim) }
     }
     v.on_click(.FocusOn(.Search))
-    let tall: Vec<f32> = []
-    for k in 0..s.hits.len() { if k == 0 || s.hits[k].path != s.hits[k - 1].path { tall.push(ROW) }; tall.push(20.0) }
-    let (first, top) = first_among(s.list_scroll, tall, 0.0)
-    rolling(mut v, "hits", first, top, tall.len()) { mut v =>
+    let total: u64 = 0
+    let first: u64 = 0
+    let top: f32 = -s.list_scroll
+    let found = false
+    let scan_y: f32 = 0.0
+    for k in 0..s.hits.len() {
+        if k == 0 || s.hits[k].path != s.hits[k - 1].path {
+            if !found && scan_y + ROW > s.list_scroll { first = total; top = scan_y - s.list_scroll; found = true }
+            scan_y += ROW
+            total += 1
+        }
+        if !found && scan_y + 20.0 > s.list_scroll { first = total; top = scan_y - s.list_scroll; found = true }
+        scan_y += 20.0
+        total += 1
+    }
+    if !found { first = total; top = scan_y - s.list_scroll }
+    rolling(mut v, "hits", first, top, total) { mut v =>
         let files: u64 = 0
         let i: u64 = 0
         let y: f32 = 0.0
@@ -336,18 +375,21 @@ priv fn search_results(s: State, c: Chrome, mut v: ui.View<Action>) {
                     // Shows the match with a little of what is before it.
                     let hit = s.hits[k].text.clone()
                     let font = ink(11.5, 0)
-                    let from = s.hits[k].from
+                    let from = lesser(s.hits[k].from, hit.len())
+                    while from > 0 && !hit.is_char_boundary(from) { from -= 1 }
+                    let to = greater(lesser(s.hits[k].to, hit.len()), from)
+                    while to < hit.len() && !hit.is_char_boundary(to) { to += 1 }
                     let start = lesser(hit.skip_bytes(0, { b => b == ' ' || b == '\t' }), from)
                     if from > start + 14 { start = from - 14 }
-                    while !hit.is_char_boundary(start) { start += 1 }
+                    while start < from && !hit.is_char_boundary(start) { start += 1 }
                     let before = "${if start > 0 && from > 14 && hit.byte(start - 1) != ' ' && hit.byte(start - 1) != '\t' { "…" } else { "" }}${hit[start..from]}"
-                    let found = hit[from..s.hits[k].to].clone()
+                    let found = hit[from..to].clone()
                     let a = v.measure_text(before, font)
                     let b = v.measure_text(found, ink(11.5, 2))
                     fill(mut v, 47.0 + a - 1.0, 2.5, b + 2.0, 15.0, tint(c.sidebar, ui.Color.srgb(255, 214, 10, 1.0), 0.3), 3.0)
                     write(mut v, 47.0, 0.0, a + 4.0, 20.0, before, c.dim, font)
                     write(mut v, 47.0 + a, 0.0, b + 4.0, 20.0, found, c.text, ink(11.5, 2))
-                    let rest = fit(mut v, hit[s.hits[k].to..].clone(), s.nav_width - 60.0 - a - b, font)
+                    let rest = fit(mut v, hit[to..].clone(), s.nav_width - 60.0 - a - b, font)
                     write(mut v, 47.0 + a + b, 0.0, 200.0, 20.0, rest, c.dim, font)
                     v.spacer("pad", fixed(1.0), .Fill)
                 }
@@ -405,8 +447,26 @@ priv fn commit_box(s: State, c: Chrome, mut v: ui.View<Action>) {
             let y = if lines.len() < 2 { 8.0 } else { 9.0 + (i - from).to_f32() * 16.0 }
             let h: f32 = if lines.len() < 2 { 34.0 } else { 16.0 }
             // The end of a long line shows, where the typing is.
-            let text = lines[i].clone()
-            while v.measure_text(text, font) > s.nav_width - 36.0 && !text.is_empty() { text = text[text.next_grapheme(0)..].clone() }
+            let line = lines[i]
+            let limit = s.nav_width - 36.0
+            let off: u64 = 0
+            if v.measure_text(line, font) > limit {
+                let lo: u64 = 0
+                let hi = line.len()
+                while lo < hi {
+                    let mid = lo + (hi - lo) / 2
+                    while mid < hi && !line.is_char_boundary(mid) { mid += 1 }
+                    if mid >= hi { break }
+                    if v.measure_text(line[mid..], font) > limit {
+                        lo = line.next_grapheme(mid)
+                    } else {
+                        hi = mid
+                    }
+                }
+                off = lesser(lo, line.len())
+                while off < line.len() && !line.is_char_boundary(off) { off += 1 }
+            }
+            let text = line[off..].clone()
             write(mut v, 16.0, y, s.nav_width - 32.0, h, text, c.text, font)
             if on && i + 1 == lines.len() { fill(mut v, 17.0 + v.measure_text(text, font), y + h * 0.5 - 7.0, 1.0, 14.0, c.accent, 0.0) }
         }
@@ -432,14 +492,23 @@ priv fn mark_list(s: State, c: Chrome, bookmarks: bool, mut v: ui.View<Action>) 
     if !bookmarks { for p in s.parked { if s.find_doc(p.path) is .None { files.push((p.path.clone(), p.lines.clone(), p.placed.clone(), .None)) } } }
     files.retain { f => !f.1.is_empty() }
     if files.is_empty() { empty(s, c, if bookmarks { "No Bookmarks" } else { "No Breakpoints" }, mut v); return }
-    v.col("marks", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: 6.0 } }) { mut v =>
+    let total: u64 = 0
+    for k in 0..files.len() { total += 1 + files[k].1.len() }
+    let (first, top) = first_of(s.list_scroll, ROW, LIST_PAD)
+    let end = lesser(total, first + s.fits(ROW))
+    rolling(mut v, "marks", first, top, total) { mut v =>
+        let row_ix: u64 = 0
         for k in 0..files.len() {
             let (path, marks, placed, open) = files[k].clone()
-            file_header(s, c, path, marks.len(), mut v, k)
+            if row_ix >= first && row_ix < end { file_header(s, c, path, marks.len(), mut v, k) }
+            row_ix += 1
             for line in marks {
+                let key = row_ix
+                row_ix += 1
+                if key < first || key >= end { continue }
                 let words = if open is .Some(i) { if line >= s.docs[i].buffer.lines.len() { continue }; s.docs[i].buffer.lines[line].trim().clone() } else { "" }
                 let by = if placed.find_index({ p => p.0 == line }) is .Some(i) { placed[i].1.clone() } else { "" }
-                v.row_at("mark", k * 1000000 + line, ui.Box { w: .Fill, h: fixed(ROW) }) { mut v =>
+                v.row_at("mark", key, ui.Box { w: .Fill, h: fixed(ROW) }) { mut v =>
                     write_right(mut v, 20.0, 0.0, 44.0, ROW, "${line + 1}", c.dim, 11.0)
                     let small = ink(11.0, 0)
                     let who = fit(mut v, by, 90.0, small)
@@ -455,6 +524,7 @@ priv fn mark_list(s: State, c: Chrome, bookmarks: bool, mut v: ui.View<Action>) 
             }
         }
     }
+    v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.ScrollList(dy)), _ => .Pass } }
 }
 
 /// Programs that other tools debug, where they have stopped.
@@ -491,31 +561,46 @@ priv fn process_list(s: State, c: Chrome, mut v: ui.View<Action>) {
 
 /// The threads of a paused program, and the stack of the one that shows.
 priv fn threads(s: State, c: Chrome, k: Session, mut v: ui.View<Action>) {
-    v.col("threads", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+    let total: u64 = 0
+    for (id, _) in k.threads {
+        total += 1
+        if id == k.thread { total += k.frames.len() }
+    }
+    let (first, top) = first_of(s.list_scroll, ROW, 0.0)
+    let end = lesser(total, first + s.fits(ROW))
+    rolling(mut v, "threads", first, top, total) { mut v =>
+        let row_ix: u64 = 0
         for (id, name) in k.threads {
             let on = id == k.thread
-            v.row_at("thread", id, ui.Box { w: .Fill, h: fixed(ROW) }) { mut v =>
-                chevron(mut v, 16.0, ROW * 0.5 - 4.5, on, c.dim)
-                let title = if name.is_empty() { "Thread $id" } else { "Thread $id  $name" }
-                write(mut v, 32.0, 0.0, s.nav_width - 40.0, ROW, fit(mut v, title, s.nav_width - 46.0, ink(12.0, if on { 1 } else { 0 })), c.text, ink(12.0, if on { 1 } else { 0 }))
-                v.spacer("pad", fixed(1.0), .Fill)
-            }
-            v.on_click(.PickThread(id))
-            if !on { continue }
-            for i in 0..k.frames.len() {
-                v.row_at("frame", i, ui.Box { w: .Fill, h: fixed(ROW) }) { mut v =>
-                    let picked = i == k.frame
-                    let color = row_ink(s, c, mut v, picked)
-                    let known = !k.frames[i].path.is_empty()
-                    write(mut v, 34.0, 0.0, 22.0, ROW, "$i", if picked { color } else { c.dim }, ink(11.0, 0))
-                    write(mut v, 56.0, 0.0, s.nav_width - 70.0, ROW, fit(mut v, k.frames[i].name, s.nav_width - 76.0, ink(12.5, 0)), if picked || known { color } else { c.faint }, ink(12.5, 0))
+            if row_ix >= first && row_ix < end {
+                v.row_at("thread", id, ui.Box { w: .Fill, h: fixed(ROW) }) { mut v =>
+                    chevron(mut v, 16.0, ROW * 0.5 - 4.5, on, c.dim)
+                    let title = if name.is_empty() { "Thread $id" } else { "Thread $id  $name" }
+                    write(mut v, 32.0, 0.0, s.nav_width - 40.0, ROW, fit(mut v, title, s.nav_width - 46.0, ink(12.0, if on { 1 } else { 0 })), c.text, ink(12.0, if on { 1 } else { 0 }))
                     v.spacer("pad", fixed(1.0), .Fill)
                 }
-                v.on_click(.PickFrame(i))
-                v.describe(0, k.frames[i].name)
+                v.on_click(.PickThread(id))
+            }
+            row_ix += 1
+            if !on { continue }
+            for i in 0..k.frames.len() {
+                if row_ix >= first && row_ix < end {
+                    v.row_at("frame", i, ui.Box { w: .Fill, h: fixed(ROW) }) { mut v =>
+                        let picked = i == k.frame
+                        let color = row_ink(s, c, mut v, picked)
+                        let known = !k.frames[i].path.is_empty()
+                        write(mut v, 34.0, 0.0, 22.0, ROW, "$i", if picked { color } else { c.dim }, ink(11.0, 0))
+                        write(mut v, 56.0, 0.0, s.nav_width - 70.0, ROW, fit(mut v, k.frames[i].name, s.nav_width - 76.0, ink(12.5, 0)), if picked || known { color } else { c.faint }, ink(12.5, 0))
+                        v.spacer("pad", fixed(1.0), .Fill)
+                    }
+                    v.on_click(.PickFrame(i))
+                    v.describe(0, k.frames[i].name)
+                }
+                row_ix += 1
             }
         }
     }
+    v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.ScrollList(dy)), _ => .Pass } }
 }
 
 priv fn report_list(s: State, c: Chrome, mut v: ui.View<Action>) {

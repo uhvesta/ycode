@@ -2490,9 +2490,9 @@ test "a terminal's command says which session it goes to on another machine" {
     assert link_in(args) == .Some(("box", "loom-1-7"))
     assert link_in(["ssh", "-t", "box"]) is .None
     let first = far_session("/c/there-1", "loom-1-7", "/src/it's", false)
-    assert first.contains("cd '/src/it'\\''s'; ") && first.ends_with("exec '/c/there-1' hold open --whole loom-1-7")
+    assert first.contains("cd '/src/it'\\''s'; ") && first.ends_with("exec '/c/there-1' hold open --whole 'loom-1-7'")
     // Coming back, a session that is done stays done.
-    assert far_session("/c/there-1", "loom-1-7", "", true).ends_with("hold open --whole --known loom-1-7")
+    assert far_session("/c/there-1", "loom-1-7", "", true).ends_with("hold open --whole --known 'loom-1-7'")
     assert far_session("", "loom-1-7", "", true).contains("else exec \"$${SHELL:-/bin/sh}\" -l")
 }
 
@@ -3353,5 +3353,61 @@ test "Open Quickly ranks files and class types above BUILD target symbols" {
     // Top 4 should be the two classes and two .java files, before any BUILD.bazel target.
     for i in 0..4 {
         assert !(p.picks[i].kind is .Target) && !p.picks[i].detail.contains("BUILD.bazel")
+    }
+}
+
+test "far_session safely quotes special characters" {
+    let s = far_session("/opt/y'c", "s$1;rm", "/tmp/a b", false)
+    assert s.contains("'/tmp/a b'") && s.contains("'/opt/y'\\''c'") && s.contains("'s$1;rm'")
+    assert far_place("ssh://box:22/src") == .Some(("box:22", "/src"))
+    assert far_place("ssh://[::1]/src") == .Some(("[::1]", "/src"))
+    assert far_place("ssh://-oProxyCommand=x/src") is .None
+}
+
+test "is_answered wakes on inline notes and replies" {
+    let base = Pull { number: 1, title: "T", base: "main", head: "feat", state: .Open }
+    let with_note = Pull { number: 1, title: "T", base: "main", head: "feat", state: .Open, notes: [Note { id: 10, path: "a.rs", old_side: false, line: 3, quoted: "", text: "nit", by: "" }] }
+    assert is_answered(base, with_note)
+    let bot_note = Pull { number: 1, title: "T", base: "main", head: "feat", state: .Open, notes: [Note { id: 10, path: "a.rs", old_side: false, line: 3, quoted: "", text: "ok", by: "agent" }] }
+    assert !is_answered(base, bot_note)
+    let replied = Pull { number: 1, title: "T", base: "main", head: "feat", state: .Open, notes: [Note { id: 10, path: "a.rs", old_side: false, line: 3, quoted: "", text: "ok", by: "agent", replies: [Answer { id: 1, by: "", at: 2, text: "fix" }] }] }
+    assert is_answered(bot_note, replied)
+}
+
+test "parse_options handles --size and missing values" {
+    let ok = parse_options(["--size", "1280x720"])
+    assert ok.width == 1280.0 && ok.height == 720.0 && ok.bad_option.is_empty()
+    let miss = parse_options(["--size"])
+    assert !miss.bad_option.is_empty()
+}
+
+test "review_target_line, in_project, review_aside, and review persistence" {
+    let rows: Vec<DiffRow> = [
+        DiffRow { kind: .Same, old: 1, new: 1, text: "a" },
+        DiffRow { kind: .Gone, old: 2, new: 0, text: "b" },
+        DiffRow { kind: .Gone, old: 3, new: 0, text: "c" },
+        DiffRow { kind: .New, old: 0, new: 2, text: "d" },
+    ]
+    assert review_target_line(rows, 1) == 1 && review_target_line(rows, 2) == 2 && review_target_line(rows, 0) == 1
+    let st = opened("one\ntwo")
+    send(mut st, .Resize { w: 1200.0, h: 800.0, scale: 2.0 })
+    st.state.root = "/demo/sub"
+    st.state.top = "/demo"
+    assert st.state.in_project("src/lib.blood") == "/demo/src/lib.blood"
+    let raw_diff = "--- a/src/a.txt\n+++ b/src/a.txt\n@@ -1,2 +1,2 @@\n-old\n+new\n same\n"
+    send(mut st, .Patch { name: "test.patch", text: raw_diff })
+    send(mut st, .ReviewSplit(true))
+    send(mut st, .ReviewHunks(false))
+    let full_h = st.state.review_height()
+    send(mut st, .ReviewAside(true))
+    assert st.state.has_review_aside() && st.state.review_height() < full_h
+    send(mut st, .ReviewAside(false))
+    assert !st.state.has_review_aside() && st.state.review_height() == full_h
+    send(mut st, .Command(.CloseTab))
+    assert !st.state.in_review() && st.state.review is .Some(_)
+    send(mut st, .Command(.Review))
+    match st.state.review {
+        .Some(r) => assert r.split && !r.hunks
+        .None => assert false
     }
 }

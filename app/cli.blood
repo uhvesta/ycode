@@ -146,25 +146,42 @@ priv fn knock(path: str, line: u64, col: u64, wait: bool) -> bool needs { std.sy
     knock_doors(path, line, col, wait, true)
 }
 
+priv fn knock_one(door: str, path: str, line: u64, col: u64, wait: bool, prune: bool) -> bool needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    let fd = match try std.sys.Unix.connect(door) {
+        .Ok(fd) => fd
+        .Err(e) => {
+            // Left by a window that was killed.
+            if prune && (e.kind is .NotFound || (e.kind is .Other { code } && (code == 61 || code == 111))) { let _ = try std.sys.Fs.remove(door) }
+            return false
+        }
+    }
+    let answer = std.bytes.Bytes.new()
+    if (try std.sys.Net.send(fd, std.bytes.of_str(door_request(path, line, col, wait)))) is .Ok(_) {
+        let until = std.sys.Clock.now() + 1_500_000_000
+        while answer.is_empty() && std.sys.Clock.now() < until {
+            if ((try std.sys.Net.readable(fd)).ok() ?? 0) > 0 { if ((try std.sys.Net.recv(fd, mut answer)).ok() ?? 0) == 0 { break } } else { std.sys.Clock.sleep(std.time.millis(2)) }
+        }
+    }
+    let yes = !answer.is_empty() && answer.view_of()[0] == 'y'
+    if yes && wait { while ((try std.sys.Net.recv(fd, mut answer)).ok() ?? 0) > 0 {} }
+    std.sys.Net.close_quiet(move fd)
+    yes
+}
+
 priv fn knock_doors(path: str, line: u64, col: u64, wait: bool, prune: bool) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock } {
     if path.contains("\n") { return false }
-    for door in doors() {
-        let .Some(fd) = (try std.sys.Unix.connect(door)).ok() else {
-            // Left by a window that was killed.
-            if prune { let _ = try std.sys.Fs.remove(door) }
-            continue
+    let all_doors = doors()
+    let open_wins: Vec<OpenWindow> = []
+    for door in all_doors {
+        if tell(door, ["@list"], 500_000_000) is .Some(text) {
+            if read_window(door, text) is .Some(w) { open_wins.push(w) }
         }
-        let answer = std.bytes.Bytes.new()
-        if (try std.sys.Net.send(fd, std.bytes.of_str(door_request(path, line, col, wait)))) is .Ok(_) {
-            let until = std.sys.Clock.now() + 1_500_000_000
-            while answer.is_empty() && std.sys.Clock.now() < until {
-                if ((try std.sys.Net.readable(fd)).ok() ?? 0) > 0 { if ((try std.sys.Net.recv(fd, mut answer)).ok() ?? 0) == 0 { break } } else { std.sys.Clock.sleep(std.time.millis(2)) }
-            }
-        }
-        let yes = !answer.is_empty() && answer.view_of()[0] == 'y'
-        if yes && wait { while ((try std.sys.Net.recv(fd, mut answer)).ok() ?? 0) > 0 {} }
-        std.sys.Net.close_quiet(move fd)
-        if yes { return true }
+    }
+    if window_of(open_wins, path) is .Some(w) {
+        if knock_one(open_wins[w].door, path, line, col, wait, prune) { return true }
+    }
+    for door in all_doors {
+        if knock_one(door, path, line, col, wait, prune) { return true }
     }
     false
 }

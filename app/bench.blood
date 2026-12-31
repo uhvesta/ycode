@@ -55,10 +55,12 @@ pub fn bench(mut d: Driver, o: Options, began: u64) -> u8 needs { std.sys.Env, s
     d.send(.Command(.Navigator(0)))
     let sh = ui.Window.open(o.width, o.height, "ycode", .Dark, .Headless {})
     if !sh.is_open() { return 2 }
+    defer sh.close()
     d.store.state.advance = code_font(mut sh).1
     let scene = ui.Scene.open<Action>(NODES, o.width, o.height)
     let opened = std.sys.Clock.now()
-    d.send(.OpenAt { path: "${d.store.state.root}/${o.bench}", at: Pos {} })
+    let bench_path = if o.bench.starts_with("/") { o.bench.clone() } else { "${d.store.state.root}/${o.bench}" }
+    d.send(.OpenAt { path: bench_path, at: Pos {} })
     d.settle(std.sys.Clock.now())
     paint(d, mut sh, mut scene)
     let first = std.sys.Clock.now() - opened
@@ -96,7 +98,6 @@ pub fn bench(mut d: Driver, o: Options, began: u64) -> u8 needs { std.sys.Env, s
     let from = std.sys.Clock.now()
     while d.store.next_deadline() is .Some(due) { d.settle(due) }
     say_out("after typing pauses        ${tenths(std.sys.Clock.now() - from)} ms")
-    sh.close()
     0
 }
 

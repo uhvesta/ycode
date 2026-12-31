@@ -33,6 +33,7 @@ pub fn word_in(text: str, cell: u64) -> Option<(u64, u64)> {
     let a = byte_col(text, cell)
     // A tab holds several columns, and the middle of one is no word's start.
     if display_col(text, a) > cell { return .None }
+    if a >= text.len() || !is_word(text.byte(a)) { return .None }
     let b = a
     while a > 0 && is_word(text.byte(a - 1)) { a -= 1 }
     while b < text.len() && is_word(text.byte(b)) { b += 1 }
@@ -127,6 +128,7 @@ priv fn ask_here(mut s: State, wish: Inquiry, mut fx: tca.Effect<Action, Request
 
 /// What a right click in a review offers: the menu for a name if there is one, and the line.
 priv fn seen_context(mut s: State, x: f32, y: f32) {
+    s.menu = .None
     seen_menu(mut s)
     let rows: Vec<MenuRow> = match s.menu { .Some(m) => m.rows.clone(), .None => [MenuRow { title: "Comment on This Line", detail: label_for(s.keymap, .Newline), does: .Run(.Newline) }] }
     rows.push(MenuRow { title: "Copy Line", detail: label_for(s.keymap, .Copy), does: .Run(.Copy) })
@@ -173,7 +175,7 @@ priv fn defined_here(mut s: State, w: Seen, hits: Vec<Hit>, mut fx: tca.Effect<A
         let rows: Vec<MenuRow> = []
         for h in hits { rows.push(MenuRow { title: h.text.trim().clone(), detail: "${s.relative(h.path)}:${h.line + 1}", does: .Go { path: h.path.clone(), at: Pos { line: h.line, col: h.from } } }) }
         s.menu = .Some(CodeMenu { at: w.at, rows })
-    } else if !w.gone && hits[0].path == w.path && hits[0].line == w.at.line {
+    } else if !w.gone && hits[0].path == w.path && hits[0].line == w.at.line && hits[0].from >= w.at.col && hits[0].from < w.to {
         // Already there, so what's left to see is who uses it.
         fx.run(.AskHere { seen: w.clone(), wish: .Uses })
     } else { jump_to(mut s, hits[0].path, Pos { line: hits[0].line, col: hits[0].from }, mut fx) }
@@ -268,8 +270,8 @@ priv fn over_line(s: State, c: Chrome, r: Review, issues: Vec<Diagnostic>, rows:
         // Hints are for writing code, not for reading a change.
         if rows[k].new == 0 || d.from.line + 1 != rows[k].new || !(d.severity is .Error | .Warning) { continue }
         if worst is .None || d.severity is .Error && !(issues[worst ?? 0].severity is .Error) { worst = .Some(i) }
-        let a = display_col(text, d.from.col)
-        let b = greater(display_col(text, if d.to.line == d.from.line { d.to.col } else { text.len() }), a + 1)
+        let a = display_col(text, lesser(d.from.col, text.len()))
+        let b = greater(display_col(text, if d.to.line == d.from.line { lesser(d.to.col, text.len()) } else { text.len() }), a + 1)
         if b <= r.across { continue }
         let x = from + a.saturating_sub(r.across).to_f32() * cell
         fill(mut v, x, y + lh - 2.0, (b - greater(a, r.across)).to_f32() * cell, 1.5, severity_color(c, d), 0.75)

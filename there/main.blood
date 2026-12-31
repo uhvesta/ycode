@@ -45,38 +45,49 @@ priv fn pack() needs { std.sys.Stdio } fails { std.sys.IoError, Failed } {
     std.sys.Stdio.write_out(out.view_of())?
 }
 
+priv const MAX_UNPACK: u64 = 64_000_000
+
 priv fn unpack() needs { std.sys.Stdio } fails { std.sys.IoError, Failed } {
     let d = std.compress.zstd.Decoder.new()
     let got = std.bytes.Bytes.new()
     let out: Vec<u8> = []
+    let total: u64 = 0
     loop {
         got.clear()
         let n = std.sys.Stdio.read_in(mut got)?
         out.clear()
         if n == 0 { break }
         if (try d.push(got.view_of(), mut out)) is .Err(_) { fail Failed.Broken }
+        total += out.len()
+        if total > MAX_UNPACK { fail Failed.Broken }
         if !out.is_empty() { std.sys.Stdio.write_out(out.view_of())? }
     }
     // One that was cut short says so.
     if (try d.finish_reuse(mut out)) is .Err(_) { fail Failed.Broken }
+    total += out.len()
+    if total > MAX_UNPACK { fail Failed.Broken }
     std.sys.Stdio.write_out(out.view_of())?
 }
 
 /// Writes `!` for changes and `.` now and then. It ends when nobody reads that any more.
 priv fn follow(root: str) needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, Failed } {
+    let has_git = (try std.sys.Fs.exists("$root/.git")).ok() ?? false
     let cfg = watch.Config.new()
-    cfg.gitignore = true
+    cfg.gitignore = has_git
     cfg.ignore = [".git", ".hg", "node_modules", "target", ".venv", "__pycache__", ".cache"]
     cfg.coalesce_ms = 60
     let w = watch.Watch.open(move cfg)?
     if w.attach(root) is .None { w.close(); fail Failed.Broken }
+    if has_git && ((try std.sys.Fs.exists("$root/.git/HEAD")).ok() ?? false) {
+        let _ = w.attach("$root/.git/HEAD")
+    }
     let events: Vec<watch.Event> = []
     let missed: Vec<watch.Overflow> = []
     let said = try std.sys.Stdio.write_out_no_sigpipe(std.bytes.of_str("."))
     while said is .Ok(_) {
         events.clear()
         missed.clear()
-        if (try w.next_batch(mut events, BEAT)) is .Err(_) { break }
+        if (try w.next_batch(mut events, BEAT)) is .Err(_) { w.close(); fail Failed.Broken }
         let _ = w.take_overflow(mut missed)
         said = try std.sys.Stdio.write_out_no_sigpipe(std.bytes.of_str(if events.is_empty() && missed.is_empty() { "." } else { "!" }))
     }

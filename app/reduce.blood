@@ -54,7 +54,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         }
         .Compose { text, caret } => {
             // It replaces a selection, as typing would.
-            if !text.is_empty() && s.active < s.docs.len() && s.docs[s.active].buffer.has_selection() { edit(mut s, mut fx) { mut b => b.each { mut b => b.insert("") } } }
+            if !text.is_empty() && s.focus is .Editor && s.active < s.docs.len() && s.docs[s.active].buffer.has_selection() { edit(mut s, mut fx) { mut b => b.each { mut b => b.insert("") } } }
             s.composing = if text.is_empty() { .None } else { .Some((text, caret)) }
             s.completion = .None
         }
@@ -118,9 +118,12 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             act(mut s, i, .Scroll { delta_lines: 0 - lines.to_i64(), mods: vt.KeyMods.none(), col, row: at, x_pt: x, y_pt: y }, mut fx)
         }
         .TermEdge { side, press, x, y } => match press {
-            .Down { .. } => s.term_grip = .Some(if side { x } else { y })
+            .Down { .. } => {
+                s.term_grip = .Some(if side { x } else { y })
+                s.term_grip_size = if side { s.side_room() } else { s.low_room() }
+            }
             .Drag => if s.term_grip is .Some(from) {
-                if side { s.side_width = s.side_room() - (x - from); if s.side_width < 200.0 { s.side_width = 200.0 } } else { s.low_height = s.low_room() - (y - from); s.low_full = false; if s.low_height < 90.0 { s.low_height = 90.0 } }
+                if side { s.side_width = s.term_grip_size - (x - from); if s.side_width < 200.0 { s.side_width = 200.0 } } else { s.low_height = s.term_grip_size - (y - from); s.low_full = false; if s.low_height < 90.0 { s.low_height = 90.0 } }
             }
             .Up => s.term_grip = .None
         }
@@ -198,8 +201,14 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
             }
         } else if s.active < s.docs.len() && !s.wrap {
             let i = s.active
+            let lh = s.line_height()
+            let first = s.docs[i].line_at((s.docs[i].scroll / lh).to_u64())
+            let last = lesser(s.docs[i].line_at(((s.docs[i].scroll + s.editor_height()) / lh).to_u64()) + 1, s.docs[i].buffer.lines.len())
             let widest: u64 = 0
-            for l in s.docs[i].buffer.lines { widest = greater(widest, l.len()) }
+            for k in first..last {
+                let l = s.docs[i].buffer.lines[k]
+                widest = greater(widest, display_col(l, l.len()))
+            }
             let by = dx / s.cell()
             let step = if by < 0.0 { (0.0 - by + 0.5).to_u64() } else { (by + 0.5).to_u64() }
             let to = if by < 0.0 { s.docs[i].across.saturating_sub(step) } else { s.docs[i].across + step }
@@ -270,6 +279,15 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
                 r.settle_side()
             }
             show_selected(mut s)
+        }
+        .ReviewAside(on) => {
+            s.review_aside = on
+            if on && s.doc() is .None && s.review is .Some(r) && r.file < r.files.len() {
+                let path = s.in_project(r.files[r.file].path)
+                let line = match r.selected() { .Some((f, i, _)) => review_target_line(r.rows(f), i), .None => 1 }
+                open(mut s, path, .Some(Pos { line: line.saturating_sub(1), col: 0 }), mut fx)
+                s.reviewing = true
+            }
         }
         .ReviewHunks(on) => show_hunks(mut s, on)
         .OpenPull(n) => open_pull(mut s, n, mut fx)
@@ -586,7 +604,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         .Edited { path, edits } => if s.find_doc(path) is .Some(i) {
             let shown = s.active
             s.active = i
-            edit(mut s, mut fx) { mut b => b.replace_all(edits) }
+            edit_active(mut s, mut fx) { mut b => b.replace_all(edits) }
             s.active = shown
         }
         .Compared { path, rev, bars } => if s.find_doc(path) is .Some(i) && s.docs[i].buffer.rev == rev { s.docs[i].bars = move bars }
@@ -600,23 +618,28 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
                 s.docs[i].buffer.take_disk(text)
                 let new_lines = s.docs[i].buffer.lines.clone()
                 if old_lines != new_lines {
-                    s.docs[i].breakpoints = moved_by_diff(s.docs[i].breakpoints, old_lines, new_lines)
+                    let (prefix, old_end, new_end, new_len) = diff_bounds(old_lines, new_lines)
+                    let bps: Vec<u64> = []
+                    for m in s.docs[i].breakpoints { let to = shift_line_bounds(prefix, old_end, new_end, new_len, m); if !bps.contains(to) { bps.push(to) } }
+                    s.docs[i].breakpoints = move bps
                     let placed: Vec<(u64, str)> = []
-                    for p in s.docs[i].placed { let to = shift_line_by_diff(old_lines, new_lines, p.0); if placed.find_index({ q => q.0 == to }) is .None { placed.push((to, p.1.clone())) } }
+                    for p in s.docs[i].placed { let to = shift_line_bounds(prefix, old_end, new_end, new_len, p.0); if placed.find_index({ q => q.0 == to }) is .None { placed.push((to, p.1.clone())) } }
                     s.docs[i].placed = placed
                     let unverified: Vec<(u64, str)> = []
-                    for u in s.docs[i].unverified { let to = shift_line_by_diff(old_lines, new_lines, u.0); if unverified.find_index({ q => q.0 == to }) is .None { unverified.push((to, u.1.clone())) } }
+                    for u in s.docs[i].unverified { let to = shift_line_bounds(prefix, old_end, new_end, new_len, u.0); if unverified.find_index({ q => q.0 == to }) is .None { unverified.push((to, u.1.clone())) } }
                     s.docs[i].unverified = unverified
-                    s.docs[i].bookmarks = moved_by_diff(s.docs[i].bookmarks, old_lines, new_lines)
+                    let bms: Vec<u64> = []
+                    for m in s.docs[i].bookmarks { let to = shift_line_bounds(prefix, old_end, new_end, new_len, m); if !bms.contains(to) { bms.push(to) } }
+                    s.docs[i].bookmarks = move bms
                     move_remarks_by_diff(mut s, path.clone(), old_lines, new_lines)
                     if !s.docs[i].hints.is_empty() {
-                        for h in mut s.docs[i].hints { h.pos.line = shift_line_by_diff(old_lines, new_lines, h.pos.line) }
+                        for h in mut s.docs[i].hints { h.pos.line = shift_line_bounds(prefix, old_end, new_end, new_len, h.pos.line) }
                     }
                     if !s.docs[i].folds.is_empty() {
                         let folds: Vec<(u64, u64)> = []
                         for f in s.docs[i].folds {
-                            let from = shift_line_by_diff(old_lines, new_lines, f.0)
-                            let to = shift_line_by_diff(old_lines, new_lines, f.1)
+                            let from = shift_line_bounds(prefix, old_end, new_end, new_len, f.0)
+                            let to = shift_line_bounds(prefix, old_end, new_end, new_len, f.1)
                             if from < to { folds.push((from, to)) }
                         }
                         s.docs[i].folds = move folds
@@ -648,7 +671,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         .Changed(list) => {
             s.changes = move list
             s.changes.sort_by { a, b => tree_key(a.path).cmp(tree_key(b.path)) }
-            if s.review is .None { regrow(mut s) }
+            if !s.in_review() { regrow(mut s) }
             if (s.reviewing || s.show_navigator && s.navigator == 1) && s.review is .Some(r) && !(r.source is .Patch(_)) { fx.run_as(.Review, .Review(r.source.clone())) }
         }
         .Ignored(list) => {
@@ -736,7 +759,13 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         }
         .CommandExecuted { command, arguments_json, result } => {
             if command == "langserve.runTest" || command == "langserve.runBench" || command == "langserve.debugTest" {
-                let failed = result.contains("\"passed\":false") || result.contains("\"ok\":false") || result.contains("\"failed\":true") || result.contains("\"status\":\"failed\"")
+                let failed = match (try std.json.Value.parse(result)).ok() {
+                    .Some(v) => (v.get_view("passed") is .Some(x) && x.as_bool() == .Some(false))
+                        || (v.get_view("ok") is .Some(x) && x.as_bool() == .Some(false))
+                        || (v.get_view("failed") is .Some(x) && x.as_bool() == .Some(true))
+                        || (v.get_view("status") is .Some(x) && x.as_str() == .Some("failed"))
+                    .None => false
+                }
                 let next: TestRunState = if failed { .Failed } else if ran_none(result) { .Idle } else { .Passed }
                 if next is .Idle { s.console.push("No test ran, so this one has neither passed nor failed.") }
                 update_running_test_lens(mut s, command, arguments_json, next)
@@ -910,18 +939,19 @@ pub fn moved(marks: Vec<u64>, kept: u64, old: u64, new: u64) -> Vec<u64> {
     out
 }
 
-/// Where `line` moves after `old_lines` changes to `new_lines`, using common prefix and suffix.
-pub fn shift_line_by_diff(old_lines: Vec<str>, new_lines: Vec<str>, line: u64) -> u64 {
+priv fn diff_bounds(old_lines: Vec<str>, new_lines: Vec<str>) -> (u64, u64, u64, u64) {
     let old_len = old_lines.len()
     let new_len = new_lines.len()
-    if new_len == 0 { return 0 }
     let min_len = lesser(old_len, new_len)
     let prefix: u64 = 0
     while prefix < min_len && old_lines[prefix] == new_lines[prefix] { prefix += 1 }
     let suffix: u64 = 0
     while prefix + suffix < min_len && old_lines[old_len - 1 - suffix] == new_lines[new_len - 1 - suffix] { suffix += 1 }
-    let old_end = old_len - suffix
-    let new_end = new_len - suffix
+    (prefix, old_len - suffix, new_len - suffix, new_len)
+}
+
+priv fn shift_line_bounds(prefix: u64, old_end: u64, new_end: u64, new_len: u64, line: u64) -> u64 {
+    if new_len == 0 { return 0 }
     if line < prefix {
         line
     } else if line >= old_end {
@@ -933,11 +963,18 @@ pub fn shift_line_by_diff(old_lines: Vec<str>, new_lines: Vec<str>, line: u64) -
     }
 }
 
+/// Where `line` moves after `old_lines` changes to `new_lines`, using common prefix and suffix.
+pub fn shift_line_by_diff(old_lines: Vec<str>, new_lines: Vec<str>, line: u64) -> u64 {
+    let (prefix, old_end, new_end, new_len) = diff_bounds(old_lines, new_lines)
+    shift_line_bounds(prefix, old_end, new_end, new_len, line)
+}
+
 /// Marks shifted according to the diff between `old_lines` and `new_lines`.
 pub fn moved_by_diff(marks: Vec<u64>, old_lines: Vec<str>, new_lines: Vec<str>) -> Vec<u64> {
+    let (prefix, old_end, new_end, new_len) = diff_bounds(old_lines, new_lines)
     let out: Vec<u64> = []
     for m in marks {
-        let to = shift_line_by_diff(old_lines, new_lines, m)
+        let to = shift_line_bounds(prefix, old_end, new_end, new_len, m)
         if !out.contains(to) { out.push(to) }
     }
     out
@@ -952,9 +989,14 @@ pub fn toggled(marks: Vec<u64>, line: u64) -> Vec<u64> {
 
 /// Runs `change` on the active buffer, and follows it when the text moved on.
 priv fn edit(mut s: State, mut fx: tca.Effect<Action, Request, Slot>, change: (mut Buffer) -> ()) {
-    if s.active >= s.docs.len() { return }
     // The text behind the graph isn't in sight, so nothing edits it.
     if s.graph is .Some(_) || s.on_page() { return }
+    edit_active(mut s, mut fx, change)
+}
+
+/// Runs `change` on the active buffer without UI view guards (used by programmatic edits like LSP rename).
+priv fn edit_active(mut s: State, mut fx: tca.Effect<Action, Request, Slot>, change: (mut Buffer) -> ()) {
+    if s.active >= s.docs.len() { return }
     s.help = .None
     s.rested = .None
     s.peek = .None
@@ -1162,8 +1204,9 @@ priv fn loaded(mut s: State, path: str, text: str, mut fx: tca.Effect<Action, Re
         let _ = try s.docs.insert(last, move doc)
         // Its breakpoints come back with it, but for those past its end.
         if s.parked.find_index({ p => p.path == path }) is .Some(i) {
-            for line in s.parked[i].lines.clone() { if line < s.docs[last].buffer.lines.len() { s.docs[last].breakpoints.push(line) } }
-            s.docs[last].placed = s.parked[i].placed.clone()
+            let max_lines = s.docs[last].buffer.lines.len()
+            for line in s.parked[i].lines.clone() { if line < max_lines { s.docs[last].breakpoints.push(line) } }
+            for p in s.parked[i].placed.clone() { if p.0 < max_lines { s.docs[last].placed.push(p.clone()) } }
             s.parked.retain { p => p.path != path }
         }
     }
@@ -1373,12 +1416,26 @@ priv fn typed(mut s: State, text: str, mut fx: tca.Effect<Action, Request, Slot>
 
 pub fn drop_last(text: str) -> str { if text.is_empty() { "" } else { text[0..text.prev_grapheme(text.len())].clone() } }
 
+priv fn drop_by(text: str, how: Move) -> str {
+    match how {
+        .Right => text.clone()
+        .LineStart => ""
+        .WordLeft => {
+            let i = text.len()
+            while i > 0 && !is_word(text.byte(i - 1)) { i -= 1 }
+            while i > 0 && is_word(text.byte(i - 1)) { i -= 1 }
+            text[0..i].clone()
+        }
+        _ => drop_last(text)
+    }
+}
+
 /// Backspace in a text field; the editor's own is [[Buffer.delete]].
-priv fn erase(mut s: State, mut fx: tca.Effect<Action, Request, Slot>) {
+priv fn erase(mut s: State, how: Move, mut fx: tca.Effect<Action, Request, Slot>) {
     match s.focus {
         .Palette => {
             change(mut s.palette) { mut p =>
-                p.query = drop_last(p.query)
+                p.query = drop_by(p.query, how)
                 p.selected = 0
                 p.scroll = 0.0
                 p.limit = PALETTE_PAGE
@@ -1387,15 +1444,15 @@ priv fn erase(mut s: State, mut fx: tca.Effect<Action, Request, Slot>) {
             request_workspace_symbols(s, mut fx)
         }
         .Find => {
-            change(mut s.find) { mut f => f.needle = drop_last(f.needle) }
+            change(mut s.find) { mut f => f.needle = drop_by(f.needle, how) }
             refresh_find(mut s)
         }
-        .Filter => s.filter = drop_last(s.filter)
+        .Filter => s.filter = drop_by(s.filter, how)
         .Search => {
-            s.search = drop_last(s.search)
+            s.search = drop_by(s.search, how)
             fx.debounce(.Search, SYNC_AFTER, .Search(s.search.clone()))
         }
-        .Message => s.message = drop_last(s.message)
+        .Message => s.message = drop_by(s.message, how)
         .Editor | .Terminal(_) | .Remark | .Sheet | .Talk => ()
     }
 }
@@ -1461,7 +1518,7 @@ priv fn pointer(mut s: State, press: Press, x: f32, y: f32, mut fx: tca.Effect<A
                 s.docs[i].buffer.cursor = to
             } else if clicks >= 3 {
                 s.docs[i].buffer.anchor = Pos { line, col: 0 }
-                s.docs[i].buffer.cursor = s.docs[i].buffer.clamp(Pos { line, col: 1_000_000 })
+                s.docs[i].buffer.cursor = Pos { line, col: s.docs[i].buffer.lines[line].len() }
             }
         }
         .Drag => if s.dragging {
@@ -1524,6 +1581,7 @@ priv fn next_hit(mut s: State, step: i64) {
         at = f.hits[f.current]
         len = f.needle.len()
     }
+    s.docs[s.active].buffer.more.clear()
     s.docs[s.active].buffer.anchor = at
     s.docs[s.active].buffer.cursor = Pos { line: at.line, col: at.col + len }
     show_caret(mut s)
@@ -2292,7 +2350,7 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request, Slot
             }
         }
         .Delete(how) => {
-            if !in_editor { erase(mut s, mut fx); return }
+            if !in_editor { erase(mut s, how, mut fx); return }
             let step = if how is .LineStart && has_doc && s.docs[s.active].buffer.cursor.col == 0 { Move.Left } else { how }
             edit(mut s, mut fx) { mut b => b.each { mut b => b.delete(step) } }
             if s.completion is .Some(_) { narrow(mut s) }
@@ -2353,8 +2411,8 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request, Slot
         .Complete => if in_editor && has_doc {
             fx.run_as(.Complete, .Complete { path: s.docs[s.active].path.clone(), at: s.docs[s.active].buffer.cursor })
         }
-        .Undo => edit(mut s, mut fx) { mut b => b.undo_last() }
-        .Redo => edit(mut s, mut fx) { mut b => b.redo_last() }
+        .Undo => if in_editor { edit(mut s, mut fx) { mut b => b.undo_last() } }
+        .Redo => if in_editor { edit(mut s, mut fx) { mut b => b.redo_last() } }
         .SelectAll => if in_editor && has_doc {
             s.docs[s.active].buffer.anchor = Pos {}
             s.docs[s.active].buffer.cursor = s.docs[s.active].buffer.target(Pos {}, .DocEnd, page)
@@ -2364,19 +2422,19 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request, Slot
             if cmd is .Cut { edit(mut s, mut fx) { mut b => b.each { mut b => b.insert("") } } }
         }
         .Paste => fx.run(.Paste)
-        .Comment => {
+        .Comment => if in_editor {
             let mark = match s.lang() { .Some(l) => l.comment.clone(), .None => "" }
             edit(mut s, mut fx) { mut b => b.toggle_comment(mark) }
         }
-        .MoveUp => edit(mut s, mut fx) { mut b => b.move_lines(false) }
-        .MoveDown => edit(mut s, mut fx) { mut b => b.move_lines(true) }
-        .Duplicate => edit(mut s, mut fx) { mut b => b.duplicate() }
-        .DeleteLine => edit(mut s, mut fx) { mut b =>
+        .MoveUp => if in_editor { edit(mut s, mut fx) { mut b => b.move_lines(false) } }
+        .MoveDown => if in_editor { edit(mut s, mut fx) { mut b => b.move_lines(true) } }
+        .Duplicate => if in_editor { edit(mut s, mut fx) { mut b => b.duplicate() } }
+        .DeleteLine => if in_editor { edit(mut s, mut fx) { mut b =>
             let line = b.cursor.line
             let more = line + 1 < b.lines.len()
             let end = if more { Pos { line: line + 1, col: 0 } } else { Pos { line, col: b.lines[line].len() } }
             b.replace(Pos { line, col: 0 }, end, "")
-        }
+        } }
         .Navigator(i) => {
             // The key for the navigator on show hides it.
             if s.show_navigator && s.navigator == i { s.show_navigator = false } else {
@@ -2551,8 +2609,8 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request, Slot
         .Forward => travel(mut s, true, mut fx)
         .CloseTab => close(mut s, s.active, true, mut fx)
         .ReopenClosed => reopen_closed(mut s, mut fx)
-        .NextTab => if has_doc { activate(mut s, (s.active + 1) % s.docs.len()) }
-        .PrevTab => if has_doc { activate(mut s, (s.active + s.docs.len() - 1) % s.docs.len()) }
+        .NextTab => if has_doc { activate(mut s, (s.active + 1) % s.docs.len()); request_hints(s, mut fx, false, false) }
+        .PrevTab => if has_doc { activate(mut s, (s.active + s.docs.len() - 1) % s.docs.len()); request_hints(s, mut fx, false, false) }
         .Reveal => reveal(mut s)
         // The comments moved with the text, and now it is on disk.
         .Save => { save(mut s, mut fx); if !s.remarks.is_empty() { fx.run(.KeepRemarks) } }

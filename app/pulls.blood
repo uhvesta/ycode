@@ -29,6 +29,8 @@ pub struct Pull {
     pub notes: Vec<Note> = []
     /// The files that were read.
     pub viewed: Vec<str> = []
+    /// Monotonic counter for comment and reply IDs so deleted IDs are never reused.
+    pub next_id: u64 = 0
 }
 
 /// What is kept for a repository: its pull requests, and the comments of other reviews by what
@@ -82,25 +84,28 @@ pub fn act_on(mut s: Shelf, number: u64, act: PullAct, by: str, at: u64) -> u64 
         return most + 1
     }
     let .Some(i) = find_pull(s.pulls, number) else { fail Lost.Because("there is no pull request #$number") }
-    let id: u64 = 1
+    let id: u64 = greater(s.pulls[i].next_id, 1)
     for k in s.pulls[i].notes { if k.id >= id { id = k.id + 1 }; for r in k.replies { if r.id >= id { id = r.id + 1 } } }
     match act {
         .Say(n) => {
             if n.text.trim().is_empty() && n.verdict.is_empty() { fail Lost.Because("a comment needs a text") }
             s.pulls[i].notes.push(Note { id, by: by.clone(), at, text: n.text.trim().clone(), ..n.clone() })
+            s.pulls[i].next_id = id + 1
         }
         .Reply { note, text } => {
             if text.trim().is_empty() { fail Lost.Because("a reply needs a text") }
             let .Some(k) = s.pulls[i].notes.find_index({ n => n.id == note }) else { fail Lost.Because("#$number has no comment $note") }
             s.pulls[i].notes[k].replies.push(Answer { id, by: by.clone(), at, text: text.trim().clone() })
+            s.pulls[i].next_id = id + 1
         }
         .Done { note, on } => {
             let .Some(k) = s.pulls[i].notes.find_index({ n => n.id == note }) else { fail Lost.Because("#$number has no comment $note") }
             s.pulls[i].notes[k].done = on
         }
-        .Drop(id) => {
-            s.pulls[i].notes.retain { n => n.id != id }
-            for n in mut s.pulls[i].notes { n.replies.retain { r => r.id != id } }
+        .Drop(drop_id) => {
+            s.pulls[i].next_id = greater(s.pulls[i].next_id, id)
+            s.pulls[i].notes.retain { n => n.id != drop_id }
+            for n in mut s.pulls[i].notes { n.replies.retain { r => r.id != drop_id } }
         }
         .Edit { title, body } => {
             if title.trim().is_empty() { fail Lost.Because("a pull request needs a title") }
@@ -138,7 +143,7 @@ priv fn by_json(by: str) -> str { if by.is_empty() { "null" } else { quote(by) }
 pub fn pull_json(p: Pull) -> str {
     let seen: Vec<str> = []
     for v in p.viewed { seen.push(quote(v)) }
-    "{\"number\":${p.number},\"title\":${quote(p.title)},\"body\":${quote(p.body)},\"by\":${by_json(p.by)},\"at\":${p.at},\"state\":\"${p.state.word()}\",\"base\":${quote(p.base)},\"head\":${quote(p.head)},\"folder\":${quote(p.folder)},\"patch\":${p.patch},\"range\":${quote(p.range)},\"viewed\":[${std.text.join(seen, ",")}],\"comments\":${notes_json(p.notes)}}"
+    "{\"number\":${p.number},\"title\":${quote(p.title)},\"body\":${quote(p.body)},\"by\":${by_json(p.by)},\"at\":${p.at},\"state\":\"${p.state.word()}\",\"base\":${quote(p.base)},\"head\":${quote(p.head)},\"folder\":${quote(p.folder)},\"patch\":${p.patch},\"range\":${quote(p.range)},\"next_id\":${p.next_id},\"viewed\":[${std.text.join(seen, ",")}],\"comments\":${notes_json(p.notes)}}"
 }
 
 pub fn shelf_json(s: Shelf) -> str {
@@ -173,7 +178,7 @@ pub fn shelf_from(text: str) -> Shelf fails { Lost } {
             let state: PullState = match field_str(x, "state") { "draft" => .Draft, "merged" => .Merged, "closed" => .Closed, _ => .Open }
             let viewed: Vec<str> = []
             if x.get_view("viewed") is .Some(all) { for k in 0..all.len() { if all.at_view(k) is .Some(p) { viewed.push(p.as_str() ?? "") } } }
-            s.pulls.push(Pull { number: field_u64(x, "number"), title: field_str(x, "title"), body: field_str(x, "body"), by: field_str(x, "by"), at: field_u64(x, "at"), base: field_str(x, "base"), head: field_str(x, "head"), folder: field_str(x, "folder"), patch: yes(x, "patch"), state, range: field_str(x, "range"), notes: notes_from(x), viewed })
+            s.pulls.push(Pull { number: field_u64(x, "number"), title: field_str(x, "title"), body: field_str(x, "body"), by: field_str(x, "by"), at: field_u64(x, "at"), base: field_str(x, "base"), head: field_str(x, "head"), folder: field_str(x, "folder"), patch: yes(x, "patch"), state, range: field_str(x, "range"), notes: notes_from(x), viewed, next_id: field_u64(x, "next_id") })
         }
     }
     if v.get_view("reviews") is .Some(list) { for i in 0..list.len() { if list.at_view(i) is .Some(x) { s.loose.push((field_str(x, "of"), notes_from(x))) } } }
@@ -212,15 +217,17 @@ priv fn take_lock(folder: str) needs { std.sys.Fs, std.sys.Clock } fails { Lost 
     make_folders(folder)
     let until = std.sys.Clock.now() + 3_000_000_000
     while (try std.sys.Fs.create_dir_mode("$folder/lock", 0o700)) is .Err(_) {
-        // Everyone is done within milliseconds, so one that stays was left behind.
-        if std.sys.Clock.now() > until { if (try std.sys.Fs.exists("$folder/lock")).ok() ?? false { return }; fail Lost.Because("can't write to $folder") }
+        if std.sys.Clock.now() > until {
+            if (try std.sys.Fs.exists("$folder/lock")).ok() ?? false { fail Lost.Because("timed out waiting for lock in $folder") }
+            fail Lost.Because("can't write to $folder")
+        }
         std.sys.Clock.sleep(std.time.millis(5))
     }
 }
 
 priv fn write_shelf(folder: str, s: Shelf) needs { std.sys.Fs } fails { Lost } {
-    // This puts a whole new file in place of the old one, so no one reads half of it.
-    if (try std.sys.write_text("$folder/pulls.json", shelf_json(s))) is .Err(_) { fail Lost.Because("can't write to $folder") }
+    // Atomically write via temp file + rename so concurrent readers never observe partial JSON.
+    if (try std.sys.Fs.write_atomic("$folder/pulls.json", std.bytes.of_str(shelf_json(s)))) is .Err(_) { fail Lost.Because("can't write to $folder") }
 }
 
 /// Does one thing to a pull request in the file. `patch` is saved with one that opens.
@@ -272,7 +279,20 @@ pub fn ago(at: u64, now: u64) -> str {
 pub fn Pull.commits(p: Pull) -> str { if !p.range.is_empty() { p.range.clone() } else if p.patch || p.head.is_empty() { "" } else { "${p.base}...${p.head}" } }
 
 /// The commit it leads to.
-pub fn Pull.last(p: Pull) -> str { if !p.range.is_empty() && (try p.range.find("..")).ok() is .Some(at) { p.range[at + 2..].clone() } else { p.head.clone() } }
+pub fn Pull.last(p: Pull) -> str { if !p.range.is_empty() && (try p.range.rfind("..")).ok() is .Some(at) { p.range[at + 2..].clone() } else { p.head.clone() } }
+
+/// Returns a backtick fence longer than any run of backticks in `text`.
+priv fn code_fence(text: str) -> str {
+    let best: u64 = 0
+    let run: u64 = 0
+    for i in 0..text.len() {
+        if text.byte(i) == 96 { run += 1; if run > best { best = run } } else { run = 0 }
+    }
+    let n = greater(best + 1, 3)
+    let b = std.text.Builder.new()
+    for _ in 0..n { b.push_str("`") }
+    b.finish()
+}
 
 /// What it compares, in words.
 pub fn Pull.compares(p: Pull) -> str { if p.patch { "a patch" } else { "${if p.head.is_empty() { "working changes" } else { p.head.clone() }} into ${p.base}" } }
@@ -293,7 +313,9 @@ pub fn pull_text(p: Pull, all: bool) -> str {
             if !n.text.is_empty() { out.push_str("\n${n.text}\n") }
         } else {
             left += 1
-            out.push_str("\n## [${n.id}] ${n.path}:${n.line}${if n.old_side { " (a line that was removed)" } else { "" }}${if n.done { " (resolved)" } else { "" }}\n\n```\n${n.code()}\n```\n\n**${name(n.by)}:** ${n.lead()}${n.text}\n")
+            let snippet = n.code()
+            let fence = code_fence(snippet)
+            out.push_str("\n## [${n.id}] ${n.path}:${n.line}${if n.old_side { " (a line that was removed)" } else { "" }}${if n.done { " (resolved)" } else { "" }}\n\n$fence\n$snippet\n$fence\n\n**${name(n.by)}:** ${n.lead()}${n.text}\n")
         }
         for r in n.replies { out.push_str("\n**${name(r.by)}:** ${r.text}\n") }
     }
@@ -423,6 +445,7 @@ priv fn pull_words(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sy
     let by = word_of(set, "--by") ?? (if std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1) { "" } else { "agent" })
     let json = word_of(set, "--json") is .Some(_)
     let body = word_of(set, "--body") ?? ""
+    if body == "-" && word_of(set, "--patch") == .Some("-") { fail Lost.Because("can't read both --body and --patch from standard input") }
     if body == "-" { body = std.text.from_utf8_lossy(((try std.sys.Stdio.read_all_bytes(16_000_000)).ok() ?? std.bytes.Bytes.new()).view_of()) }
     if verb == "list" {
         let s = read_shelf(folder)?
@@ -449,10 +472,18 @@ priv fn pull_words(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sy
     if verb == "show" { show_pull(shelf.pulls[at], json, word_of(set, "--all") is .Some(_)); return 0 }
     if verb == "wait" {
         let had = shelf.pulls[at].clone()
-        let until = match word_of(set, "--timeout") { .Some(t) => std.sys.Clock.now() + ((try std.text.parse_u64(t)).ok() ?? 0) * 1_000_000_000, .None => 0 }
+        let until: u64 = match word_of(set, "--timeout") {
+            .Some(t) => {
+                let .Some(secs) = (try std.text.parse_u64(t)).ok() else { fail Lost.Because("invalid --timeout $t") }
+                std.sys.Clock.now() + secs * 1_000_000_000
+            }
+            .None => 0
+        }
         loop {
-            let s = read_shelf(folder)?
-            if find_pull(s.pulls, n) is .Some(k) && is_answered(had, s.pulls[k]) { show_pull(s.pulls[k], json, false); return 0 }
+            if (try read_shelf(folder)).ok() is .Some(s) {
+                let .Some(k) = find_pull(s.pulls, n) else { fail Lost.Because("pull request #$n was deleted") }
+                if is_answered(had, s.pulls[k]) { show_pull(s.pulls[k], json, false); return 0 }
+            }
             if until > 0 && std.sys.Clock.now() > until { std.sys.Stdio.eprintln("ycode: no answer yet"); return 3 }
             std.sys.Clock.sleep(std.time.millis(500))
         }
@@ -477,10 +508,19 @@ priv fn pull_words(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sy
 
 priv fn words_after(bare: Vec<str>, from: u64) -> str { if bare.len() > from { std.text.join(bare.slice(from, bare.len()), " ") } else { "" } }
 
-/// Whether the person said they are done with it since: a verdict, a comment on the whole, or its end.
+/// Whether the person said they are done with it since: a verdict, an inline comment, a reply, or its end.
 pub fn is_answered(was: Pull, now: Pull) -> bool {
     if now.state != was.state && !now.state.is_live() { return true }
-    for k in now.notes { if k.by.is_empty() && !k.verdict.is_empty() && was.notes.find_index({ o => o.id == k.id }) is .None { return true } }
+    for k in now.notes {
+        match was.notes.find_index({ o => o.id == k.id }) {
+            .None => if k.by.is_empty() && (!k.verdict.is_empty() || !k.path.is_empty()) { return true }
+            .Some(i) => {
+                for r in k.replies {
+                    if r.by.is_empty() && was.notes[i].replies.find_index({ o => o.id == r.id }) is .None { return true }
+                }
+            }
+        }
+    }
     false
 }
 
@@ -501,13 +541,24 @@ priv fn comment_on(top: str, cwd: str, p: Pull, bare: Vec<str>, old: bool) -> No
     let spot = spot_of(bare.get_cloned(2) ?? "")
     let whole = Note { path: "", old_side: false, line: 0, quoted: "", text: std.text.join(bare.slice(2, bare.len()), " ") }
     if spot.line == 0 || bare.len() < 4 { return whole }
+    let root = if p.folder.is_empty() { top.clone() } else { p.folder.clone() }
+    let resolved_root = (try std.sys.Fs.resolve(root)).ok() ?? root.clone()
     let path = if spot.path.starts_with("/") { spot.path.clone() } else { "$cwd/${spot.path}" }
-    path = if path.starts_with("$top/") { path[top.len() + 1..].clone() } else { spot.path.clone() }
+    path = if path.starts_with("$root/") { path[root.len() + 1..].clone() } else if path.starts_with("$top/") { path[top.len() + 1..].clone() } else { spot.path.clone() }
     // As typed from the repository's folder, when it isn't from here.
     let at = if old { p.base.clone() } else { p.head.clone() }
     let text: Option<str> = .None
     for name in [path.clone(), spot.path.clone()] {
-        if p.patch { text = .Some("") } else if at.is_empty() { text = (try std.sys.Fs.read_text("$top/$name")).ok() } else { text = (try git_says(top, ["show", "$at:$name"])).ok() }
+        if name.starts_with("/") || name == ".." || name.starts_with("../") || name.ends_with("/..") || name.contains("/../") { continue }
+        if p.patch {
+            text = .Some("")
+        } else if at.is_empty() {
+            if (try std.sys.Fs.resolve("$root/$name")).ok() is .Some(full) && full.starts_with("$resolved_root/") {
+                text = (try std.sys.Fs.read_text(full)).ok()
+            }
+        } else {
+            text = (try git_says(root, ["show", "$at:$name"])).ok()
+        }
         if text is .Some(_) { path = name.clone(); break }
     }
     let .Some(all) = text else { fail Lost.Because("#${p.number} has no file ${spot.path}") }

@@ -39,7 +39,7 @@ pub fn breaks_of(line: str, width: u64) -> (Vec<u64>, u64) {
         }
         let next = col + (if b == '\t' { TAB - col % TAB } else { cells_at(line, i) })
         // A gap may hang over the edge, where it doesn't show.
-        if next - from > room && b != ' ' && b != '\t' {
+        if next - from > room && col > from && b != ' ' && b != '\t' {
             from = if good > from + room / 2 { good } else { col }
             starts.push(from)
             room = width - inset
@@ -245,10 +245,12 @@ pub fn Doc.spot(d: Doc, line: u64, col: u64) -> (u64, u64) {
 
 /// The place in the text nearest to column `x` of the screen's `row`.
 pub fn Doc.place_at(d: Doc, row: u64, x: u64) -> Pos {
+    if d.buffer.lines.is_empty() { return Pos { line: 0, col: 0 } }
     let (line, part) = d.seat(row)
     if line >= d.buffer.lines.len() {
         let last = d.buffer.lines.len() - 1
-        return Pos { line: last, col: byte_col(d.buffer.lines[last], x) }
+        let (from, to, inset) = d.part(d.wrap_of(last), d.height_of(last) - 1)
+        return Pos { line: last, col: byte_col(d.buffer.lines[last], lesser(from + x.saturating_sub(inset), to - 1)) }
     }
     let (from, to, inset) = d.part(d.wrap_of(line), lesser(part, d.height_of(line) - 1))
     Pos { line, col: byte_col(d.buffer.lines[line], lesser(from + x.saturating_sub(inset), to - 1)) }
@@ -262,7 +264,7 @@ pub fn Doc.pieces(d: Doc, line: u64, a: u64, b: u64) -> Vec<(u64, u64, u64)> {
     let out: Vec<(u64, u64, u64)> = []
     for part in 0..d.height_of(line) {
         let (from, to, inset) = d.part(wrap, part)
-        if b < from { break }
+        if b < from || (a < b && b == from) { break }
         if a >= to || (a == b && a < from) { continue }
         out.push((part, greater(a, from) - from + inset, lesser(b, to) - from + inset))
     }
@@ -272,6 +274,7 @@ pub fn Doc.pieces(d: Doc, line: u64, a: u64, b: u64) -> Vec<(u64, u64, u64)> {
 /// Where moving `rows` up or down takes the caret when lines have several rows. `goal` is the
 /// column of the screen it keeps to.
 pub fn Doc.step(d: Doc, from: Pos, goal: u64, down: bool, rows: u64) -> Pos {
+    if d.rows() == 0 { return from }
     let row = d.spot(from.line, display_col(d.buffer.lines[from.line], from.col)).0
     let last = d.rows() - 1
     if !down && row == 0 { return Pos { line: from.line, col: 0 } }
