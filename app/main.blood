@@ -407,6 +407,8 @@ pub fn Driver.work(mut d: Driver, until: u64) needs { std.sys.Net, std.sys.Env, 
         }
         let .Some(l) = lang_for(d.store.state.langs, path) else { continue }
         if !d.syntax.has(d.store.state.langs[l]) { if first { early.push(move path) } else { later.push(move path) }; continue }
+        // One whose grammar didn't load would be refused, and put back, for ever.
+        if !d.syntax.reads(d.store.state.langs[l]) { continue }
         let id = d.next_ask
         d.next_ask += 1
         if d.syntax.ask(d.crew, d.store.state.langs[l], id.to_u32(), path) {

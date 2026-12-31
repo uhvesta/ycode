@@ -340,6 +340,12 @@ pub fn Syntax.read(mut x: Syntax, lang: ycode.Lang, lines: Vec<str>, index: ycod
     (p.spans, p.symbols)
 }
 
+/// Whether there is a grammar to read a file of `lang` with.
+pub fn Syntax.reads(mut x: Syntax, lang: ycode.Lang) -> bool needs { ts.Sys, std.sys.Fs } {
+    let at = x.need(lang, x.patience)
+    x.loaded[at].grammar is .Some(_)
+}
+
 /// Asks the crew for a file's symbols. False if its language has none.
 pub fn Syntax.ask(mut x: Syntax, crew: ts.Crew, lang: ycode.Lang, id: u32, path: str) -> bool needs { ts.Sys, std.sys.Fs } {
     let at = x.need(lang, x.patience)
