@@ -9,6 +9,7 @@ ycode goal check FILE N               tick the Nth check once you saw it hold
 ycode goal working FILE               you are on it
 ycode goal ask FILE QUESTION          you need your user
 ycode goal done FILE                  every check holds
+ycode goal mount FILE FOLDER          let its agent work in that folder too; unmount takes it away
 "
 
 /// The folder that has `done-when/`: the repository, or where one stands.
@@ -16,6 +17,18 @@ priv fn goal_root() -> str needs { std.sys.Fs } {
     let here_ = (try std.sys.Fs.resolve(".")).ok() ?? "."
     let top = repository_of(here_)
     if top.is_empty() { here_ } else { top }
+}
+
+/// Where `file`'s definitions are: here, or for an agent that was sent elsewhere to work, in the
+/// project of the terminal it was started in.
+priv fn rooted(here_: str, file: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let own = std.sys.Env.var("YCODE_PROJECT") ?? ""
+    if own.is_empty() || own == here_ { return here_.clone() }
+    if !file.is_empty() {
+        if (try std.sys.Fs.exists(goal_path(here_, file))).ok() ?? false { return here_.clone() }
+        return if (try std.sys.Fs.exists(goal_path(own, file))).ok() ?? false { own } else { here_.clone() }
+    }
+    if (try std.sys.Fs.exists("$here_/$GOALS_DIR")).ok() ?? false { here_.clone() } else { own }
 }
 
 priv fn goal_path(root: str, file: str) -> str {
@@ -61,6 +74,12 @@ pub fn goal_do(root: str, verb: str, file: str, words: str, found_in: str, check
     }
     if file.is_empty() { fail Lost.Because("ycode goal $verb needs a file; ycode goal lists them") }
     if verb == "show" { return read_goal_text(root, file)? }
+    if verb is "mount" | "unmount" {
+        if words.is_empty() { fail Lost.Because("ycode goal $verb needs a folder") }
+        let .Some(dir) = (try std.sys.Fs.resolve(words)).ok() else { fail Lost.Because("there is no folder $words") }
+        write_goal_text(root, file, with_mount(read_goal_text(root, file)?, dir, verb == "mount"))?
+        return "${verb}ed $dir\n"
+    }
     if verb == "check" {
         let n = (try std.text.parse_u64(words)).ok() ?? 0
         let .Some(text) = with_check(read_goal_text(root, file)?, n) else { fail Lost.Because("there is no check $words in $file") }
@@ -88,9 +107,14 @@ priv fn goal_hook(root: str, event: str) needs { std.sys.Fs, std.sys.Env } fails
 pub fn goal_review(top: str, number: u64) needs { std.sys.Fs, std.sys.Env } {
     let own = std.sys.Env.var("YCODE_SESSION") ?? ""
     if own.is_empty() { return }
-    for g in goals_in(top) {
-        if g.terminal != own || g.state == "done" { continue }
-        let _ = try set_goal(top, g.file, [("state", "review"), ("review", "$number")])
+    let project = std.sys.Env.var("YCODE_PROJECT") ?? ""
+    let roots: Vec<str> = [top.clone()]
+    if !project.is_empty() && project != top { roots.push(project) }
+    for root in roots {
+        for g in goals_in(root) {
+            if g.terminal != own || g.state == "done" { continue }
+            let _ = try set_goal(root, g.file, [("state", "review"), ("review", "$number"), ("review-in", if root == top { "" } else { top.clone() })])
+        }
     }
 }
 
@@ -110,13 +134,13 @@ pub fn goal_command(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.s
     if verb is "help" | "--help" | "-h" { let _ = try std.sys.Stdio.write_out(GOAL_HELP); return 0 }
     let root = goal_root()
     let said = if verb == "hook" {
-        try goal_hook(root, bare.get_cloned(1) ?? "")
+        try goal_hook(rooted(root, ""), bare.get_cloned(1) ?? "")
         return 0
     } else {
         let file = if verb == "new" { "" } else { bare.get_cloned(1) ?? "" }
         let from = if verb == "new" { 1 } else { 2 }
         let words = if bare.len() > from { std.text.join(bare.slice(from, bare.len()), " ") } else { "" }
-        try goal_do(root, verb, file, words, found_in, checks)
+        try goal_do(rooted(root, if verb == "new" { found_in.clone() } else { file.clone() }), verb, file, words, found_in, checks)
     }
     match said {
         .Ok(out) => { let _ = try std.sys.Stdio.write_out(out); 0 }
@@ -130,8 +154,9 @@ priv const MCP_TOOLS: str = r#"[{"name":"list_definitions","description":"List t
 
 priv fn json_text(v: std.json.Value, key: str) -> str { match v.get_view(key) { .Some(x) => (x.as_str() ?? ""), .None => "" } }
 
-priv fn mcp_tool(root: str, name: str, a: std.json.Value) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Lost } {
+priv fn mcp_tool(here_: str, name: str, a: std.json.Value) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Lost } {
     let file = json_text(a, "file")
+    let root = rooted(here_, if name == "record_found_work" { base_name(json_text(a, "found_in")) } else { file.clone() })
     match name {
         "list_definitions" => goal_do(root, "list", "", "", "", [])?
         "read_definition" => goal_do(root, "show", file, "", "", [])?
@@ -146,8 +171,8 @@ priv fn mcp_tool(root: str, name: str, a: std.json.Value) -> str needs { std.sys
             goal_do(root, "new", "", json_text(a, "title"), base_name(json_text(a, "found_in")), checks)?
         }
         "open_review" => {
-            let top = repository_of(root)
-            if top.is_empty() { fail Lost.Because("$root is not in a git repository") }
+            let top = repository_of(here_)
+            if top.is_empty() { fail Lost.Because("$here_ is not in a git repository") }
             open_new(top, Map.new(), json_text(a, "title"), json_text(a, "body"), "agent")?.1
         }
         _ => fail Lost.Because("there is no tool $name")

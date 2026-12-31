@@ -71,6 +71,7 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
         .PickGoal { root, file } => pick_goal(mut s, root, file, mut fx)
         .StartGoal { root, file, shape } => { s.goal = "$root/$file"; fx.run(.GoalRun { root, file, shape }) }
         .NewGoal => fx.run(.GoalNew)
+        .MountGoal { root, file } => { s.goal = "$root/$file"; s.mounting = s.goal.clone(); summon(mut s, .Mount); refill(mut s) }
         .TermsSaved(list) => { s.saved_terms = list; if s.palette is .Some(p) && p.mode is .Terminals { refill(mut s) } }
         .TermWish { host, wish } => if wish.folder { fx.run(.Window { host, path: wish.path.clone() }) } else { fx.run(.TermFile { host, path: wish.path.clone(), at: Pos { line: wish.line.saturating_sub(1), col: wish.col.saturating_sub(1) } }) }
         .TermInput { name, input } => {
@@ -1826,6 +1827,23 @@ priv fn refill(mut s: State) {
             }
             if s.peers.is_empty() { rank(mut picks, query, limit, mut more, Pick { title: s.project.clone(), detail: "The only project here; `ycode attach FOLDER` in a terminal adds another", kind: .Target, matched: [], score: 0, does: .Project(s.root.clone()) }) }
         }
+        .Mount => {
+            let have: Vec<str> = []
+            for l in s.goals { if "${l.root}/${l.goal.file}" == s.mounting { have = l.goal.folders.clone() } }
+            if !query.trim().is_empty() { picks.push(Pick { title: "Mount “${query.trim()}”", detail: "A folder of this computer; ~ is your home folder", kind: .Text, matched: [], score: 0, does: .Mount { dir: query.trim().clone(), on: true } }) }
+            for f in have { rank(mut picks, query, limit, mut more, Pick { title: "Unmount ${base_name(f)}", detail: f.clone(), kind: .Text, matched: [], score: 0, does: .Mount { dir: f.clone(), on: false } }) }
+            // Folders that are known: the window's projects, and what others have mounted.
+            let known: Vec<str> = []
+            for p in s.peers { if !p.root.is_empty() { known.push(p.root.clone()) } }
+            known.push(s.root.clone())
+            for l in s.goals { for f in l.goal.folders { known.push(f.clone()) } }
+            let seen: Vec<str> = have.clone()
+            for f in known {
+                if f.ends_with("/ycode/agents") || seen.contains(f) { continue }
+                seen.push(f.clone())
+                rank(mut picks, query, limit, mut more, Pick { title: base_name(f), detail: f.clone(), kind: .Target, matched: [], score: 0, does: .Mount { dir: f.clone(), on: true } })
+            }
+        }
         .TermName => picks.push(Pick { title: if query.trim().is_empty() { "Use the name its program gives" } else { "Name this terminal “$query”" }, detail: "", kind: .Text, matched: [], score: 0, does: .TermName(query.clone()) })
         .Refs(head) => {
             let at = if head { "Working Changes" } else { "" }
@@ -1888,6 +1906,7 @@ priv fn pick(mut s: State, mut fx: tca.Effect<Action, Request, Slot>) {
         .Ref { name, head } => change(mut s.sheet) { mut p => if head { p.head = name.clone() } else { p.base = name.clone() } }
         .Resume(name) => fx.run(.TermResume(name))
         .Project(root) => fx.run(.ToProject(root))
+        .Mount { dir, on } => fx.run(.GoalMount { dir, on })
         .Rename(to) => if s.active < s.docs.len() { fx.run(.Rename { path: s.docs[s.active].path.clone(), at: s.docs[s.active].buffer.cursor, to }) }
         .DiffBase(base) => fx.send(.SetDiffBase(base))
         .Line { line, col } => {
@@ -2342,6 +2361,7 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request, Slot
             if i == 1 && !s.reviewing && s.review is .Some(r) && !(r.source is .Patch(_)) { fx.run_as(.Review, .Review(r.source.clone())) }
         }
         .ToggleNavigator => s.show_navigator = !s.show_navigator
+        .MountAgent => if !s.goal.is_empty() { s.mounting = s.goal.clone(); summon(mut s, .Mount); refill(mut s) }
         .Agents => {
             s.agents = !s.agents
             if s.agents { s.show_navigator = true; if s.nav_width < 280.0 { s.nav_width = 280.0 }; s.list_scroll = 0.0; fx.run(.GoalsRead) }

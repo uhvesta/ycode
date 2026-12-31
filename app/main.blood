@@ -82,6 +82,7 @@ ycode review [PATCH | - | BRANCH] [FOLDER]
 ycode pr ...              pull requests that stay on this machine; see `ycode pr help`
 ycode goal ...            definitions of done, for agents and you; see `ycode goal help`
 ycode mcp                 the same as tools for an agent, over MCP
+ycode agents              agents mode with no folder: work that needs none gets one made for it
 ycode break ...           breakpoints, for agents and scripts; see `ycode break help`
 ycode comments ...        comments on the code, likewise; see `ycode comments help`
 ycode hold ...            terminal sessions; see `ycode hold help`
@@ -102,8 +103,12 @@ priv fn start_up() -> u8 needs { Host } {
     if !args.is_empty() && args[0] == "link" { return link_command(args.slice(1, args.len())) }
     if !args.is_empty() && args[0] == "far" { return far_command(args.slice(1, args.len())) }
     if !args.is_empty() && args[0] is "ls" | "attach" | "detach" { return projects_command(args) }
+    // Agents mode with no folder of the user's: a place of its own.
+    let agents = !args.is_empty() && args[0] == "agents"
+    if agents { ensure_dir_all("${agents_home()}/$GOALS_DIR") }
     if args.contains("--help") || args.contains("-h") { std.sys.Stdio.write_out(std.bytes.of_str(HELP)) catch { _ => () }; return 0 }
     let o = parse_options(args)
+    if agents { o.project = agents_home(); o.targets = [agents_home()] }
     if from_shell(o, launcher) is .Some(code) { return code }
     let d = match try prepare(o) {
         .Ok(d) => d
@@ -168,6 +173,8 @@ pub fn prepare(o: Options) -> Driver needs { std.sys.Clock, ts.Sys, std.sys.Fs, 
         entries: read_tree(root), index: Index.new(), diagnostics: Map.new(), width: o.width, height: o.height, root, console: move problems,
     }
     state.top = repository_of(state.root)
+    // Its own place shows the agents and not the files.
+    if state.root == agents_home() { state.agents = true; state.show_navigator = true; state.nav_width = 280.0 }
     state.find_languages()
     find_scripts(mut state.langs, files_in(state.entries))
     state.hosts = ssh_hosts((try std.sys.Fs.read_text("$home/.ssh/config")).ok() ?? "")
@@ -290,8 +297,13 @@ pub struct Driver {
     nth: u64 = 0
     /// The one to put in front, once what is under way is done; and whether the window should close.
     wanted: Option<str> = .None
+    /// What to do once that one is in front.
+    after: Option<After> = .None
     leaving: bool = false
 }
+
+/// What was asked of a project that wasn't in front, to be done once it is.
+pub enum After { Pick(str), Start { file: str, shape: bool }, Pull(u64) }
 
 /// Whether [[Driver.work]] has anything left to do.
 pub fn Driver.has_work(d: Driver) -> bool needs { ts.Sys } { d.hunt is .Some(_) || !d.unread.is_empty() || !d.reread.is_empty() || d.asked.len() > 0 || d.recolour || d.tint is .Some(_) || d.syntax.waits() || d.syntax.is_late() }
@@ -507,7 +519,7 @@ priv fn Driver.branch_stamp(d: Driver) -> Option<Stamp> needs { std.sys.Fs } {
 }
 
 /// Reads the pull requests again if someone wrote to their file.
-priv fn Driver.read_pulls(mut d: Driver) needs { std.sys.Fs, std.sys.Clock } {
+pub fn Driver.read_pulls(mut d: Driver) needs { std.sys.Fs, std.sys.Clock } {
     if d.pulls_at.is_empty() { return }
     let stamp = stamp_of("${d.pulls_at}/pulls.json")
     if stamp == d.pulled { return }
@@ -1002,6 +1014,13 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
         .GoalsRead => d.read_goals(true)
         .GoalRun { root, file, shape } => d.run_goal(root, file, shape)
         .GoalNew => d.new_goal()
+        .GoalMount { dir, on } => {
+            let want = d.store.state.mounting.clone()
+            for l in d.store.state.goals { if "${l.root}/${l.goal.file}" == want { d.mount_goal(l.root.clone(), l.goal.file.clone(), dir, on); break } }
+        }
+        .GoalPick { root, file } => { d.wanted = .Some(root.clone()); d.after = .Some(.Pick(file.clone())) }
+        // Its review is of another repository, which joins the window to show it.
+        .GoalReview { root, number } => { d.wanted = .Some(root.clone()); d.after = .Some(.Pull(number)) }
         .HandOver(text) => if d.store.state.frame is .Panel { d.asks.push("{\"event\":\"review\",\"text\":${quote(text)}}") } else { d.clip = .Some(text.clone()) }
         .Commit { paths, message } => {
             // Files that git doesn't know are added first; the commit then takes only these paths.

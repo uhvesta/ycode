@@ -10,6 +10,7 @@ pub enum Cmd {
     Delete(ycode.Move)
     Navigator(u8)
     Agents
+    MountAgent
     ToggleNavigator
     ToggleInspector
     ToggleDebug
@@ -175,7 +176,7 @@ pub fn commands() -> Vec<Command> {
         out.push(Command { name: "navigator_${i + 1}", title: "Show ${NAVIGATORS[i]} Navigator", cmd: .Navigator(i.to_u8()) })
     }
     let rest: Vec<(str, str, Cmd)> = [
-        ("toggle_navigator", "Show or Hide Navigator", .ToggleNavigator), ("agents", "Agents Mode", .Agents), ("toggle_inspector", "Show or Hide Inspector", .ToggleInspector),
+        ("toggle_navigator", "Show or Hide Navigator", .ToggleNavigator), ("agents", "Agents Mode", .Agents), ("mount", "Mount Folder on Agent…", .MountAgent), ("toggle_inspector", "Show or Hide Inspector", .ToggleInspector),
         ("toggle_debug", "Show or Hide Debug Area", .ToggleDebug), ("toggle_wrap", "Wrap Lines", .ToggleWrap), ("toggle_minimap", "Show or Hide Minimap", .ToggleMinimap),
         ("open_quickly", "Open Quickly…", .OpenQuickly), ("quick_actions", "", .QuickActions), ("themes", "Change Theme…", .Themes),
         ("go_to_line", "Jump to Line…", .GoToLine), ("definition", "Jump to Definition", .Definition), ("quick_help", "Show Quick Help", .QuickHelp),

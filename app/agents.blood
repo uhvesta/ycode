@@ -80,18 +80,26 @@ priv fn goal_row(s: State, c: Chrome, i: u64, mut v: ui.View<Action>) {
     let l = s.goals[i].clone()
     let g = l.goal.clone()
     let on = s.goal == "${l.root}/${g.file}"
-    let running = !(s.term(g.terminal) is .None)
+    // Only the project in front has its terminals here: another's is taken to run.
+    let running = !(s.term(g.terminal) is .None) || (l.root != s.root && !g.terminal.is_empty())
     let many = s.peers.len() > 1
     v.row_at("goal", i, ui.Box { w: .Fill, h: fixed(GOAL_ROW), align: .Center, justify: .End, pad: ui.Insets { right: 12.0 }, style: v.style(ui.Style { hover_bg: if on { .None } else { .Some(c.hover) } }) }) { mut v =>
         if on { fill(mut v, 8.0, 1.0, s.nav_width - 17.0, GOAL_ROW - 2.0, c.row, 6.0) }
         let color = match g.state { "ask" | "review" => c.warning, "working" => c.accent, "done" => c.ok, _ => c.faint }
         fill(mut v, 18.0, 11.0, 7.0, 7.0, color, 3.5)
-        let room = s.nav_width - 122.0
+        // The one picked has a second button, and the rest makes room for it.
+        let taken: f32 = if on && g.state != "done" { 22.0 } else { 0.0 }
+        let room = s.nav_width - 122.0 - taken
         write(mut v, 34.0, 4.0, room, 17.0, fit(mut v, g.title, room, ink(12.5, 0)), if on { WHITE } else { c.text }, ink(12.5, 0))
         let says = goal_says(g, running)
-        let says = if many { "${l.project} · $says" } else { says }
+        // What its agent may touch shows before anything else does.
+        let says = if g.folders.is_empty() { says } else { "${std.text.join([base_name(f) for f in g.folders], ", ")} · $says" }
+        let says = if many && !l.root.ends_with("/ycode/agents") { "${l.project} · $says" } else { says }
         write(mut v, 34.0, 21.0, s.nav_width - 90.0, 15.0, fit(mut v, says, s.nav_width - 90.0, ink(11.0, 0)), if on { WHITE } else { c.dim }, ink(11.0, 0))
-        if g.checks > 0 { write_right(mut v, s.nav_width - 82.0, 2.0, 40.0, 18.0, "${g.passed}/${g.checks}", if on { WHITE } else { c.dim }, 11.0) }
+        if g.checks > 0 { write_right(mut v, s.nav_width - 82.0 - taken, 2.0, 40.0, 18.0, "${g.passed}/${g.checks}", if on { WHITE } else { c.dim }, 11.0) }
+        if on && g.state != "done" {
+            icon_button(mut v, "mount-goal", .Folder, 12.0, 22.0, 20.0, WHITE, c.hover, "Mount a folder for its agent", .MountGoal { root: l.root.clone(), file: g.file.clone() })
+        }
         if (!running || g.state == "new") && g.state != "done" {
             icon_button(mut v, "start-goal", .Play, 10.0, 22.0, 20.0, if on { WHITE } else { c.dim }, c.hover, "Start an agent on it", .StartGoal { root: l.root.clone(), file: g.file.clone(), shape: false })
         } else {
@@ -105,18 +113,49 @@ priv fn goal_row(s: State, c: Chrome, i: u64, mut v: ui.View<Action>) {
 /// Shows what there is of one: its file, the terminal of its agent below it, and a review that waits.
 pub fn pick_goal(mut s: State, root: str, file: str, mut fx: tca.Effect<Action, Request, Slot>) {
     s.goal = "$root/$file"
-    if root != s.root { fx.run(.ToProject(root.clone())); return }
+    if root != s.root { fx.run(.GoalPick { root: root.clone(), file: file.clone() }); return }
     let .Some(i) = s.goals.find_index({ l => l.root == root && l.goal.file == file }) else { return }
     let g = s.goals[i].goal.clone()
-    if g.state == "review" && g.review > 0 { open_pull(mut s, g.review, mut fx) }
+    let elsewhere = !g.review_in.is_empty() && g.review_in != s.root
+    if g.state == "review" && g.review > 0 && elsewhere { fx.run(.GoalReview { root: g.review_in.clone(), number: g.review }) }
+    else if g.state == "review" && g.review > 0 { open_pull(mut s, g.review, mut fx) }
     else { fx.send(.ReadFile("$root/$GOALS_DIR/$file")) }
     if !(s.term(g.terminal) is .None) { show_term(mut s, g.terminal) }
 }
 
-/// What the agent is told when it starts. File names are letters, digits and dashes.
-priv fn told(file: str, shape: bool) -> str {
-    if shape { "Help me shape the definition of done in $GOALS_DIR/$file. Use the ycode-done skill. Ask me one thing at a time and do no work on it yet." }
-    else { "Work on $GOALS_DIR/$file until each of its checks holds. Use the ycode-done skill." }
+/// What the agent is told when it starts, typed as a command. The file is named from the project,
+/// or in full where the agent works somewhere else; the folders are those it may touch besides.
+fn started(agent: str, path: str, shape: bool, folders: Vec<str>, extra: Vec<str>) -> str {
+    let told = if shape { "Help me shape the definition of done in $path. Use the ycode-done skill. Ask me one thing at a time and do no work on it yet." }
+        else { "Work on $path until each of its checks holds. Use the ycode-done skill." }
+    if !folders.is_empty() { told.push(" Folders mounted for you: ${std.text.join(folders, ", ")}.") }
+    let line = "$agent ${shell_quoted(told)}"
+    // Only these two are known to take more folders this way. It comes last: it takes all that follows.
+    let dirs: Vec<str> = []
+    for d in folders { dirs.push(shell_quoted(d)) }
+    for d in extra { dirs.push(shell_quoted(d)) }
+    if agent == "claude" && !dirs.is_empty() { line.push(" --add-dir ${std.text.join(dirs, " ")}") }
+    if agent == "codex" { for d in dirs { line.push(" --add-dir $d") } }
+    "$line\r"
+}
+
+priv fn run_git(dir: str, args: Vec<str>) needs { std.sys.Process } {
+    let _: Option<std.sys.Output> = try std.sys.Process.run(std.sys.Command { args: args.clone(), cwd: dir.clone(), ..std.sys.command("git") })
+}
+
+/// The folder for work that has no project: made the first time, and a repository so that what an
+/// agent does there can be reviewed.
+priv fn scratch_for(had: str, file: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let base = scratch_base()
+    if had.starts_with("$base/") && !had.contains("..") && ((try std.sys.Fs.exists(had)).ok() ?? false) { return had.clone() }
+    let stem = if file.ends_with(".md") { file[0..file.len() - 3].clone() } else { file.clone() }
+    let dir = "$base/$stem"
+    let n: u64 = 2
+    while (try std.sys.Fs.exists(dir)).ok() ?? false { dir = "$base/$stem-$n"; n += 1 }
+    ensure_dir_all(dir)
+    run_git(dir, ["init", "-q"])
+    run_git(dir, ["-c", "user.name=ycode", "-c", "user.email=ycode@localhost", "commit", "-q", "--allow-empty", "-m", "start"])
+    dir
 }
 
 pub fn Driver.read_goals(mut d: Driver, anyway: bool) needs { std.sys.Fs } {
@@ -140,20 +179,30 @@ pub fn Driver.read_goals(mut d: Driver, anyway: bool) needs { std.sys.Fs } {
 
 /// A terminal for one: below, where its agent works, or beside, to talk it through.
 pub fn Driver.run_goal(mut d: Driver, root: str, file: str, shape: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Process } {
-    if root != d.store.state.root { d.send(.ToProject(root.clone())); return }
+    if root != d.store.state.root {
+        d.wanted = .Some(root.clone())
+        d.after = .Some(.Start { file: file.clone(), shape })
+        return
+    }
     let path = "$root/$GOALS_DIR/$file"
     let .Some(text) = (try std.sys.Fs.read_text(path)).ok() else { return }
     let g = goal_from(file, text)
-    let agent = if g.agent.is_empty() { "claude" } else { g.agent.clone() }
+    let agent = agent_name(g.agent)
+    // With no project, it works in a folder of its own and reaches the file from there.
+    let loose = root == agents_home()
+    let cwd = if loose { scratch_for(g.scratch, file) } else { "" }
     let had = [t.name.clone() for t in d.store.state.terms]
     d.send(.ReadFile(path.clone()))
-    d.new_term(Dock { side: shape }, "", "")
+    d.new_term(Dock { side: shape }, "", cwd)
     let name = ""
     for t in d.store.state.terms { if !had.contains(t.name) { name = t.name.clone() } }
     if name.is_empty() { return }
-    d.typing.push((name.clone(), "$agent '${told(file, shape)}'\r"))
+    let named = if loose { path.clone() } else { "$GOALS_DIR/$file" }
+    let extra: Vec<str> = if loose { ["$root/$GOALS_DIR"] } else { [] }
+    d.typing.push((name.clone(), started(agent, named, shape, g.folders.clone(), extra)))
     // Talking it through keeps its state: nobody is working on it yet.
     let text = with_field(text, "terminal", name)
+    let text = if cwd.is_empty() { text } else { with_field(text, "scratch", cwd) }
     let text = if shape { text } else { with_field(text, "state", "working") }
     let _ = try std.sys.write_text(path, text)
     d.read_goals(true)
@@ -173,4 +222,20 @@ pub fn show_read(mut s: State) {
     if s.reads.is_empty() || s.active >= s.docs.len() || s.docs[s.active].path != s.reads { return }
     s.reads = ""
     if s.docs[s.active].page is .None { toggle_page(mut s) }
+}
+
+/// Lets a definition's agent work in `dir` too, or no longer. `~` is the home folder.
+pub fn Driver.mount_goal(mut d: Driver, root: str, file: str, dir: str, on: bool) needs { std.sys.Env, std.sys.Fs } {
+    let path = "$root/$GOALS_DIR/$file"
+    let .Some(text) = (try std.sys.Fs.read_text(path)).ok() else { return }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let full = if dir == "~" { home.clone() } else if dir.starts_with("~/") { "$home/${dir[2..dir.len()]}" } else if dir.starts_with("/") { dir.clone() } else { "$home/$dir" }
+    if on {
+        let there = (try std.sys.Fs.resolve(full)).ok() ?? ""
+        let folder = !there.is_empty() && !there.contains("|") && ((try std.sys.Fs.list(there)).ok() is .Some(_))
+        if !folder { d.send(.Printed("can't mount $full: there is no such folder")); return }
+        full = there
+    }
+    let _ = try std.sys.write_text(path, with_mount(text, full, on))
+    d.read_goals(true)
 }

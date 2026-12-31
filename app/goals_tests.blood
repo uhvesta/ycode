@@ -24,3 +24,16 @@ test "a title becomes a file name" {
     assert goal_slug("Mail the customer, on a Refund!") == "mail-the-customer-on-a-refund"
     assert goal_slug("—") == "goal"
 }
+
+test "folders are mounted and taken out" {
+    let two = with_mount(with_mount(ONE, "/a b", true), "/c", true)
+    assert goal_from("m.md", two).folders == ["/a b", "/c"]
+    assert goal_from("m.md", with_mount(two, "/a b", false)).folders == ["/c"]
+    assert with_mount(with_mount(ONE, "/c", true), "/c", false) == ONE
+}
+
+test "only a plain name is typed as an agent" {
+    assert agent_name("codex") == "codex"
+    assert agent_name("claude; rm -rf /") == "claude"
+    assert agent_name("") == "claude"
+}

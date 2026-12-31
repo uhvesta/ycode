@@ -5,6 +5,12 @@ namespace ycode
 
 pub const GOALS_DIR: str = "done-when"
 
+/// Where agents mode is when it is opened with no folder: its definitions of done are of no project.
+pub fn agents_home() -> str needs { std.sys.Env } { "${door_folder()}/agents" }
+
+/// Where the folders are that are made for work that has none.
+pub fn scratch_base() -> str needs { std.sys.Env } { "${door_folder()}/scratch" }
+
 @derive(Eq, Show)
 pub struct Goal {
     /// The file, under `done-when/`.
@@ -22,6 +28,12 @@ pub struct Goal {
     /// The definition during whose work this one was found.
     pub found_in: str = ""
     pub question: str = ""
+    /// Folders of the machine that its agent may work in too: `folders: /one | /two`.
+    pub folders: Vec<str> = []
+    /// The folder that was made for it, where it has no project.
+    pub scratch: str = ""
+    /// The repository of its review, where that is not the definition's own.
+    pub review_in: str = ""
 }
 
 pub fn goal_from(file: str, text: str) -> Goal {
@@ -39,12 +51,37 @@ pub fn goal_from(file: str, text: str) -> Goal {
             let value = l[at + 1..].trim().clone()
             if key == "state" { g.state = value } else if key == "agent" { g.agent = value }
             else if key == "terminal" { g.terminal = value } else if key == "found-in" { g.found_in = value }
-            else if key == "question" { g.question = value } else if key == "review" { g.review = (try std.text.parse_u64(value)).ok() ?? 0 }
+            else if key == "question" { g.question = value } else if key == "scratch" { g.scratch = value } else if key == "review-in" { g.review_in = value }
+            else if key == "folders" { g.folders = folder_list(value) } else if key == "review" { g.review = (try std.text.parse_u64(value)).ok() ?? 0 }
         } else if l.starts_with("# ") && !named { g.title = l[2..].trim().clone(); named = true }
         else if l.starts_with("- [ ]") { g.checks += 1 }
         else if l.starts_with("- [x]") || l.starts_with("- [X]") { g.checks += 1; g.passed += 1 }
     }
     g
+}
+
+priv fn folder_list(value: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in value.split("|") { let f = f.trim().clone(); if !f.is_empty() { out.push(f) } }
+    out
+}
+
+/// The file with `dir` among its mounted folders, or without it.
+pub fn with_mount(text: str, dir: str, on: bool) -> str {
+    let folders = goal_from("", text).folders
+    let out: Vec<str> = []
+    for f in folders { if f != dir { out.push(f.clone()) } }
+    if on { out.push(dir.clone()) }
+    with_field(text, "folders", std.text.join(out, " | "))
+}
+
+/// An agent's program is typed into a shell by its name, so only a plain name will do.
+pub fn agent_name(name: str) -> str {
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.') { return "claude" }
+    }
+    if name.is_empty() { "claude" } else { name.clone() }
 }
 
 /// The file with `key` saying `value`, or without that line where `value` is empty.

@@ -9,3 +9,4 @@
 /embed/rust/target/
 /embed/rust/Cargo.lock
 /dist/
+/app/ycode

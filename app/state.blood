@@ -282,7 +282,7 @@ pub enum Focus { Editor, Palette, Find, Filter, Search, Message, Terminal(bool),
 pub enum Frame { Window, Panel }
 
 @derive(Copy, Eq, Show)
-pub enum PaletteMode { Files, Symbols, WorkspaceSymbols, Actions, Themes, Line, Scheme, Rename, Terminals, TermName, Refs(bool), DiffBase, Projects }
+pub enum PaletteMode { Files, Symbols, WorkspaceSymbols, Actions, Themes, Line, Scheme, Rename, Terminals, TermName, Refs(bool), DiffBase, Projects, Mount }
 
 pub struct Pick {
     pub title: str
@@ -297,7 +297,7 @@ pub struct Pick {
 }
 
 @derive(Eq, Show)
-pub enum PickAction { Open { path: str, at: Option<ycode.Pos> }, Do(ycode.Cmd), Theme(u64), Line { line: u64, col: u64 }, Rename(str), Terminal(str), Resume(str), TermName(str), Ref { name: str, head: bool }, DiffBase(str), Project(str) }
+pub enum PickAction { Open { path: str, at: Option<ycode.Pos> }, Do(ycode.Cmd), Theme(u64), Line { line: u64, col: u64 }, Rename(str), Terminal(str), Resume(str), TermName(str), Ref { name: str, head: bool }, DiffBase(str), Project(str), Mount { dir: str, on: bool } }
 
 pub struct Palette {
     pub query: str = ""
@@ -363,6 +363,8 @@ pub struct State {
     pub goals: Vec<GoalAt> = []
     /// The one that was last picked, by its project's folder and its file.
     pub goal: str = ""
+    /// The definition that folders are being mounted for.
+    pub mounting: str = ""
     /// A file that is to show as its page reads once it is there.
     pub reads: str = ""
     /// The projects in this window, this one too; none if it is the only one.
@@ -587,7 +589,7 @@ pub enum Action {
     StartGoal { root: str, file: str, shape: bool }
     NewGoal
     ReadFile(str)
-    ShowRead, Pictured(Picture)
+    ShowRead, Pictured(Picture), MountGoal { root: str, file: str }
     NewTerm(bool)
     MoveTerm(bool)
     /// Moves one terminal, without those it shares its place with, to the other place.
@@ -842,6 +844,9 @@ pub enum Request {
     GoalsRead
     GoalRun { root: str, file: str, shape: bool }
     GoalNew
+    GoalMount { dir: str, on: bool }
+    GoalReview { root: str, number: u64 }
+    GoalPick { root: str, file: str }
     /// Asks which sessions could be resumed.
     TermsSaved
     TermPlace { name: str, place: Dock }

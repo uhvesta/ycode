@@ -99,6 +99,11 @@ one, in a terminal of its own. A row shows the checks that hold, a question that
 a click opens the file or the review, with the agent's terminal below. Work that an agent comes across is
 written down as a definition of its own.
 
+`ycode agents` opens agents mode with no folder. A definition written there belongs to no project: its
+agent works in a folder that is made for it the first time, under `~/.local/state/ycode/scratch`. To let an
+agent into other folders, mount them: the folder button on its row, or `ycode goal mount FILE FOLDER`.
+Claude Code and Codex are given them with `--add-dir`; other agents are told where they are.
+
 Agents use `ycode goal` (`ycode goal help`), or the tools of `ycode mcp`. `ycode install-skills` adds the
 `ycode-done` skill, and for Claude Code the MCP server and hooks that show when it waits for you. A review
 that an agent opens with `ycode pr new` is tied to its definition.

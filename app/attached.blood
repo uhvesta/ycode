@@ -210,6 +210,9 @@ priv fn carry(from: State, mut to: State) {
     to.nav_width = from.nav_width
     to.inspector_width = from.inspector_width
     to.show_navigator = from.show_navigator
+    to.agents = from.agents
+    to.goals = from.goals.clone()
+    to.goal = from.goal.clone()
     to.show_inspector = from.show_inspector
     to.show_minimap = from.show_minimap
     to.wrap = from.wrap
@@ -258,7 +261,17 @@ pub fn Driver.tend(mut d: Driver, slice: u64) -> bool needs { ts.Sys, std.sys.Fs
         if busy && !d.others[i].has_work() { d.others[i].remember_symbols(); d.others[i].store.state.index.trim() }
     }
     if std.mem.replace(mut d.wanted, .None) is .Some(root) {
+        let after = std.mem.replace(mut d.after, .None)
+        if !d.holds(root) && (try d.attach(root)) is .Err(NotReady.Because(why)) { d.send(.Printed(why)) }
         d.bring(root)
+        if d.store.state.root == root && after is .Some(a) {
+            d.read_pulls()
+            match a {
+                .Pick(file) => d.send(.PickGoal { root: root.clone(), file: file.clone() })
+                .Start { file, shape } => d.send(.StartGoal { root: root.clone(), file: file.clone(), shape })
+                .Pull(number) => d.send(.OpenPull(number))
+            }
+        }
     }
     d.count_peers()
     any

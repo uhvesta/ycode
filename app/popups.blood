@@ -28,7 +28,7 @@ pub fn palette(s: State, c: Chrome, p: Palette, mut v: ui.View<Action>) {
     let shown = lesser(p.picks.len(), PALETTE_ROWS)
     let list_h = shown.to_f32() * row
     let h = 56.0 + (if shown > 0 { list_h + 10.0 } else { 0.0 })
-    let hint = match p.mode { .Files => if p.keep { "New Tab: Which File?" } else { "Open Quickly" }, .Symbols => "Jump to Symbol", .WorkspaceSymbols => "Workspace Symbols (#query)", .Actions => "Quick Actions", .Themes => "Change Theme", .Line => "Jump to Line", .Scheme => "Scheme", .Rename => "New name", .Terminals => "Host, user@host, or a terminal to resume", .TermName => "Name of the terminal", .Refs(head) => if head { "What to merge" } else { "Merge into" }, .DiffBase => "Diff Base Branch (e.g. main)", .Projects => "Go to Project" }
+    let hint = match p.mode { .Files => if p.keep { "New Tab: Which File?" } else { "Open Quickly" }, .Symbols => "Jump to Symbol", .WorkspaceSymbols => "Workspace Symbols (#query)", .Actions => "Quick Actions", .Themes => "Change Theme", .Line => "Jump to Line", .Scheme => "Scheme", .Rename => "New name", .Terminals => "Host, user@host, or a terminal to resume", .TermName => "Name of the terminal", .Refs(head) => if head { "What to merge" } else { "Merge into" }, .DiffBase => "Diff Base Branch (e.g. main)", .Projects => "Go to Project", .Mount => "A folder to mount, such as ~/code/shop" }
     v.col("palette", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: (s.width - w) * 0.5, top: s.height * 0.17 } }) { mut v =>
         let style = v.style(popup_style(c, 14.0))
         v.col("card", ui.Box { w: fixed(w), h: fixed(h), style }) { mut v =>
