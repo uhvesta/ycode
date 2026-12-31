@@ -771,6 +771,11 @@ priv fn change_state(mut s: State, move action: Action, mut fx: tca.Effect<Actio
                 update_running_test_lens(mut s, command, arguments_json, next)
             }
         }
+        .BeltLoaded { items, unblock } => {
+            s.belt_items = items
+            s.belt_unblock = unblock
+            if s.palette is .Some(p) && p.mode is .ReviewQueue { refill(mut s) }
+        }
         .SetDiffBase(base) => {
             let trimmed = base.trim().clone()
             if trimmed.is_empty() { return }
@@ -1864,6 +1869,20 @@ priv fn refill(mut s: State) {
             let base = if query.trim().is_empty() { s.lsp_diff_base.clone() } else { query.trim().clone() }
             picks.push(Pick { title: "Set diff base to “$base”", detail: "Current: ${s.lsp_diff_base}", kind: .Text, matched: [], score: 0, does: .DiffBase(base) })
         }
+        .ReviewQueue => {
+            if s.belt_items.is_empty() {
+                let detail = if s.belt_unblock > 0 { "${s.belt_unblock} item(s) waiting for unblock in bloodcode" } else { "No Layer 1 items ready for review (or bloodcode serve not running)" }
+                picks.push(Pick { title: "Review Queue is empty", detail, kind: .Text, matched: [], score: 0, does: .Do(.Escape) })
+            } else {
+                for it in s.belt_items {
+                    rank(mut picks, query, limit, mut more, Pick {
+                        title: it.title(), detail: it.detail(), kind: .Target, matched: [], score: 0,
+                        does: .BeltOpen { host: it.host.clone(), cwd: it.cwd.clone() },
+                        pill: if it.host == "" || it.host == "local" { "local" } else { it.host.clone() },
+                    })
+                }
+            }
+        }
         .Symbols => if s.active < s.docs.len() {
             let d = s.docs[s.active].clone()
             for x in d.symbols {
@@ -1994,6 +2013,12 @@ priv fn pick(mut s: State, mut fx: tca.Effect<Action, Request, Slot>) {
         .Mount { dir, on } => fx.run(.GoalMount { dir, on })
         .Rename(to) => if s.active < s.docs.len() { fx.run(.Rename { path: s.docs[s.active].path.clone(), at: s.docs[s.active].buffer.cursor, to }) }
         .DiffBase(base) => fx.send(.SetDiffBase(base))
+        .BeltOpen { host, cwd } => {
+            if cwd != "" {
+                let target_host = if host == "local" { "" } else { host }
+                fx.run(.Window { host: target_host, path: cwd })
+            }
+        }
         .Line { line, col } => {
             if s.active >= s.docs.len() { return }
             remember(mut s)
@@ -2525,6 +2550,10 @@ priv fn command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request, Slot
             fx.send(.SetLspMode(next))
         }
         .SetDiffBase => summon(mut s, .DiffBase)
+        .ReviewQueue => {
+            summon(mut s, .ReviewQueue)
+            fx.run(.FetchBelt)
+        }
         .OpenQuickly => summon(mut s, .Files)
         .QuickActions => summon(mut s, .Actions)
         .Themes => {
