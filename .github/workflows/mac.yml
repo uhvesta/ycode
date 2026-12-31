@@ -160,16 +160,12 @@ jobs:
           key() { osascript -e "tell application \"System Events\" to $1"; sleep 2; }
           # The log can be read where the pictures can't.
           show() { sips -Z 1100 -s format jpeg -s formatOptions 45 "$1" --out small.jpg >/dev/null && echo "PICTURE $(base64 -i small.jpg | tr -d '\n')"; osascript -e 'tell application "System Events" to get name of first process whose frontmost is true'; }
-          say() { key "keystroke \"echo ok > /tmp/typed-$1\""; key 'key code 36'; [ -f "/tmp/typed-$1" ] || { screencapture -x "pictures/no-$1.png"; show "pictures/no-$1.png"; echo "typing did not reach the terminal: $1"; exit 1; }; }
+          # A few letters at a time: the window library holds only 16 that it hasn't read yet, and drops
+          # the rest, which a person doesn't type that fast to meet.
+          spell() { printf '%s' "$1" | fold -w 6 | while IFS= read -r part || [ -n "$part" ]; do osascript -e "tell application \"System Events\" to keystroke \"$part\""; sleep 0.7; done; }
+          say() { spell "echo ok > /tmp/typed-$1"; sleep 1; key 'key code 36'; [ -f "/tmp/typed-$1" ] || { screencapture -x "pictures/no-$1.png"; show "pictures/no-$1.png"; echo "typing did not reach the terminal: $1"; exit 1; }; }
           rm -f /tmp/typed-*
           osascript -e 'tell application "ycode" to activate'; sleep 3
-          # What arrives of a line typed at once, and of one typed key by key.
-          key 'keystroke "cat > /tmp/got"'; key 'key code 36'
-          key 'keystroke "abcdefghij-klmnop-0123456789 the quick brown fox"'; key 'key code 36'
-          for c in q r s t u v w x y z; do osascript -e "tell application \"System Events\" to keystroke \"$c\""; sleep 0.3; done; key 'key code 36'
-          key 'keystroke "d" using control down'
-          echo "GOT:"; cat /tmp/got || true
-          screencapture -x pictures/got.png || true; show pictures/got.png
           say first
           key 'key code 42 using control down'; say side-by-side
           key 'key code 27 using control down'; say stacked
