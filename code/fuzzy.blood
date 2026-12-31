@@ -34,17 +34,31 @@ pub fn find_ci(text: [u8], low_q: [u8]) -> Option<u64> {
     .None
 }
 
+priv fn best_ci(text: [u8], low_q: [u8]) -> Option<(u64, i64)> {
+    let .Some(first) = find_ci(text, low_q) else { return .None }
+    if first == 0 { return .Some((0, 60)) }
+    if starts_word_bytes(text, first) { return .Some((first, 40)) }
+    let off = first + 1
+    while off + low_q.len() <= text.len() {
+        let .Some(rel) = find_ci(text[off..], low_q) else { break }
+        let at = off + rel
+        if starts_word_bytes(text, at) { return .Some((at, 40)) }
+        off = at + 1
+    }
+    .Some((first, 10))
+}
+
 /// Scores `low_q` (already ASCII-lowercased) against `text` with zero heap allocations.
 /// Produces the exact same score as [[fuzzy]].
 pub fn fuzzy_score(low_q: [u8], text: [u8]) -> Option<i64> {
-    if find_ci(text, low_q) is .Some(from) {
-        let bonus: i64 = if from == 0 { 60 } else if starts_word_bytes(text, from) { 40 } else { 10 }
+    if best_ci(text, low_q) is .Some((_, bonus)) {
         return .Some(100 + bonus - text.len().to_i64())
     }
     let score: i64 = 0
     let i: u64 = 0
     let qn = low_q.len()
     let tn = text.len()
+    let matched = false
     for k in 0..qn {
         let c = low_q[k]
         if c == ' ' { continue }
@@ -56,8 +70,12 @@ pub fn fuzzy_score(low_q: [u8], text: [u8]) -> Option<i64> {
             if starts_word_bytes(text, j) { word = .Some(j); break }
         }
         let .Some(near) = first else { return .None }
-        let hit = if near == i && k > 0 { near } else { word ?? near }
-        score += if hit == i && k > 0 { 8 } else if starts_word_bytes(text, hit) { 10 } else { 0 }
+        let hit = match word {
+            .Some(w) if !(near == i && matched) && in_order(low_q[k + 1..], text[w + 1..]) => w
+            _ => near
+        }
+        score += if hit == i && matched { 8 } else if starts_word_bytes(text, hit) { 10 } else { 0 }
+        matched = true
         i = hit + 1
     }
     .Some(score - tn.to_i64())
@@ -67,15 +85,15 @@ pub fn fuzzy_score(low_q: [u8], text: [u8]) -> Option<i64> {
 pub fn fuzzy_with_low(low_q: [u8], text: [u8]) -> Option<Match> {
     let qn = low_q.len()
     let tn = text.len()
-    if find_ci(text, low_q) is .Some(from) {
+    if best_ci(text, low_q) is .Some((from, bonus)) {
         let at = Vec.with_capacity<u64>(qn)
         for i in from..from + qn { at.push(i) }
-        let bonus: i64 = if from == 0 { 60 } else if starts_word_bytes(text, from) { 40 } else { 10 }
         return .Some(Match { score: 100 + bonus - tn.to_i64(), at })
     }
     let at = Vec.with_capacity<u64>(qn)
     let score: i64 = 0
     let i: u64 = 0
+    let matched = false
     for k in 0..qn {
         let c = low_q[k]
         if c == ' ' { continue }
@@ -87,9 +105,13 @@ pub fn fuzzy_with_low(low_q: [u8], text: [u8]) -> Option<Match> {
             if starts_word_bytes(text, j) { word = .Some(j); break }
         }
         let .Some(near) = first else { return .None }
-        let hit = if near == i && k > 0 { near } else { word ?? near }
-        score += if hit == i && k > 0 { 8 } else if starts_word_bytes(text, hit) { 10 } else { 0 }
+        let hit = match word {
+            .Some(w) if !(near == i && matched) && in_order(low_q[k + 1..], text[w + 1..]) => w
+            _ => near
+        }
+        score += if hit == i && matched { 8 } else if starts_word_bytes(text, hit) { 10 } else { 0 }
         at.push(hit)
+        matched = true
         i = hit + 1
     }
     .Some(Match { score: score - tn.to_i64(), at })

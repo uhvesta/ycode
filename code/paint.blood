@@ -59,6 +59,7 @@ pub fn Paint.is_shown(p: Paint, spans: Vec<Vec<Span>>, symbols: Vec<Symbol>) -> 
 /// Puts a file's new colours and symbols where the old ones stood.
 pub fn Paint.lay(move p: Paint, mut spans: Vec<Vec<Span>>, mut symbols: Vec<Symbol>) {
     let Paint { from, to, old_to, spans: rows, symbols: fresh, guess } = move p
+    if from > old_to || old_to > spans.len() { return }
     if guess is .Some(g) {
         // A row added after the last stands where none did.
         let bare: Vec<Span> = []
@@ -67,6 +68,7 @@ pub fn Paint.lay(move p: Paint, mut spans: Vec<Vec<Span>>, mut symbols: Vec<Symb
         for x in symbols { if x.at.line >= from && x.at.line < lesser(to, old_to) { fresh.push(x.clone()) } }
     }
     if to == old_to {
+        if from + rows.len() > spans.len() { return }
         let i = from
         for row in move rows { spans[i] = move row; i += 1 }
         // Fast path: when line count didn't change and symbols in `from..to` are identical, avoid

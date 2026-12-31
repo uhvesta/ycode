@@ -32,7 +32,25 @@ pub fn tree_key(path: str) -> str {
     out.finish()
 }
 
-pub fn sort_tree(mut files: Vec<FileDiff>) { files.sort_by { a, b => tree_key(a.path).cmp(tree_key(b.path)) } }
+pub fn sort_tree(mut files: Vec<FileDiff>) {
+    files.sort_by { a, b =>
+        let ap = a.path
+        let bp = b.path
+        let ia: u64 = 0
+        let ib: u64 = 0
+        loop {
+            let sa = ap.skip_bytes(ia, { c => c != '/' })
+            let sb = bp.skip_bytes(ib, { c => c != '/' })
+            let a_dir = sa < ap.len()
+            let b_dir = sb < bp.len()
+            if a_dir != b_dir { break if a_dir { "0".cmp("1") } else { "1".cmp("0") } }
+            if ap[ia..sa] != bp[ib..sb] { break ap[ia..sa].cmp(bp[ib..sb]) }
+            if !a_dir { break "0".cmp("0") }
+            ia = sa + 1
+            ib = sb + 1
+        }
+    }
+}
 
 /// Whether something in the tree is open: as it was last left, or else as `usual`.
 pub fn is_turned(turned: Vec<(str, bool)>, path: str, usual: bool) -> bool {

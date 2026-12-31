@@ -14,11 +14,11 @@ pub fn review(s: State, c: Chrome, r: Review, mut v: ui.View<Action>) {
     let t = s.colors()
     // The strip of changes takes the right edge.
     let w = s.editor_width() - STRIP
-    let h = s.editor_height()
+    let h = s.review_height()
     let lh = s.line_height()
     let tints = Tints.of(s, c)
     let bg = v.style(ui.Style { bg: .Some(t.bg), clip_children: true })
-    v.stack("editor", ui.Box { w: .Fill, h: fixed(h), style: bg }) { mut v =>
+    v.stack("review_pane", ui.Box { w: .Fill, h: fixed(h), style: bg }) { mut v =>
         if r.files.is_empty() {
             write_center(mut v, 0.0, h * 0.5 - 24.0, w, 24.0, if r.waiting { "Comparing…" } else { "No Changes" }, c.faint, 20.0, 0)
         }
@@ -218,7 +218,8 @@ priv fn note_card(c: Chrome, n: Note, y: f32, w: f32, s: State, r: Review, mut v
 }
 
 priv fn draft_card(c: Chrome, text: str, y: f32, w: f32, s: State, r: Review, mut v: ui.View<Action>) {
-    let (x, cw) = card_place(w, r, r.left, s)
+    let old_side = match r.draft_at { .Some(a) => a.old_side, .None => r.left }
+    let (x, cw) = card_place(w, r, old_side, s)
     let h = r.draft_height(text)
     fill(mut v, 0.0, y, w, h, tint(s.colors().bg, c.dim, 0.05), 0.0)
     outline(mut v, x, y + 6.0, cw, h - 12.0, c.popup, c.popup_line, 8.0)
@@ -265,7 +266,8 @@ priv fn buttons(s: State, r: Review, mut v: ui.View<Action>) {
             }
         }
         if r.placed[i].what is .Draft && end - 42.0 > 0.0 {
-            let (x, cw) = card_place(w, r, r.left, s)
+            let old_side = match r.draft_at { .Some(a) => a.old_side, .None => r.left }
+            let (x, cw) = card_place(w, r, old_side, s)
             v.row("draft", ui.Box { w: .Fill, h: .Fill, gap: 8.0, pad: ui.Insets { left: x + cw - 190.0, top: end - 42.0 } }) { mut v =>
                 push_button(mut v, c, "cancel", "Cancel", 66.0, false, .Comment(false))
                 push_button(mut v, c, "add", if r.reply is .Some(_) { "Reply ⌘↩" } else { "Comment ⌘↩" }, 104.0, true, .Comment(true))
@@ -303,19 +305,21 @@ pub fn review_bar(s: State, c: Chrome, r: Review, mut v: ui.View<Action>) {
         rule(mut v, s, 0.0, JUMP - 0.5, w, 0.5, c.line)
         let word = if r.notes.len() == 1 { "1 Comment" } else { "${r.notes.len()} Comments" }
         // A pull request's comments go through its conversation.
-        let hand = some && !r.notes.is_empty() && !(r.source is .Pull(_)) && w > 900.0
+        let hand = some && !r.notes.is_empty() && !(r.source is .Pull(_))
+        let hand_w: f32 = if !hand { 0.0 } else if w > 900.0 { 126.0 } else { 78.0 }
+        let open_w: f32 = 104.0
         if some {
             // The file: where it is, its name, and how much of it changed.
             let f = r.files[r.file]
-            let room = w - 480.0 - (if hand { 126.0 } else { 0.0 })
+            let room = greater_f(w - 480.0 - open_w - hand_w, 0.0)
             file_icon(mut v, 12.0, (JUMP - 13.0) * 0.5, 13.0, s.langs, lang_for(s.langs, f.path))
             let cut = match (try f.path.rfind("/")).ok() { .Some(k) => k + 1, .None => 0 }
             let bold = ink(12.0, 2)
             let font = ink(12.0, 0)
-            let name = fit(mut v, f.path[cut..].clone(), room - 110.0, bold)
+            let name = fit(mut v, f.path[cut..].clone(), greater_f(room - 110.0, 0.0), bold)
             let nw = v.measure_text(name, bold)
             let lead = if f.old_path.is_empty() { f.path[0..cut].clone() } else { "${f.old_path} → ${f.path[0..cut]}" }
-            let dir = if room - nw - 120.0 > 40.0 { fit(mut v, lead, room - nw - 120.0, font) } else { "" }
+            let dir = if room - nw - 120.0 > 40.0 { fit(mut v, lead, greater_f(room - nw - 120.0, 0.0), font) } else { "" }
             let dw = v.measure_text(dir, font)
             write(mut v, 31.0, 0.0, dw + 4.0, JUMP, dir, c.dim, font)
             write(mut v, 31.0 + dw, 0.0, nw + 6.0, JUMP, name, c.text, bold)
@@ -326,13 +330,13 @@ pub fn review_bar(s: State, c: Chrome, r: Review, mut v: ui.View<Action>) {
             if f.removed > 0 { write(mut v, 47.0 + dw + nw + pw, 0.0, 60.0, JUMP, "−${f.removed}", c.error, small) }
         } else {
             let title = if r.waiting && r.files.is_empty() { "Comparing…" } else { match s.pull() { .Some(p) => "#${p.number} ${p.title}", .None => "" } }
-            write(mut v, 12.0, 0.0, w - 24.0, JUMP, fit(mut v, title, w - 40.0, ink(12.0, 1)), c.text, ink(12.0, 1))
+            write(mut v, 12.0, 0.0, greater_f(w - 24.0, 0.0), JUMP, fit(mut v, title, greater_f(w - 40.0, 0.0), ink(12.0, 1)), c.text, ink(12.0, 1))
         }
         v.space()
         if some {
             let all = r.changes()
             let nth: u64 = 0
-            let eye = r.eye(s.editor_height())
+            let eye = r.eye(s.review_height())
             for i in all { if i <= eye { nth += 1 } }
             if nth == 0 { nth = 1 }
             let count = if all.is_empty() { "" } else { "$nth of ${all.len()}" }
@@ -341,6 +345,20 @@ pub fn review_bar(s: State, c: Chrome, r: Review, mut v: ui.View<Action>) {
             icon_button(mut v, "next", .Down, 12.0, 24.0, 20.0, c.dim, c.hover, tip(s, "Next Change", .NextIssue), .Command(.NextIssue))
             choice(mut v, c, "whole", ["Full File", "Changes"], if r.hunks { 1 } else { 0 }, { i => .ReviewHunks(i == 1) })
             choice(mut v, c, "mode", ["Unified", "Split"], if r.split { 1 } else { 0 }, { i => .ReviewSplit(i == 1) })
+            let open_line = match r.selected() { .Some((f, i, _)) => review_target_line(r.rows(f), i), .None => 1 }
+            let open_path = s.in_project(r.files[r.file].path)
+            v.row("open", ui.Box { w: fixed(44.0), h: fixed(20.0), style: v.style(ui.Style { bg: .Some(c.pill), hover_bg: .Some(c.hover), radius: 5.0 }) }) { mut v =>
+                write_center(mut v, 0.0, 0.0, 44.0, 20.0, "Open", c.text, 11.5, 1)
+                v.spacer("pad", fixed(1.0), .Fill)
+            }
+            v.on_click(.OpenAt { path: open_path, at: Pos { line: open_line.saturating_sub(1), col: 0 } })
+            v.describe(0, "Open File (o)")
+            v.row("aside", ui.Box { w: fixed(52.0), h: fixed(20.0), style: v.style(ui.Style { bg: .Some(if s.review_aside { c.accent } else { c.pill }), hover_bg: .Some(c.hover), radius: 5.0 }) }) { mut v =>
+                write_center(mut v, 0.0, 0.0, 52.0, 20.0, "Source", if s.review_aside { WHITE } else { c.text }, 11.5, 1)
+                v.spacer("pad", fixed(1.0), .Fill)
+            }
+            v.on_click(.ReviewAside(!s.review_aside))
+            v.describe(0, "Toggle Source Split")
             let seen = r.files[r.file].viewed
             v.row("viewed", ui.Box { w: fixed(72.0), h: fixed(20.0), style: v.style(ui.Style { hover_bg: .Some(c.hover), radius: 5.0 }) }) { mut v =>
                 outline(mut v, 5.0, 3.5, 13.0, 13.0, if seen { c.accent } else { c.pill }, c.faint, 3.0)
@@ -352,8 +370,10 @@ pub fn review_bar(s: State, c: Chrome, r: Review, mut v: ui.View<Action>) {
             v.describe(0, "Viewed")
         }
         if hand {
-            let label = if s.frame is .Panel { "Send $word" } else { "Copy $word" }
-            v.row("done", ui.Box { w: fixed(122.0), h: fixed(20.0), style: v.style(ui.Style { bg: .Some(c.accent), radius: 5.0 }) }) { mut v => write_center(mut v, 0.0, 0.0, 122.0, 20.0, label, WHITE, 11.5, 1); v.spacer("pad", fixed(1.0), .Fill) }
+            let wide = w > 900.0
+            let label = if wide { if s.frame is .Panel { "Send $word" } else { "Copy $word" } } else { "${if s.frame is .Panel { "Send" } else { "Copy" }} (${r.notes.len()})" }
+            let bw: f32 = if wide { 122.0 } else { 74.0 }
+            v.row("done", ui.Box { w: fixed(bw), h: fixed(20.0), style: v.style(ui.Style { bg: .Some(c.accent), radius: 5.0 }) }) { mut v => write_center(mut v, 0.0, 0.0, bw, 20.0, label, WHITE, 11.5, 1); v.spacer("pad", fixed(1.0), .Fill) }
             v.on_click(.Command(.ReviewDone))
             v.describe(0, label)
         }

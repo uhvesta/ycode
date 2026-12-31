@@ -29,10 +29,29 @@ priv fn give(text: str, mut out: [u8]) -> u64 {
     text.len()
 }
 
+/// Copies `text` into `out` with a guaranteed NUL terminator when `out` is non-empty.
+priv fn give_cstr(text: str, mut out: [u8]) -> u64 {
+    if out.len() > 0 {
+        let src = std.bytes.of_str(text)
+        let n = if src.len() < out.len() { src.len() } else { out.len() - 1 }
+        let _ = std.slice.copy_bytes(mut out[0..n], src[0..n])
+        out[n] = 0u8
+    }
+    text.len()
+}
+
+priv fn valid_dim(w: f32, h: f32) -> bool {
+    w == w && h == h && w > 0.0 && h > 0.0 && w <= 16384.0 && h <= 16384.0
+}
+
 /// Opens a project. `resources` is the path of `resources/`; empty looks where the app does.
 /// Returns 0 when it can't, and writes why to `why`, with a NUL at the end.
 @export("ycode_open")
 pub fn open(project: [u8], resources: [u8], theme: [u8], width: f32, height: f32, mut why: [u8]) -> u64 {
+    if !valid_dim(width, height) {
+        let _ = give_cstr("invalid dimensions", mut why)
+        return 0
+    }
     let o = ycode.Options { project: text_of(project), resources: text_of(resources), theme: text_of(theme), width, height }
     provide { ui.WindowHost, ts.Sys, std.sys.Host } {
         match try ycode.Embedded.open(o) {
@@ -40,12 +59,12 @@ pub fn open(project: [u8], resources: [u8], theme: [u8], width: f32, height: f32
                 .Ok(h) => h
                 .Err(back) => {
                     back.close()
-                    let _ = give("too many editors are open\0", mut why)
+                    let _ = give_cstr("too many editors are open", mut why)
                     0
                 }
             }
             .Err(ycode.NotReady.Because(text)) => {
-                let _ = give("$text\0", mut why)
+                let _ = give_cstr(text, mut why)
                 0
             }
         }
@@ -60,6 +79,7 @@ pub fn close(h: u64) {
 
 @export("ycode_resize")
 pub fn resize(h: u64, width: f32, height: f32) -> u32 {
+    if !valid_dim(width, height) { return 0 }
     provide { ui.WindowHost } { lend(h, 0u32) { move e => (e.resize(width, height), 1) } }
 }
 
@@ -67,6 +87,7 @@ pub fn resize(h: u64, width: f32, height: f32) -> u32 {
 /// `mods` adds up 1 for Command (Control on Linux), 2 Shift, 4 Option (Alt) and 8 Control.
 @export("ycode_mouse")
 pub fn mouse(h: u64, kind: u32, x: f32, y: f32, clicks: u32, mods: u32) -> u32 {
+    if kind > 3 { return 0 }
     let what: ycode.Mouse = if kind == 1 { .Down { clicks } } else if kind == 2 { .Up } else if kind == 3 { .Context } else { .Move }
     lend(h, 0u32) { move e => (e.mouse(what, x, y, mods_of(mods)), 1) }
 }

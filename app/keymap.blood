@@ -243,14 +243,28 @@ priv fn key_named(name: str) -> Option<(ui.KeyIn, str)> {
 
 /// Parses `cmd+shift+o`. The last part is the key.
 pub fn parse_chord(text: str) -> Option<(ui.KeyIn, ui.Mods, str)> {
+    let lower = std.text.ascii_lower_str(text)
+    if lower.is_empty() { return .None }
     let mods = ui.Mods {}
-    let parts = text.split("+")
+    let parts = lower.split("+")
     // `cmd++` splits into `cmd`, `` and ``: the key is `+` itself.
-    let last = if text.ends_with("+") { "+" } else if parts.is_empty() { "" } else { parts[parts.len() - 1].clone() }
-    for i in 0..parts.len() {
-        if i + 1 == parts.len() { break }
+    let last = ""
+    let mod_end: u64 = 0
+    if lower == "+" {
+        last = "+"
+        mod_end = 0
+    } else if lower.ends_with("++") {
+        last = "+"
+        mod_end = parts.len() - 2
+    } else if lower.ends_with("+") {
+        return .None
+    } else {
+        last = parts[parts.len() - 1].clone()
+        mod_end = parts.len() - 1
+    }
+    for i in 0..mod_end {
         let p = parts[i].clone()
-        if p == "cmd" { mods.cmd = true } else if p == "shift" { mods.shift = true } else if p == "opt" { mods.opt = true } else if p == "ctrl" { mods.ctrl = true } else if !p.is_empty() { return .None }
+        if p == "cmd" { mods.cmd = true } else if p == "shift" { mods.shift = true } else if p == "opt" { mods.opt = true } else if p == "ctrl" { mods.ctrl = true } else { return .None }
     }
     let .Some((key, name)) = key_named(last) else { return .None }
     let label = "${if mods.ctrl { "⌃" } else { "" }}${if mods.opt { "⌥" } else { "" }}${if mods.shift { "⇧" } else { "" }}${if mods.cmd { "⌘" } else { "" }}$name"
@@ -272,11 +286,16 @@ pub fn parse_keymap(text: str, mut into: Vec<Binding>) -> Vec<str> fails { std.j
             problems.push("unknown key: $keys")
             continue
         }
-        into.retain { b => !(b.key == key && b.mods == mods) }
-        if name == "none" { continue }
+        if name == "none" {
+            into.retain { b => !(b.key == key && b.mods == mods) }
+            continue
+        }
         let hit = known.find_index({ c => c.name == name })
         match hit {
-            .Some(at) => into.push(Binding { key, mods, cmd: known[at].cmd, label })
+            .Some(at) => {
+                into.retain { b => !(b.key == key && b.mods == mods) }
+                into.push(Binding { key, mods, cmd: known[at].cmd, label })
+            }
             .None => problems.push("unknown command: $name")
         }
     }

@@ -82,6 +82,7 @@ pub struct Debugger {
     priv running: bool = false
     priv pausing: bool = false
     priv changed: bool = false
+    priv pending_stack: bool = false
     pub over: bool = false
 }
 
@@ -89,12 +90,17 @@ pub struct Debugger {
 pub fn Debugger.start(how: Debugging, launch: str, root: str, folder: str) -> Option<Debugger> needs { std.sys.Process, std.sys.Net } {
     let adapters = how.adapters.clone()
     let near = ""
+    let first_name = ""
+    for args in how.adapters {
+        if !args.is_empty() && first_name.is_empty() { first_name = args[0].clone() }
+    }
     let far = far_of(folder, root)
     if far is .Some((host, _)) {
         // Only over there is it known which of them are installed.
         near = "$folder/$host"
         let pick = ""
         for args in how.adapters { if !args.is_empty() { pick = "${pick}if command -v ${shell_quoted(args[0])} >/dev/null; then exec ${words(args)}; fi; " } }
+        if pick.is_empty() { return .None }
         adapters = [["/bin/sh", "-c", "${pick}exit 127"]]
     }
     for args in adapters {
@@ -102,7 +108,7 @@ pub fn Debugger.start(how: Debugging, launch: str, root: str, folder: str) -> Op
         let cmd = command_at(folder, args, root, How { login: true })
         match try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }) {
             .Ok(child) => {
-                let d = Debugger { near, name: if near.is_empty() { std.text.join(args, " ") } else { how.adapters[0][0].clone() }, child, listens: how.listens.clone(), said: std.bytes.Bytes.new(), inbox: std.bytes.Bytes.new(), launch: launch.clone(), folder: folder.clone() }
+                let d = Debugger { near, name: if near.is_empty() { std.text.join(args, " ") } else { first_name.clone() }, child, listens: how.listens.clone(), said: std.bytes.Bytes.new(), inbox: std.bytes.Bytes.new(), launch: launch.clone(), folder: folder.clone() }
                 if d.listens.is_empty() { d.greet() }
                 return .Some(d)
             }
@@ -116,18 +122,42 @@ priv fn Debugger.greet(mut d: Debugger) needs { std.sys.Net } {
     d.ask(.Initialize, "initialize", "{\"clientID\":\"ycode\",\"clientName\":\"ycode\",\"adapterID\":\"ycode\",\"pathFormat\":\"path\",\"linesStartAt1\":true,\"columnsStartAt1\":true,\"supportsVariableType\":true}")
 }
 
+priv fn Debugger.send_frame(mut d: Debugger, body: str) -> bool needs { std.sys.Net } {
+    let data = std.bytes.of_str("Content-Length: ${body.len()}\r\n\r\n$body")
+    match d.sock {
+        .Some(fd) => {
+            let buf = std.bytes.Bytes.new()
+            buf.push_bytes(data)
+            let sent: u64 = 0
+            while sent < buf.len() {
+                match try std.sys.Net.send_from(fd, buf, sent) {
+                    .Ok(n) => if n == 0 { return false } else { sent += n }
+                    .Err(_) => return false
+                }
+            }
+            true
+        }
+        .None => {
+            if !d.listens.is_empty() { return false }
+            (try d.child.write_all(data)).ok() is .Some(_)
+        }
+    }
+}
+
 /// Writes one request. An adapter that has gone is found by the next read.
 priv fn Debugger.ask(mut d: Debugger, move what: Wanted, command: str, args: str) needs { std.sys.Net } {
+    if !d.listens.is_empty() && d.sock is .None { return }
     let id = d.next
     d.next += 1
-    d.waiting.push((id, what))
-    let body = if d.near.is_empty() { args.clone() } else { std.text.replace(args, "${d.near}/", "/") }
-    body = "{\"seq\":$id,\"type\":\"request\",\"command\":\"$command\",\"arguments\":$body}"
-    let text = "Content-Length: ${body.len()}\r\n\r\n$body"
-    match d.sock {
-        .Some(fd) => { let _ = try std.sys.Net.send(fd, std.bytes.of_str(text)) }
-        .None => { let _ = try d.child.write_all(std.bytes.of_str(text)) }
+    let body = if d.near.is_empty() {
+        args.clone()
+    } else {
+        let q = quote("${d.near}/")
+        let inner = q[1..q.len() - 1].clone()
+        std.text.replace(args, "\"$inner", "\"/")
     }
+    body = "{\"seq\":$id,\"type\":\"request\",\"command\":\"$command\",\"arguments\":$body}"
+    if d.send_frame(body) { d.waiting.push((id, what)) }
 }
 
 /// Tells the adapter about the files whose breakpoints aren't what it has.
@@ -171,18 +201,33 @@ pub fn Debugger.fields(mut d: Debugger, id: u64, under: u64, frame: u64) needs {
 priv fn Debugger.read(mut d: Debugger) -> bool needs { std.sys.Net } {
     if d.sock is .Some(fd) {
         // An adapter that hangs up has also ended, which its own output shows.
-        while ((try std.sys.Net.readable(fd)).ok() ?? 0) > 0 {
-            match try std.sys.Net.recv(fd, mut d.inbox) { .Ok(n) => if n == 0 { return false }, .Err(_) => return false }
+        for _ in 0..64 {
+            match try std.sys.Net.readable(fd) {
+                .Ok(avail) => {
+                    if avail == 0 { break }
+                    match try std.sys.Net.recv(fd, mut d.inbox) { .Ok(n) => if n == 0 { return false }, .Err(_) => return false }
+                }
+                .Err(_) => return false
+            }
         }
     }
     let talks = d.listens.is_empty() && d.sock is .None
-    loop {
-        let got = if talks { try d.child.read_stdout_within(mut d.inbox, 0) } else { try d.child.read_stdout_within(mut d.said, 0) }
+    let discard = d.listens.is_empty() && d.sock is .Some(_)
+    for _ in 0..64 {
+        let scratch = std.bytes.Bytes.new()
+        let got = if talks {
+            try d.child.read_stdout_within(mut d.inbox, 0)
+        } else if discard {
+            try d.child.read_stdout_within(mut scratch, 0)
+        } else {
+            try d.child.read_stdout_within(mut d.said, 0)
+        }
         match got {
             .Ok(n) => if n == 0 { return false }
             .Err(e) => return e.kind is .TimedOut | .WouldBlock
         }
     }
+    true
 }
 
 priv fn Debugger.carry(d: Debugger, what: str, host: str, door: str, port: u64) -> std.sys.Command {
@@ -192,7 +237,7 @@ priv fn Debugger.carry(d: Debugger, what: str, host: str, door: str, port: u64) 
 }
 
 /// Connects to the address that the adapter printed, once it has.
-priv fn Debugger.call_back(mut d: Debugger) needs { std.sys.Fs, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Process } {
+priv fn Debugger.call_back(mut d: Debugger, mut told: Vec<Told>) needs { std.sys.Fs, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Process } {
     let text = std.text.from_utf8_lossy(d.said.view_of())
     let .Some(from) = (try text.find(d.listens)).ok() else { return }
     let rest = text[from + d.listens.len()..].clone()
@@ -200,7 +245,11 @@ priv fn Debugger.call_back(mut d: Debugger) needs { std.sys.Fs, std.sys.Unix, st
     let place = rest[0..end].trim().clone()
     let .Some(colon) = (try place.rfind(":")).ok() else { return }
     let port = (try std.text.parse_u64(place[colon + 1..])).ok() ?? 0
-    d.listens = ""
+    if port == 0 || port > 65535 {
+        d.over = true
+        told.push(.Over { ok: false, why: "${d.name} reported invalid port" })
+        return
+    }
     if far_of(d.folder, "${d.near}/") is .Some((host, _)) {
         // It listens on its own machine only, so the shared connection carries it here: to a socket
         // that only this user can open, as whoever reaches a debugger can run anything.
@@ -210,28 +259,37 @@ priv fn Debugger.call_back(mut d: Debugger) needs { std.sys.Fs, std.sys.Unix, st
         let _ = try std.sys.Process.run_status(d.carry("cancel", host, door, port))
         let _ = try std.sys.Fs.remove(door)
         if move got is .Some(fd) {
+            d.listens = ""
+            d.said = std.bytes.Bytes.new()
             let old = std.mem.replace(mut d.sock, .Some(move fd))
             if move old is .Some(x) { std.sys.Net.close_quiet(move x) }
             d.greet()
+        } else {
+            d.over = true
+            told.push(.Over { ok: false, why: "could not connect to ${d.name} on port $port" })
         }
         return
     }
     let where_ = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([127, 0, 0, 1]), port.to_u16())
     if move (try std.sys.Net.connect(where_, .Some(std.os.Timespec { sec: 2, nsec: 0 }))).ok() is .Some(fd) {
+        d.listens = ""
+        d.said = std.bytes.Bytes.new()
         let old = std.mem.replace(mut d.sock, .Some(move fd))
         if move old is .Some(x) { std.sys.Net.close_quiet(move x) }
         d.greet()
+    } else {
+        d.over = true
+        told.push(.Over { ok: false, why: "could not connect to ${d.name} on port $port" })
     }
 }
 
 /// Takes in what the adapter has said. `stops` are the breakpoints to begin with.
 pub fn Debugger.hear(mut d: Debugger, stops: Vec<(str, Vec<u64>)>, mut told: Vec<Told>) needs { std.sys.Fs, std.sys.Unix, std.sys.Env, std.sys.Net, std.sys.Process } {
     let alive = d.read()
-    if !d.listens.is_empty() { d.call_back() }
+    if !d.listens.is_empty() && !d.over { d.call_back(mut told) }
     while take_message(mut d.inbox) is .Some(text) {
         if d.over { break }
-        let own = if d.near.is_empty() { text } else { std.text.replace(std.text.replace(text, "\"path\":\"/", "\"path\":\"${d.near}/"), "\"path\": \"/", "\"path\":\"${d.near}/") }
-        let v = (try std.json.Value.parse(own)).ok() ?? .Null
+        let v = (try std.json.Value.parse(text)).ok() ?? .Null
         let kind = field_str(v, "type")
         let none: std.json.Value = .Null
         let body = match v.get_view("body") { .Some(b) => b.to_owned(), .None => none }
@@ -244,9 +302,10 @@ pub fn Debugger.hear(mut d: Debugger, stops: Vec<(str, Vec<u64>)>, mut told: Vec
             d.answer(what, ok, v, body, mut told)
         } else if kind == "request" {
             // Such as `runInTerminal`, which we never said we can do.
+            let id = d.next
             d.next += 1
-            let reply = "{\"seq\":${d.next},\"type\":\"response\",\"request_seq\":${field_u64(v, "seq")},\"success\":false,\"command\":${quote(field_str(v, "command"))}}"
-            let _ = try d.child.write_all(std.bytes.of_str("Content-Length: ${reply.len()}\r\n\r\n$reply"))
+            let reply = "{\"seq\":$id,\"type\":\"response\",\"request_seq\":${field_u64(v, "seq")},\"success\":false,\"command\":${quote(field_str(v, "command"))}}"
+            let _ = d.send_frame(reply)
         }
     }
     if !alive && !d.over {
@@ -274,8 +333,8 @@ priv fn Debugger.event(mut d: Debugger, name: str, body: std.json.Value, stops: 
         if reason == "exception" && !more.is_empty() { reason = more }
         told.push(.Paused { reason, thread })
         d.ask(.Threads, "threads", "{}")
-        d.stack(thread)
-    } else if name == "continued" { told.push(.Resumed) } else if name == "output" {
+        if thread != 0 { d.stack(thread) } else { d.pending_stack = true }
+    } else if name == "continued" { d.running = true; d.pausing = false; told.push(.Resumed) } else if name == "output" {
         if field_str(body, "category") != "telemetry" { told.push(.Output(field_str(body, "output"))) }
     } else if name == "exited" {
         d.code = match body.get_view("exitCode") { .Some(n) => n.as_i64(), .None => .None }
@@ -313,7 +372,9 @@ pub fn parse_breakpoints_reply(requested: Vec<u64>, ok: bool, v: std.json.Value,
 priv fn Debugger.answer(mut d: Debugger, what: Wanted, ok: bool, v: std.json.Value, body: std.json.Value, mut told: Vec<Told>) needs { std.sys.Net, std.sys.Process } {
     if what is .Breakpoints { path, lines } {
         let list = parse_breakpoints_reply(lines, ok, v, body)
-        if d.has.find_index({ h => h.0 == path }) is .Some(idx) {
+        if !ok {
+            d.has.retain { h => h.0 != path }
+        } else if d.has.find_index({ h => h.0 == path }) is .Some(idx) {
             let adjusted = d.has[idx].1.clone()
             for bp in list {
                 if bp.verified && bp.line != bp.requested && adjusted.contains(bp.requested) {
@@ -322,12 +383,12 @@ priv fn Debugger.answer(mut d: Debugger, what: Wanted, ok: bool, v: std.json.Val
                     adjusted.sort()
                 }
             }
-            d.has[idx].1 = adjusted
+            if adjusted.is_empty() { d.has.retain { h => h.0 != path } } else { d.has[idx].1 = adjusted }
         }
         told.push(.Breakpoints { path: path.clone(), list })
         return
     }
-    if what is .Launch && !ok {
+    if (what is .Launch || what is .Initialize) && !ok {
         d.over = true
         let why = field_str(v, "message")
         if body.get_view("error") is .Some(e) { let more = field_str(e, "format"); if !more.is_empty() { why = more } }
@@ -344,6 +405,8 @@ priv fn Debugger.answer(mut d: Debugger, what: Wanted, ok: bool, v: std.json.Val
         .Threads => {
             let list: Vec<(u64, str)> = []
             if body.get_view("threads") is .Some(all) { for i in 0..lesser(all.len(), 200) { if all.at_view(i) is .Some(t) { list.push((field_u64(t, "id"), field_str(t, "name"))) } } }
+            if d.thread == 0 && !list.is_empty() { d.thread = list[0].0 }
+            if d.pending_stack && !list.is_empty() { d.pending_stack = false; d.stack(list[0].0) }
             told.push(.Threads(list))
         }
         .Stack => {
@@ -351,7 +414,8 @@ priv fn Debugger.answer(mut d: Debugger, what: Wanted, ok: bool, v: std.json.Val
             if body.get_view("stackFrames") is .Some(all) {
                 for i in 0..all.len() {
                     let .Some(f) = all.at_view(i) else { continue }
-                    let path = match f.get_view("source") { .Some(s) => field_str(s, "path"), .None => "" }
+                    let raw_path = match f.get_view("source") { .Some(s) => field_str(s, "path"), .None => "" }
+                    let path = if !d.near.is_empty() && raw_path.starts_with("/") { "${d.near}$raw_path" } else { raw_path }
                     list.push(StackFrame { id: field_u64(f, "id"), name: plain_name(field_str(f, "name")), path, line: field_u64(f, "line").saturating_sub(1) })
                 }
             }
@@ -363,7 +427,9 @@ priv fn Debugger.answer(mut d: Debugger, what: Wanted, ok: bool, v: std.json.Val
                 let name = field_str(s, "name")
                 let costly = match s.get_view("expensive") { .Some(b) => b.as_bool() ?? false, .None => false }
                 if costly || field_str(s, "presentationHint") == "registers" || name == "Registers" || name.starts_with("Global") || name.starts_with("Static") { continue }
-                d.fields(0, field_u64(s, "variablesReference"), frame)
+                let vref = field_u64(s, "variablesReference")
+                if vref == 0 { continue }
+                d.fields(0, vref, frame)
             }
         }
         .Variables { id, frame } => {
@@ -395,13 +461,30 @@ pub fn plain_name(name: str) -> str {
     rest[from..end].clone()
 }
 
-/// The first quoted value of a line that begins with `name`, in a manifest of any of these kinds.
+/// The first quoted or unquoted value of a line that begins with `name`, in a manifest of any of these kinds.
 pub fn manifest_name(text: str) -> str {
     for raw in text.split("\n") {
         let line = raw.trim().clone()
-        if !line.starts_with("name") || line.len() < 6 || is_word(line.byte(4)) { continue }
-        let part = line.split("\"")
-        if part.len() >= 3 { return part[1].clone() }
+        let rest = if line.starts_with("\"name\"") {
+            line[6..].trim().clone()
+        } else if line.starts_with("name") && line.len() >= 5 && !is_word(line.byte(4)) {
+            line[4..].trim().clone()
+        } else {
+            continue
+        }
+        if !rest.starts_with(":") && !rest.starts_with("=") { continue }
+        let val = rest[1..].trim().clone()
+        if val.starts_with("\"") {
+            let part = val.split("\"")
+            if part.len() >= 3 { return part[1].clone() }
+        } else if val.starts_with("'") {
+            let part = val.split("'")
+            if part.len() >= 3 { return part[1].clone() }
+        } else if !val.is_empty() {
+            let end = (try val.find(",")).ok() ?? val.len()
+            let clean = val[0..end].trim().clone()
+            if !clean.is_empty() { return clean }
+        }
     }
     ""
 }
@@ -410,9 +493,8 @@ pub fn manifest_name(text: str) -> str {
 pub fn Debugger.end(move d: Debugger) needs { std.sys.Process, std.sys.Net } {
     d.ask(.Nothing, "disconnect", "{\"terminateDebuggee\":true}")
     let Debugger { child, sock, .. } = move d
-    let _ = try child.wait_within(400_000_000)
-    child.close_stdin()
-    let _ = try child.wait_within(300_000_000)
     if move sock is .Some(fd) { std.sys.Net.close_quiet(move fd) }
+    child.close_stdin()
+    let _ = try child.wait_within(400_000_000)
     std.sys.IoChild.abort(move child)
 }

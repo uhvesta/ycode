@@ -18,7 +18,7 @@ priv fn take_review(mut s: State, move source: Source, move files: Vec<FileDiff>
         r.split = o.split
         r.hunks = o.hunks
         if o.source == r.source {
-            same = !o.files.is_empty()
+            same = !o.files.is_empty() && o.file < o.files.len()
             r.scroll = o.scroll
             r.eyed = o.eyed
             r.page = o.page
@@ -35,7 +35,10 @@ priv fn take_review(mut s: State, move source: Source, move files: Vec<FileDiff>
             let kept = o.anchor()
             // The file on show stays, wherever it is in the list now.
             if same { r.file = r.files.find_index({ x => x.path == o.files[o.file].path }) ?? 0 }
-            if !(r.source is .Pull(_)) { r.notes = o.notes.clone() }
+            if !(r.source is .Pull(_)) {
+                r.notes = o.notes.clone()
+                r.notes.retain { n => r.files.find_index({ f => f.path == n.path }) is .Some(_) }
+            }
             r.draft = o.draft.clone()
             r.draft_at = o.draft_at.clone()
             r.saved_drafts = o.saved_drafts.clone()
@@ -68,7 +71,8 @@ priv fn take_review(mut s: State, move source: Source, move files: Vec<FileDiff>
         let at: Option<u64> = match s.review { .Some(r) => r.files.find_index({ f => f.path == path }), .None => .None }
         if at is .Some(f) { show_alone(mut s, f, mut fx); return }
     }
-    if same { fx.run(.WholeFile(f)); regrow(mut s) } else { show_alone(mut s, f, mut fx) }
+    let has_files = match s.review { .Some(r) => !r.files.is_empty(), .None => false }
+    if same { if has_files { fx.run(.WholeFile(f)) }; regrow(mut s) } else { show_alone(mut s, f, mut fx) }
 }
 
 /// Puts the tree of changed files beside the review.
@@ -117,7 +121,7 @@ priv fn drop_cards(mut s: State) {
 
 priv fn scroll_review(mut s: State, dy: f32) {
     drop_cards(mut s)
-    let h = s.editor_height()
+    let h = s.review_height()
     change(mut s.review) { mut r => r.scroll = clamp_scroll(r.scroll + dy, r.height() + END, h); r.eyed = true }
     follow_twig(mut s)
 }
@@ -127,7 +131,7 @@ priv const END: f32 = 40.0
 
 /// Scrolls just enough to show the selected line and the comment under it.
 priv fn show_selected(mut s: State) {
-    let h = s.editor_height()
+    let h = s.review_height()
     change(mut s.review) { mut r =>
         if r.at >= r.placed.len() { return }
         r.eyed = false
@@ -220,6 +224,9 @@ priv fn review_typed(mut s: State, text: str, mut fx: tca.Effect<Action, Request
     } else if text == "v" {
         mark_viewed(mut s, mut fx)
         return
+    } else if text == "o" {
+        open_review_file(mut s, mut fx)
+        return
     } else if text == "]" || text == "[" {
         let at: u64 = match s.review { .Some(r) => r.file, .None => 0 }
         let n: u64 = match s.review { .Some(r) => r.files.len(), .None => 0 }
@@ -299,6 +306,14 @@ priv fn finish_draft(mut s: State, keep: bool, mut fx: tca.Effect<Action, Reques
         if made is .Some(note) { fx.run(.PullDo { number: n, act: .Say(note), patch: "" }) }
         return
     }
+    if answer is .Some((id, text)) {
+        rework(mut s) { mut r =>
+            if r.notes.find_index({ n => n.id == id }) is .Some(k) {
+                r.notes[k].replies.push(Answer { id: 0, by: "", at: 0, text: text.clone() })
+            }
+        }
+        keep_notes(s, mut fx)
+    }
     if made is .Some(note) { rework(mut s) { mut r => r.notes.push(note.clone()) }; keep_notes(s, mut fx) }
 }
 
@@ -325,7 +340,8 @@ priv fn press_down(mut s: State, x: f32, y: f32, clicks: u32, how: Click, mut fx
     drop_cards(mut s)
     if x > s.editor_width() - STRIP {
         // The strip stands for the whole length.
-        let h = s.editor_height()
+        let h = s.review_height()
+        if h <= 0.0 { return }
         change(mut s.review) { mut r => r.scroll = clamp_scroll(r.height() * y / h - h * 0.5, r.height() + END, h) }
         return
     }
@@ -334,7 +350,9 @@ priv fn press_down(mut s: State, x: f32, y: f32, clicks: u32, how: Click, mut fx
     if on_line && s.review is .Some(r) && r.draft is .Some(d) && d.trim().is_empty() {
         let at = r.band_at(y + r.scroll)
         let above = match r.placed.find_index({ p => p.what is .Draft }) { .Some(k) if k < at => r.placed[k].h, _ => 0.0 }
-        rework(mut s) { mut r => r.draft = .None; r.draft_at = .None; r.reply = .None; r.scroll = r.scroll - above }
+        let h = s.review_height()
+        rework(mut s) { mut r => r.draft = .None; r.draft_at = .None; r.reply = .None }
+        change(mut s.review) { mut r => r.scroll = clamp_scroll(r.scroll - above, r.height() + END, h) }
     }
     s.about = s.seen_at(x, y)
     let half = ((s.editor_width() - STRIP) * 0.5).round()
@@ -361,7 +379,7 @@ priv fn press_down(mut s: State, x: f32, y: f32, clicks: u32, how: Click, mut fx
 
 /// Runs a command over the review. False if it is one that works the same everywhere.
 priv fn review_command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request, Slot>) -> bool {
-    let h = s.editor_height()
+    let h = s.review_height()
     match cmd {
         .Go { how, extend } => {
             if drafting(s) { return true }
@@ -397,6 +415,10 @@ priv fn review_command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Reques
             next_change(mut s, cmd is .NextIssue | .FindNext)
         }
         .Copy => {
+            if drafting(s) {
+                if s.review is .Some(r) && r.draft is .Some(d) { fx.run(.Copy(d.clone())) }
+                return true
+            }
             if s.review is .Some(r) && r.picked() is .Some(_) { fx.run(.Copy(r.picked_text())); return true }
             let row: Option<str> = match s.review { .Some(r) => match r.selected() { .Some((f, i, _)) => .Some(r.rows(f)[i].text.clone()), .None => .None }, .None => .None }
             if row is .Some(text) { fx.run(.Copy(text)) }
@@ -413,11 +435,7 @@ priv fn review_command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Reques
         .PeekDefinition => if s.peek is .Some(_) { s.peek = .None } else { let _ = ask_here(mut s, .Peek, mut fx) }
         .Definition => {
             if ask_here(mut s, .Define, mut fx) { return true }
-            let at: Option<(str, u64)> = match s.review { .Some(r) => match r.selected() { .Some((f, i, _)) => .Some((r.files[f].path.clone(), greater(r.rows(f)[i].new, 1))), .None => .None }, .None => .None }
-            if at is .Some((path, line)) {
-                remember(mut s)
-                open(mut s, s.in_project(path), .Some(Pos { line: line - 1, col: 0 }), mut fx)
-            }
+            open_review_file(mut s, mut fx)
         }
         .CloseTab => close_review(mut s)
         // These act on text, and there is none to edit here.
@@ -429,14 +447,40 @@ priv fn review_command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Reques
     true
 }
 
+/// The 1-based new-side line for row `i`, or the nearest surviving new-side line on removed rows.
+pub fn review_target_line(rows: Vec<DiffRow>, i: u64) -> u64 {
+    if i < rows.len() && rows[i].new > 0 { return rows[i].new }
+    let d: u64 = 1
+    while d < rows.len() {
+        if i + d < rows.len() && rows[i + d].new > 0 { return rows[i + d].new }
+        if d <= i && rows[i - d].new > 0 { return rows[i - d].new }
+        d += 1
+    }
+    1
+}
+
+/// Opens the currently reviewed file in the editor at the selected line (or nearest surviving line).
+priv fn open_review_file(mut s: State, mut fx: tca.Effect<Action, Request, Slot>) {
+    let at: Option<(str, u64)> = match s.review {
+        .Some(r) => match r.selected() {
+            .Some((f, i, _)) => .Some((r.files[f].path.clone(), review_target_line(r.rows(f), i)))
+            .None => if r.file < r.files.len() { .Some((r.files[r.file].path.clone(), 1)) } else { .None }
+        }
+        .None => .None
+    }
+    if at is .Some((path, line)) {
+        remember(mut s)
+        open(mut s, s.in_project(path), .Some(Pos { line: line.saturating_sub(1), col: 0 }), mut fx)
+    }
+}
+
 /// The width of the strip at the right that marks every change.
 pub const STRIP: f32 = 13.0
 
 priv fn close_review(mut s: State) {
     s.reviewing = false
     if s.focus is .Talk { s.focus = .Editor }
-    // Comments and half-written drafts are kept for when it opens again; without any, nothing is lost.
-    if s.review is .Some(r) && !r.has_draft() && (r.notes.is_empty() || r.source is .Pull(_)) { s.review = .None; regrow(mut s) }
+    regrow(mut s)
 }
 
 /// The comments, for the host's session or the clipboard.
@@ -456,8 +500,7 @@ pub fn State.pull_folder(s: State) -> Option<str> {
 pub fn State.in_project(s: State, path: str) -> str {
     if path.starts_with("/") { return path.clone() }
     if s.pull_folder() is .Some(at) { return "$at/$path" }
-    let full = "${s.top}/$path"
-    if !s.top.is_empty() && s.entries.find_index({ e => e.path == full }) is .Some(_) { full } else { "${s.root}/$path" }
+    if !s.top.is_empty() { "${s.top}/$path" } else { "${s.root}/$path" }
 }
 
 /// The width of one column of line numbers in the review.

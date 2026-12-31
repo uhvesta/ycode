@@ -17,7 +17,7 @@ pub fn begin(about: About, launcher: Vec<str>) needs { std.sys.Env, std.sys.Fs, 
     match try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }) {
         .Ok(child) => match move child.detach() {
             .Ok(_) => ()
-            .Err(e) => { let std.sys.IoDetachError { child, .. } = move e; std.sys.IoChild.abort(move child) }
+            .Err(e) => { let std.sys.IoDetachError { child, .. } = move e; std.sys.IoChild.abort(move child); fail Failed.Because("can't detach ${launcher[0]}") }
         }
         .Err(e) => fail Failed.Because("can't start ${launcher[0]}: ${e.kind}")
     }
@@ -55,8 +55,14 @@ pub fn Client.raw_fd(c: Client) -> i32 { c.fd.borrow().raw_fd() }
 pub fn Client.flush(mut c: Client) needs { std.sys.Net } {
     while !c.outbox.is_empty() {
         match try std.sys.Net.send_from(c.fd, c.outbox, 0) {
-            .Ok(n) => c.outbox.consume(n)
-            .Err(_) => return
+            .Ok(n) => {
+                if n == 0 { c.over = true; return }
+                c.outbox.consume(n)
+            }
+            .Err(e) => {
+                if !(e.kind is .WouldBlock) { c.over = true }
+                return
+            }
         }
     }
 }

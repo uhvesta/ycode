@@ -30,11 +30,11 @@ pub fn Driver.bring_back(mut d: Driver) needs { std.sys.Env, std.sys.Fs, std.sys
 
 /// The saved sessions of this project, newest first, for the list to resume one from.
 pub fn Driver.list_saved(mut d: Driver) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Process } {
-    let ended = hold.sessions().filter({ a => a.pid == 0 && a.ended })
+    let ended = hold.sessions().filter({ a => a.pid == 0 && a.ended && a.group == d.store.state.root })
     ended.reverse()
     for i in SAVED..greater(SAVED, ended.len()) { end_far(d.far, ended[i].args, true); hold.forget(ended[i].name) }
     let out: Vec<(str, str)> = []
-    for a in ended.slice(0, lesser(SAVED, ended.len())) { if a.group == d.store.state.root { out.push((a.name.clone(), if a.title.is_empty() { a.cwd.clone() } else { "${a.title}  ${a.cwd}" })) } }
+    for a in ended.slice(0, lesser(SAVED, ended.len())) { out.push((a.name.clone(), if a.title.is_empty() { a.cwd.clone() } else { "${a.title}  ${a.cwd}" })) }
     d.send(.TermsSaved(out))
 }
 
@@ -73,7 +73,8 @@ pub fn Driver.new_term(mut d: Driver, place: Dock, host: str, from: str) needs {
     if !at.is_empty() {
         make_folders(d.far)
         // A name of its own there: another machine's terminals may be there too, and older ones of ours.
-        let there = "${a.name}-${std.sys.Clock.wall().ns.to_u64() / 1000 % 1_000_000_000}"
+        let prefix = if a.name.len() > 28 { a.name[0..28].clone() } else { a.name.clone() }
+        let there = "$prefix-${std.sys.Clock.wall().ns.to_u64() / 1000 % 1_000_000_000}"
         a.args = link_args(d.launcher[0], d.far, at, there, if at == own { d.store.state.far_root.clone() } else { "" })
         a.env.push(hold.Setting { key: "YCODE_HOST", value: at })
     }
@@ -221,8 +222,8 @@ for f in \"$$@\"; do
     esac
   fi
   what=file
-  if [ -d \"$$f\" ]; then f=$$(cd \"$$f\" && pwd); what=folder; fi
-  case $$f in /*) ;; *) f=$$(cd \"$$(dirname \"$$f\")\" && pwd)/$$(basename \"$$f\") ;; esac
+  if [ -d \"$$f\" ]; then f=$$(cd \"$$f\" && pwd) || exit 1; what=folder; fi
+  case $$f in /*) ;; *) dir=$$(cd \"$$(dirname \"$$f\")\" 2>/dev/null && pwd) || { echo \"ycode: no such directory: $$(dirname \"$$f\")\" >&2; exit 1; }; f=\"$$dir/$$(basename \"$$f\")\" ;; esac
   printf '\\033]7717;%s\\007' \"$$(printf '%s\\n%s\\n%s\\n%s' \"$$f\" \"$$line\" \"$$col\" $$what | base64 | tr -d '\\n')\" > /dev/tty
 done
 "

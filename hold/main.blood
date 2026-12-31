@@ -54,6 +54,9 @@ pub fn command(args: Vec<str>, launcher: Vec<str>) -> u8 needs { Host } {
             if x == "-d" { quiet = true; i += 1; continue }
             if x == "--whole" { whole = true; i += 1; continue }
             if x == "--known" { known = true; i += 1; continue }
+            if x == "-n" || x == "-C" || x == "-g" || x == "-e" {
+                if i + 1 >= args.len() { return say("$x needs a value") }
+            }
             if x == "-n" { a.name = value } else if x == "-C" { a.cwd = value } else if x == "-g" { a.group = value } else if x == "-e" {
                 let .Some(k) = (try value.find("=")).ok() else { return say("-e takes NAME=VALUE") }
                 let key = value[0..k].clone()
@@ -94,6 +97,7 @@ pub fn command(args: Vec<str>, launcher: Vec<str>) -> u8 needs { Host } {
         return 0
     }
     if what == "screen" {
+        if !is_name(name) { return say("no screen saved for $name") }
         let .Some(text) = (try std.sys.Fs.read_text("${folder()}/$name.screen")).ok() else { return say("no screen saved for $name") }
         let t = vt.Terminal.new(24, 200)
         t.feed_str(text)
@@ -128,9 +132,14 @@ priv fn show(name: str, whole: bool) -> u8 needs { Host } {
     let got = std.bytes.Bytes.new()
     match try std.sys.Poll.open() {
         .Ok(poll) => {
+            let sigs: Vec<std.sys.SignalWatcher> = Vec.new_linear()
+            if move (try std.sys.Signals.open([.Term, .Hup])).ok() is .Some(w) { sigs.push_linear(move w) }
             let reading = std.sys.Interest.of(.Readable)
             let _ = try std.sys.Poll.register(mut poll, 0, std.sys.Token { raw: 0 }, reading)
             let _ = try std.sys.Poll.register(mut poll, c.raw_fd(), std.sys.Token { raw: 1 }, reading)
+            for i in 0..sigs.len_linear() {
+                if std.sys.Signals.poll_fd(sigs[i]) is .Some(fd) { let _ = try std.sys.Poll.register_fd(mut poll, fd, std.sys.Token { raw: 2 }, reading) }
+            }
             let events: Vec<std.sys.PollEvent> = []
             while !c.over && !left {
                 events.clear()
@@ -142,13 +151,25 @@ priv fn show(name: str, whole: bool) -> u8 needs { Host } {
                 c.read(mut got)
                 if !got.is_empty() { let _ = try std.sys.Stdio.write_out(got.view_of()) }
                 for e in events {
+                    if e.token.raw == 2 { left = true; break }
                     if e.token.raw != 0 { continue }
                     let keys = std.bytes.Bytes.new()
                     let n = (try std.sys.Stdio.read_in_max(mut keys, 65536)).ok() ?? 0
-                    if n == 0 || (!whole && n == 1 && keys.view_of()[0] == 28) { left = true; break }
-                    c.send(keys.view_of())
+                    if n == 0 { left = true; break }
+                    let view = keys.view_of()
+                    if !whole {
+                        let cut: Option<u64> = .None
+                        for k in 0..view.len() { if view[k] == 28 { cut = .Some(k); break } }
+                        if cut is .Some(idx) {
+                            if idx > 0 { c.send(view[0..idx]) }
+                            left = true
+                            break
+                        }
+                    }
+                    c.send(view)
                 }
             }
+            for w in move sigs { let _ = try w.close() }
             let _ = try std.sys.Poll.close(mut poll)
         }
         .Err(_) => ()

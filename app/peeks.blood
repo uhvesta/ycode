@@ -10,7 +10,7 @@ pub fn State.peeked_word(s: State) -> Option<Seen> { match s.peek { .Some(p) => 
 
 /// The word at a point of a peek's code.
 pub fn State.peek_word_at(s: State, p: Peek, x: f32, y: f32) -> Option<Seen> {
-    if x < PEEK_CODE || y + p.scroll < 6.0 { return .None }
+    if x < PEEK_CODE || y < 0.0 || y + p.scroll < 6.0 { return .None }
     let i = ((y + p.scroll - 6.0) / s.line_height()).to_u64()
     if i >= p.lines.len() { return .None }
     let text = p.lines[i].text.clone()
@@ -20,10 +20,12 @@ pub fn State.peek_word_at(s: State, p: Peek, x: f32, y: f32) -> Option<Seen> {
 
 /// Where in the window the word picked in a peek is: its left, and the top and bottom of its line.
 pub fn State.peek_word_place(s: State, p: Peek, w: Seen) -> Option<(f32, f32, f32)> {
-    let .Some((left, top, _, _)) = s.peek_box(p) else { return .None }
+    let .Some((left, top, _, h)) = s.peek_box(p) else { return .None }
     if w.at.line < p.from { return .None }
-    let y = top + PEEK_HEAD + 6.0 + (w.at.line - p.from).to_f32() * s.line_height() - p.scroll
-    .Some((left + PEEK_CODE + display_col(w.text, w.at.col).to_f32() * s.cell(), y, y + s.line_height()))
+    let lh = s.line_height()
+    let y = top + PEEK_HEAD + 6.0 + (w.at.line - p.from).to_f32() * lh - p.scroll
+    if y + lh < top + PEEK_HEAD || y > top + h { return .None }
+    .Some((left + PEEK_CODE + display_col(w.text, w.at.col).to_f32() * s.cell(), y, y + lh))
 }
 
 /// A click in a peek, or with no click the pointer passing with ⌘ held.
@@ -62,7 +64,7 @@ priv fn peek_command(mut s: State, cmd: Cmd, mut fx: tca.Effect<Action, Request,
     if cmd is .ClosePeeks { s.peek = .None; s.help = .None; return true }
     let wish: Inquiry = match cmd { .PeekDefinition => .Peek, .Definition => .Define, .QuickHelp => .Help, .References => .Uses, _ => return false }
     let .Some(seen) = s.peeked_word() else {
-        if cmd is .PeekDefinition { s.peek = .None }
+        if cmd is .PeekDefinition { s.peek = .None; s.help = .None }
         return cmd is .PeekDefinition
     }
     fx.run(.AskHere { seen, wish })
@@ -78,6 +80,15 @@ priv fn push_peek(mut s: State, move new: Peek) {
         if from.word is .Some(_) {
             // A name on its own declaration leads nowhere new.
             if from.path == new.path && from.at == new.at { s.peek = .Some(move from); return }
+            let existing: Option<u64> = .None
+            for i in 0..from.under.len() {
+                if from.under[i].path == new.path && from.under[i].at == new.at { existing = .Some(i); break }
+            }
+            if existing is .Some(i) {
+                s.peek = .Some(move from)
+                back_to_peek(mut s, i)
+                return
+            }
             let under = std.mem.replace(mut from.under, [])
             under.push(move from)
             new.under = move under

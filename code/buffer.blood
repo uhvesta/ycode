@@ -108,6 +108,15 @@ pub fn Buffer.selected(b: Buffer) -> str {
     b.slice(from, to)
 }
 
+pub fn Buffer.selected_len(b: Buffer) -> u64 {
+    let (from, to) = b.range()
+    if from == to { return 0 }
+    if from.line == to.line { return to.col - from.col }
+    let total = b.lines[from.line].len() - from.col + to.col + (to.line - from.line)
+    for i in from.line + 1..to.line { total += b.lines[i].len() }
+    total
+}
+
 /// Moves `p` onto the text and onto a character boundary.
 pub fn Buffer.clamp(b: Buffer, p: Pos) -> Pos {
     let line = if p.line < b.lines.len() { p.line } else { b.lines.len() - 1 }
@@ -279,7 +288,8 @@ pub fn Buffer.each(mut b: Buffer, work: (mut Buffer) -> ()) {
     // The first of these is the main caret, wherever sorting puts it.
     let order: Vec<u64> = []
     for i in 0..carets.len() { order.push(i) }
-    order.sort_by { x, y => carets[y].0.cmp(carets[x].0) }
+    let end_pos: fn((Pos, Pos)) -> Pos = { c => if c.0 > c.1 { c.0 } else { c.1 } }
+    order.sort_by { x, y => end_pos(carets[y]).cmp(end_pos(carets[x])) }
     b.more.clear()
     let whole = b.undo.len()
     for k in 0..order.len() {
@@ -324,8 +334,12 @@ pub fn Buffer.add_next(mut b: Buffer) {
     }
     let text = b.selected()
     if text.contains("\n") { return }
-    let last = b.cursor
-    for m in b.more { if last < m.0 { last = m.0 } }
+    let (b_from, b_to) = b.range()
+    let last = b_to
+    for m in b.more {
+        let m_to = if m.0 > m.1 { m.0 } else { m.1 }
+        if last < m_to { last = m_to }
+    }
     let all: Vec<Pos> = []
     for i in 0..b.lines.len() {
         let at: u64 = 0
@@ -339,7 +353,7 @@ pub fn Buffer.add_next(mut b: Buffer) {
     for k in 0..n {
         let from = all[(first + k) % n]
         let to = Pos { line: from.line, col: from.col + text.len() }
-        if to == b.cursor || b.more.find_index({ m => m.0 == to }) is .Some(_) { continue }
+        if (from == b_from && to == b_to) || b.more.find_index({ m => (m.0 == to && m.1 == from) || (m.0 == from && m.1 == to) }) is .Some(_) { continue }
         b.more.push((to, from))
         return
     }
@@ -381,6 +395,7 @@ pub fn Buffer.insert(mut b: Buffer, text: str) {
 }
 
 pub fn Buffer.undo_last(mut b: Buffer) {
+    if b.undo.is_empty() { return }
     b.more.clear()
     loop {
         let .Some(c) = b.undo.try_pop() else { break }
@@ -394,6 +409,7 @@ pub fn Buffer.undo_last(mut b: Buffer) {
 }
 
 pub fn Buffer.redo_last(mut b: Buffer) {
+    if b.redo.is_empty() { return }
     b.more.clear()
     loop {
         let .Some(c) = b.redo.try_pop() else { break }
@@ -410,34 +426,56 @@ pub fn Buffer.redo_last(mut b: Buffer) {
 @derive(Copy, Eq, Show)
 pub enum Move { Left, Right, Up, Down, WordLeft, WordRight, LineStart, LineEnd, DocStart, DocEnd, PageUp, PageDown }
 
+priv fn is_word_at(line: str, i: u64) -> bool {
+    let b = line.byte(i)
+    if b < 128 { return is_word(b) }
+    let s = i
+    while s > 0 && !line.is_char_boundary(s) { s -= 1 }
+    let lead = line.byte(s)
+    if lead < 0xE0 || s + 2 >= line.len() { return true }
+    if lead < 0xF0 {
+        let c = ((lead.to_u64() & 15) << 12) | ((line.byte(s + 1).to_u64() & 63) << 6) | (line.byte(s + 2).to_u64() & 63)
+        if (c >= 0x2000 && c <= 0x206F) || (c >= 0x2190 && c <= 0x21FF) || (c >= 0x3000 && c <= 0x303F) || (c >= 0xFF00 && c <= 0xFF0F) || (c >= 0xFF1A && c <= 0xFF20) || (c >= 0xFF3B && c <= 0xFF40) || (c >= 0xFF5B && c <= 0xFF65) { return false }
+    }
+    true
+}
+
+priv fn prev_char(line: str, col: u64) -> u64 {
+    let c = col - 1
+    while c > 0 && !line.is_char_boundary(c) { c -= 1 }
+    c
+}
+
+priv fn next_char(line: str, col: u64) -> u64 {
+    let c = col + 1
+    while c < line.len() && !line.is_char_boundary(c) { c += 1 }
+    c
+}
+
 pub fn Buffer.target(b: Buffer, from: Pos, how: Move, page: u64) -> Pos {
     let line = from.line
     let len = b.lines[line].len()
     match how {
         .Left => {
             if from.col == 0 { return if line == 0 { from } else { Pos { line: line - 1, col: b.lines[line - 1].len() } } }
-            let col = from.col - 1
-            while col > 0 && !b.lines[line].is_char_boundary(col) { col -= 1 }
-            Pos { line, col }
+            Pos { line, col: prev_char(b.lines[line], from.col) }
         }
         .Right => {
             if from.col >= len { return if line + 1 >= b.lines.len() { from } else { Pos { line: line + 1, col: 0 } } }
-            let col = from.col + 1
-            while col < len && !b.lines[line].is_char_boundary(col) { col += 1 }
-            Pos { line, col }
+            Pos { line, col: next_char(b.lines[line], from.col) }
         }
         .WordLeft => {
             if from.col == 0 { return b.target(from, .Left, page) }
             let col = from.col
-            while col > 0 && !is_word(b.lines[line].byte(col - 1)) { col -= 1 }
-            while col > 0 && is_word(b.lines[line].byte(col - 1)) { col -= 1 }
+            while col > 0 && !is_word_at(b.lines[line], prev_char(b.lines[line], col)) { col = prev_char(b.lines[line], col) }
+            while col > 0 && is_word_at(b.lines[line], prev_char(b.lines[line], col)) { col = prev_char(b.lines[line], col) }
             Pos { line, col }
         }
         .WordRight => {
             if from.col >= len { return b.target(from, .Right, page) }
             let col = from.col
-            while col < len && !is_word(b.lines[line].byte(col)) { col += 1 }
-            while col < len && is_word(b.lines[line].byte(col)) { col += 1 }
+            while col < len && !is_word_at(b.lines[line], col) { col = next_char(b.lines[line], col) }
+            while col < len && is_word_at(b.lines[line], col) { col = next_char(b.lines[line], col) }
             Pos { line, col }
         }
         .LineStart => {
@@ -448,15 +486,15 @@ pub fn Buffer.target(b: Buffer, from: Pos, how: Move, page: u64) -> Pos {
         .LineEnd => Pos { line, col: len }
         .DocStart => Pos {}
         .DocEnd => Pos { line: b.lines.len() - 1, col: b.lines[b.lines.len() - 1].len() }
-        .Up => b.row_target(from, line == 0, if line == 0 { 0 } else { line - 1 })
-        .Down => b.row_target(from, line + 1 >= b.lines.len(), line + 1)
-        .PageUp => b.row_target(from, line == 0, line.saturating_sub(page))
-        .PageDown => b.row_target(from, line + 1 >= b.lines.len(), lesser(line + page, b.lines.len() - 1))
+        .Up => b.row_target(from, line == 0, false, if line == 0 { 0 } else { line - 1 })
+        .Down => b.row_target(from, line + 1 >= b.lines.len(), true, line + 1)
+        .PageUp => b.row_target(from, line == 0, false, line.saturating_sub(page))
+        .PageDown => b.row_target(from, line + 1 >= b.lines.len(), true, lesser(line + page, b.lines.len() - 1))
     }
 }
 
-priv fn Buffer.row_target(b: Buffer, from: Pos, at_edge: bool, line: u64) -> Pos {
-    if at_edge { return Pos { line: from.line, col: if from.line == 0 && line == 0 { 0 } else { b.lines[from.line].len() } } }
+priv fn Buffer.row_target(b: Buffer, from: Pos, at_edge: bool, down: bool, line: u64) -> Pos {
+    if at_edge { return Pos { line: from.line, col: if !down { 0 } else { b.lines[from.line].len() } } }
     let want = b.goal ?? display_col(b.lines[from.line], from.col)
     Pos { line, col: byte_col(b.lines[line], want) }
 }
@@ -485,8 +523,8 @@ pub fn Buffer.place(mut b: Buffer, p: Pos, extend: bool) {
 pub fn Buffer.word_at(b: Buffer, p: Pos) -> (Pos, Pos) {
     let from = p.col
     let to = p.col
-    while from > 0 && is_word(b.lines[p.line].byte(from - 1)) { from -= 1 }
-    while to < b.lines[p.line].len() && is_word(b.lines[p.line].byte(to)) { to += 1 }
+    while from > 0 && is_word_at(b.lines[p.line], prev_char(b.lines[p.line], from)) { from = prev_char(b.lines[p.line], from) }
+    while to < b.lines[p.line].len() && is_word_at(b.lines[p.line], to) { to = next_char(b.lines[p.line], to) }
     (Pos { line: p.line, col: from }, Pos { line: p.line, col: to })
 }
 
@@ -523,8 +561,23 @@ pub fn Buffer.type_text(mut b: Buffer, text: str) {
         return
     }
     if (c == ')' || c == ']' || c == '}' || c == '"') && next == c { b.go(.Right, false, 1); return }
+    let quote_ok = true
+    if c == '"' {
+        let prev: u8 = if b.cursor.col > 0 { b.lines[line].byte(b.cursor.col - 1) } else { 0 }
+        if is_word(prev) { quote_ok = false } else {
+            let quotes: u64 = 0
+            let i: u64 = 0
+            while i < b.lines[line].len() {
+                let ch = b.lines[line].byte(i)
+                if ch == '\\' { i += 2; continue }
+                if ch == '"' { quotes += 1 }
+                i += 1
+            }
+            if quotes % 2 == 1 { quote_ok = false }
+        }
+    }
     b.insert(text)
-    if !close.is_empty() && !is_word(next) && next != '"' {
+    if !close.is_empty() && quote_ok && !is_word(next) && next != '"' {
         b.insert(close)
         b.go(.Left, false, 1)
     }
@@ -563,11 +616,14 @@ priv fn rewrite(mut b: Buffer, first: u64, last: u64, rows: Vec<str>) {
     let cursor = b.cursor
     let anchor = b.anchor
     let old_len = b.lines[cursor.line].len()
+    let old_anchor_len = b.lines[anchor.line].len()
     b.replace(Pos { line: first, col: 0 }, Pos { line: last, col: b.lines[last].len() }, text.finish())
     let new_len = b.lines[cursor.line].len()
     let col = if cursor.col == 0 { 0 } else { (cursor.col + new_len).saturating_sub(old_len) }
     b.cursor = b.clamp(Pos { line: cursor.line, col })
-    b.anchor = if anchor == cursor { b.cursor } else { b.clamp(anchor) }
+    let new_anchor_len = b.lines[anchor.line].len()
+    let anchor_col = if anchor.col == 0 { 0 } else { (anchor.col + new_anchor_len).saturating_sub(old_anchor_len) }
+    b.anchor = if anchor == cursor { b.cursor } else { b.clamp(Pos { line: anchor.line, col: anchor_col }) }
 }
 
 pub fn Buffer.indent(mut b: Buffer, unit: str, out: bool) {
@@ -597,7 +653,7 @@ pub fn Buffer.toggle_comment(mut b: Buffer, mark: str) {
         let ws = b.lines[i].skip_bytes(0, { c => c == ' ' || c == '\t' })
         if ws == b.lines[i].len() { continue }
         if !b.lines[i].matches_at(ws, mark) { all = false }
-        least = lesser(least, ws)
+        least = lesser(least, display_col(b.lines[i], ws))
     }
     if least == 1_000_000 { return }
     let rows: Vec<str> = []
@@ -610,7 +666,8 @@ pub fn Buffer.toggle_comment(mut b: Buffer, mark: str) {
             if rest < line.len() && line.byte(rest) == ' ' { rest += 1 }
             rows.push("${line[0..ws]}${line[rest..]}")
         } else {
-            rows.push("${line[0..least]}$mark ${line[least..]}")
+            let at = byte_col(line, least)
+            rows.push("${line[0..at]}$mark ${line[at..]}")
         }
     }
     rewrite(mut b, first, last, rows)
@@ -659,11 +716,18 @@ pub fn Buffer.find_all(b: Buffer, needle: str) -> Vec<Pos> {
     if needle.is_empty() { return out }
     let exact = std.text.ascii_lower_str(needle) != needle
     for i in 0..b.lines.len() {
-        let hay = if exact { b.lines[i].clone() } else { std.text.ascii_lower_str(b.lines[i]) }
         let at: u64 = 0
-        while (try hay.find_from(needle, at)).ok() is .Some(hit) {
-            out.push(Pos { line: i, col: hit })
-            at = hit + needle.len()
+        if exact {
+            while (try b.lines[i].find_from(needle, at)).ok() is .Some(hit) {
+                out.push(Pos { line: i, col: hit })
+                at = hit + needle.len()
+            }
+        } else {
+            let hay = std.text.ascii_lower_str(b.lines[i])
+            while (try hay.find_from(needle, at)).ok() is .Some(hit) {
+                out.push(Pos { line: i, col: hit })
+                at = hit + needle.len()
+            }
         }
     }
     out

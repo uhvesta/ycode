@@ -54,7 +54,14 @@ pub fn folded(text: str, most: u64) -> Vec<str> {
         let rest = line.clone()
         while display_col(rest, rest.len()) > most {
             let end = byte_col(rest, most)
-            let cut = match (try rest[0..end].rfind(" ")).ok() { .Some(at) if at > 0 => at, _ => greater(end, 1) }
+            let cut = match (try rest[0..end].rfind(" ")).ok() {
+                .Some(at) if at > 0 => at
+                _ => {
+                    let c = greater(end, 1)
+                    while c < rest.len() && rest.byte(c) >= 128 && rest.byte(c) < 192 { c += 1 }
+                    c
+                }
+            }
             out.push(rest[0..cut].clone())
             rest = rest[cut..].trim_start().clone()
         }

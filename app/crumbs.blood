@@ -63,13 +63,8 @@ priv fn parent_crumb(f: str) -> Option<str> {
 }
 
 priv fn folder_in_tree(s: State, folder: str) -> bool {
+    if s.entries.len() >= MOST_ENTRIES { return false }
     if folder == s.root { return !s.entries.is_empty() }
-    if s.entries.len() >= MOST_ENTRIES {
-        let head = if folder == "/" { "/" } else { "$folder/" }
-        let n = head.len()
-        for e in s.entries { if e.path.len() == n + e.name.len() && e.path.starts_with(head) { return true } }
-        return false
-    }
     for e in s.entries { if e.is_dir && e.path == folder { return true } }
     false
 }
@@ -225,12 +220,14 @@ pub fn crumbs_card(s: State, c: Chrome, m: Crumbs, mut v: ui.View<Action>) {
     let h = shown.to_f32() * CRUMB_ROW + 38.0
     let x = s.editor_left() + m.x
     if x + w > s.width - 8.0 { x = s.width - 8.0 - w }
+    x = greater_f(x, 8.0)
     v.col("crumbs", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: s.toolbar() + TABS + JUMP } }) { mut v =>
         v.col("card", ui.Box { w: fixed(w), h: fixed(h), style: v.style(popup_style(c, 9.0)), pad: ui.Insets { top: 32.0 } }) { mut v =>
             let hint = match m.folder { .Some(f) => if f == s.root { s.project.clone() } else { s.relative(f) }, .None => "Symbols" }
             let font = ink(11.5, if m.needle.is_empty() { 1 } else { 0 })
-            write(mut v, 14.0, 4.0, w - 24.0, 24.0, if m.needle.is_empty() { fit(mut v, hint, w - 30.0, font) } else { m.needle.clone() }, if m.needle.is_empty() { c.dim } else { c.text }, font)
-            if !m.needle.is_empty() { fill(mut v, 15.0 + v.measure_text(m.needle, font), 9.0, 1.0, 14.0, c.accent, 0.0) }
+            let shown_needle = if m.needle.is_empty() { fit(mut v, hint, w - 30.0, font) } else { fit(mut v, m.needle, w - 30.0, font) }
+            write(mut v, 14.0, 4.0, w - 24.0, 24.0, shown_needle, if m.needle.is_empty() { c.dim } else { c.text }, font)
+            if !m.needle.is_empty() { fill(mut v, 15.0 + lesser_f(v.measure_text(shown_needle, font), w - 30.0), 9.0, 1.0, 14.0, c.accent, 0.0) }
             if m.rows.is_empty() { write(mut v, 14.0, 32.0, w - 24.0, CRUMB_ROW, "Nothing Here", c.faint, ink(13.0, 0)) }
             let (first, top) = first_of(m.scroll, CRUMB_ROW, 0.0)
             rolling(mut v, "rows", first, top, m.rows.len()) { mut v => for i in first..lesser(first + shown + 1, m.rows.len()) {

@@ -38,6 +38,7 @@ pub fn shell_screen(t: vt.Terminal) -> str {
 /// Runs session `name`, whose `NAME.json` is written already, until its program ends or this
 /// process is told to. Returns the exit code to leave with.
 pub fn serve(name: str) -> u8 needs { Sys } {
+    if !is_name(name) { return 2 }
     let .Some(about) = read_about(name) else { return 2 }
     let at = folder()
     if answers(name) { return 3 }
@@ -118,7 +119,14 @@ priv fn Serving.run(mut s: Serving) needs { Sys } {
     }
     let events: Vec<std.sys.PollEvent> = []
     let got = std.bytes.Bytes.new()
+    let master_writable = false
     while !s.over {
+        let want_write = !s.typed.is_empty()
+        if want_write != master_writable {
+            let interest = if want_write { reading.with(.Writable) } else { reading }
+            let _ = try std.sys.Poll.modify(mut poll, master, std.sys.Token { raw: PROGRAM }, interest)
+            master_writable = want_write
+        }
         // The program may leave others holding its terminal, so its end is also looked for.
         let wait: u64 = if s.changed || !s.typed.is_empty() { 200_000_000 } else { 5_000_000_000 }
         events.clear()
@@ -145,7 +153,7 @@ priv fn Serving.run(mut s: Serving) needs { Sys } {
             s.code = match how.code() { .Some(c) => .Some((c % 256).to_u8()), .None => .None }
             s.over = true
         }
-        if s.changed && std.sys.Clock.now() - s.saved > EVERY { s.save() }
+        if s.changed && std.sys.Clock.now() - s.saved > EVERY { s.save(false) }
     }
     // A program lets go of its terminal a moment before it is done.
     let until = std.sys.Clock.now() + 1_000_000_000
@@ -205,7 +213,13 @@ priv fn Serving.read_viewer(mut s: Serving, token: u64) needs { Sys } {
         let at: u64 = 0
         while next_message(s.viewers[i].inbox, at) is .Some((kind, from, to)) {
             let size = size_in(s.viewers[i].inbox.view_range(from, to))
-            if kind == DATA { s.typed.push_bytes(s.viewers[i].inbox.view_range(from, to)) } else if kind == NOTE {
+            if kind == DATA {
+                if s.typed.len() < BEHIND {
+                    let chunk = s.viewers[i].inbox.view_range(from, to)
+                    let room = BEHIND - s.typed.len()
+                    s.typed.push_bytes(chunk[0..least(chunk.len(), room)])
+                }
+            } else if kind == NOTE {
                 s.about.note = std.text.from_utf8_lossy(s.viewers[i].inbox.view_range(from, to))
                 write_about(s.about)
             } else if kind == END {
@@ -244,6 +258,7 @@ priv fn Serving.write_viewers(mut s: Serving, mut poll: std.sys.Poller) needs { 
         while !s.viewers[i].gone && !s.viewers[i].outbox.is_empty() {
             match try std.sys.Net.send_from(s.viewers[i].fd, s.viewers[i].outbox, 0) {
                 .Ok(n) => {
+                    if n == 0 { s.viewers[i].gone = true; break }
                     s.viewers[i].outbox.consume(n)
                     if s.viewers[i].outbox.is_empty() && s.viewers[i].late {
                         s.viewers[i].late = false
@@ -269,21 +284,21 @@ priv fn Serving.write_viewers(mut s: Serving, mut poll: std.sys.Poller) needs { 
     }
 }
 
-priv fn Serving.save(mut s: Serving) needs { Sys } {
+priv fn Serving.save(mut s: Serving, allow_lsof: bool) needs { Sys } {
     s.changed = false
     s.saved = std.sys.Clock.now()
     let _ = try std.sys.Fs.write_atomic("${folder()}/${s.about.name}.screen", std.bytes.of_str(shell_screen(s.term)))
     let was = s.about.clone()
     if s.term.title() != s.about.title { s.about.title = s.term.title().clone() }
-    let cwd = cwd_of(s.program.process_id().raw().to_u64())
+    let cwd = cwd_of(s.program.process_id().raw().to_u64(), allow_lsof)
     if !cwd.is_empty() { s.about.cwd = cwd }
     if s.about != was { write_about(s.about) }
 }
 
 /// The folder process `pid` is in, or "".
-priv fn cwd_of(pid: u64) -> str needs { std.sys.Fs, std.sys.Process } {
+priv fn cwd_of(pid: u64, allow_lsof: bool) -> str needs { std.sys.Fs, std.sys.Process } {
     if (try std.sys.Fs.read_link("/proc/$pid/cwd")).ok() is .Some(at) { return at }
-    if !std.os.macos() { return "" }
+    if !std.os.macos() || !allow_lsof { return "" }
     let cmd = std.sys.Command { args: ["-a", "-p", "$pid", "-d", "cwd", "-Fn"], timeout_ns: 1_000_000_000, ..std.sys.command("/usr/sbin/lsof") }
     let .Some(got) = (try std.sys.Process.run_status(cmd)).ok() else { return "" }
     for line in got.stdout.split("\n") { if line.starts_with("n/") { return line[1..].clone() } }
@@ -299,9 +314,11 @@ pub fn should_retry_flush(would_block: bool, now: u64, deadline: u64) -> bool {
 priv fn Serving.finish(move s: Serving) -> u8 needs { Sys } {
     let name = s.about.name.clone()
     let keep = s.code is .None
-    s.save()
-    s.about.pid = 0
-    write_about(s.about)
+    if keep {
+        s.save(true)
+        s.about.pid = 0
+        write_about(s.about)
+    }
     let code = s.code ?? 0
     let Serving { program, listener, viewers, .. } = move s
     // Gone before the viewers hear of it, so that a name can be used again at once.

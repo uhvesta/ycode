@@ -30,4 +30,5 @@
 (public_field_definition name: (property_identifier) @decl.prop)
 (program (export_statement (lexical_declaration (variable_declarator name: (identifier) @decl.const))))
 (program (lexical_declaration (variable_declarator name: (identifier) @decl.const)))
-(lexical_declaration (variable_declarator name: (identifier) @decl.func value: (arrow_function)))
+(program (export_statement (lexical_declaration (variable_declarator name: (identifier) @decl.func value: (arrow_function)))))
+(program (lexical_declaration (variable_declarator name: (identifier) @decl.func value: (arrow_function))))

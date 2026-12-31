@@ -34,6 +34,10 @@ priv fn one_json(path: str, line: u64, placed: Vec<(u64, str)>) -> str {
     "{\"file\":${quote(path)},\"line\":${line + 1},\"by\":$by}"
 }
 
+priv fn under_root(path: str, root: str) -> bool {
+    if root == "/" { path.starts_with("/") } else { path == root || path.starts_with("$root/") }
+}
+
 /// A file of the project, resolved to its canonical path.
 priv fn resolve_file(s: State, file: str) -> str needs { std.sys.Fs } fails { Lost } {
     if file.is_empty() { fail Lost.Because("file is missing") }
@@ -41,7 +45,7 @@ priv fn resolve_file(s: State, file: str) -> str needs { std.sys.Fs } fails { Lo
     let .Some(path) = (try std.sys.Fs.resolve(whole)).ok() else { fail Lost.Because("no file at $whole") }
     // A missing file resolves too, as long as its folder is there.
     if !here(path) { fail Lost.Because("no file at $path") }
-    if !path.starts_with("${s.root}/") { fail Lost.Because("$path is not in ${s.root}") }
+    if (s.root == "/" && !path.starts_with("/")) || (s.root != "/" && !path.starts_with("${s.root}/")) { fail Lost.Because("$path is not in ${s.root}") }
     path
 }
 
@@ -64,20 +68,22 @@ priv fn sync_debug(mut st: tca.Store<State, Action, Request, Slot>, mut c: Calle
                 if !list.is_array() { fail Lost.Because("lines must be a list") }
                 for i in 0..list.len() {
                     if list.at_view(i) is .Some(x) {
-                        let n = x.as_u64() ?? 0
-                        if n > 0 && !want.contains(n - 1) { want.push(n - 1) }
+                        let .Some(n) = x.as_u64() else { fail Lost.Because("lines must contain positive integers") }
+                        if n == 0 { fail Lost.Because("lines must contain positive integers") }
+                        if !want.contains(n - 1) { want.push(n - 1) }
                     }
                 }
             }
-            let existing: Vec<u64> = match st.state.find_doc(path) {
-                .Some(i) => st.state.docs[i].breakpoints.clone()
+            let (existing, placed): (Vec<u64>, Vec<(u64, str)>) = match st.state.find_doc(path) {
+                .Some(i) => (st.state.docs[i].breakpoints.clone(), st.state.docs[i].placed.clone())
                 .None => match st.state.parked.find_index({ p => p.path == path }) {
-                    .Some(i) => st.state.parked[i].lines.clone()
-                    .None => []
+                    .Some(i) => (st.state.parked[i].lines.clone(), st.state.parked[i].placed.clone())
+                    .None => ([], [])
                 }
             }
             for line in existing {
-                if !want.contains(line) { send(mut st, .Mark { path: path.clone(), line, by: c.name.clone(), on: false }) }
+                let owned = placed.find_index({ p => p.0 == line && p.1 == c.name }) is .Some(_)
+                if owned && !want.contains(line) { send(mut st, .Mark { path: path.clone(), line, by: c.name.clone(), on: false }) }
             }
             for line in want {
                 send(mut st, .Mark { path: path.clone(), line, by: c.name.clone(), on: true })
@@ -93,10 +99,10 @@ priv fn sync_debug(mut st: tca.Store<State, Action, Request, Slot>, mut c: Calle
             send(mut st, .Paused { reason: reason.clone(), thread: 1 })
             let frames: Vec<StackFrame> = []
             if v.get_view("frames") is .Some(all) && all.is_array() {
-                for i in 0..all.len() {
+                for i in 0..lesser(all.len(), 1000) {
                     let .Some(f) = all.at_view(i) else { continue }
                     let raw = field_str(f, "file")
-                    let fpath = if raw.is_empty() { "" } else { (try resolve_file(st.state, raw)).ok() ?? raw }
+                    let fpath = if raw.is_empty() { "" } else { (try resolve_file(st.state, raw)).ok() ?? "" }
                     frames.push(StackFrame { id: i + 1, name: plain_name(field_str(f, "name")), path: fpath, line: field_u64(f, "line").saturating_sub(1) })
                 }
             }
@@ -108,7 +114,7 @@ priv fn sync_debug(mut st: tca.Store<State, Action, Request, Slot>, mut c: Calle
             if v.get_view("vars") is .Some(all) && all.is_array() {
                 for i in 0..lesser(all.len(), 1000) {
                     let .Some(x) = all.at_view(i) else { continue }
-                    vars.push(Variable { name: field_str(x, "name"), value: field_str(x, "value"), kind: field_str(x, "type") })
+                    vars.push(Variable { name: printable(field_str(x, "name")), value: printable(field_str(x, "value")), kind: printable(field_str(x, "type")) })
                 }
             }
             if !vars.is_empty() { send(mut st, .Variables { id: 0, frame: 1, list: vars }) }
@@ -147,9 +153,15 @@ priv fn carry_out(mut st: tca.Store<State, Action, Request, Slot>, mut c: Caller
             let root = field_str(v, "root")
             if !root.is_empty() {
                 let whole = (try std.sys.Fs.resolve(root)).ok() ?? root
-                if whole != st.state.root && !whole.starts_with("${st.state.root}/") { fail Lost.Because("this window has ${st.state.root}") }
+                if !under_root(whole, st.state.root) { fail Lost.Because("this window has ${st.state.root}") }
             }
-            if !field_str(v, "name").is_empty() { c.name = printable(field_str(v, "name")) }
+            if !field_str(v, "name").is_empty() {
+                let next_name = printable(field_str(v, "name"))
+                if next_name != c.name {
+                    see_out(mut st, c)
+                    c.name = next_name
+                }
+            }
             if v.get_view("keep") is .Some(k) { c.keeps = k.as_bool() ?? true }
             return "{\"name\":\"ycode\",\"api\":$API_VERSION,\"root\":${quote(st.state.root)}}"
         }
@@ -214,6 +226,8 @@ pub fn answer_call(mut st: tca.Store<State, Action, Request, Slot>, mut c: Calle
         params = v.clone()
     } else if v.get_view("params") is .Some(p) {
         params = p.to_owned()
+    } else if method == "sync" {
+        params = v.clone()
     }
     match try carry_out(mut st, mut c, method, params) {
         .Ok(result) => "{\"id\":$id,\"result\":$result}\n"
@@ -239,14 +253,37 @@ pub fn see_out(mut st: tca.Store<State, Action, Request, Slot>, c: Caller) {
 // ---- The window's side of the socket
 
 /// `root` is the project it talks about: the one its `hello` named, or the one that was in front.
-pub linear struct Call { fd: std.os.Fd, heard: std.bytes.Bytes, who: Caller, rev: u64, root: str }
+pub linear struct Call { fd: std.os.Fd, heard: std.bytes.Bytes, outbox: std.bytes.Bytes, out_off: u64, who: Caller, rev: u64, root: str }
 
 pub const MOST_CALLS: u64 = 32
 priv const MOST_HEARD: u64 = 4_000_000
 
 pub fn Call.new(move fd: std.os.Fd, move heard: std.bytes.Bytes, root: str) -> Call needs { std.sys.Net } {
     let _ = try std.sys.Net.set_nonblocking(fd, true)
-    Call { fd, heard, who: Caller {}, rev: 0, root: root.clone() }
+    Call { fd, heard, outbox: std.bytes.Bytes.new(), out_off: 0, who: Caller {}, rev: 0, root: root.clone() }
+}
+
+priv fn flush_outbox(mut c: Call) -> bool needs { std.sys.Net } {
+    while c.out_off < c.outbox.len() {
+        match try std.sys.Net.send_from(c.fd, c.outbox, c.out_off) {
+            .Ok(n) => {
+                if n == 0 { break }
+                c.out_off += n
+            }
+            .Err(e) => return e.kind is .WouldBlock | .TimedOut
+        }
+    }
+    if c.out_off >= c.outbox.len() {
+        c.outbox = std.bytes.Bytes.new()
+        c.out_off = 0
+    }
+    true
+}
+
+priv fn queue_send(mut c: Call, text: str) -> bool needs { std.sys.Net } {
+    c.outbox.push_str(text)
+    if c.outbox.len() - c.out_off > MOST_HEARD { return false }
+    flush_outbox(mut c)
 }
 
 pub fn Call.raw_fd(c: Call) -> i32 { c.fd.borrow().raw_fd() }
@@ -271,35 +308,48 @@ priv fn Driver.greeted(d: Driver, line: str) -> Option<str> needs { std.sys.Fs }
 pub fn Driver.hear_calls(mut d: Driver, mut calls: Vec<Call>) needs { std.sys.Net, std.sys.Fs } {
     let i: u64 = 0
     while i < calls.len_linear() {
-        let gone = false
-        loop {
-            let part = std.bytes.Bytes.new()
-            match try std.sys.Net.recv(calls[i].fd, mut part) {
-                .Ok(n) => if n == 0 { gone = true; break }
-                .Err(_) => break
+        let gone = !flush_outbox(mut calls[i])
+        let oversized = false
+        if !gone {
+            loop {
+                let part = std.bytes.Bytes.new()
+                match try std.sys.Net.recv(calls[i].fd, mut part) {
+                    .Ok(n) => if n == 0 { gone = true; break }
+                    .Err(_) => break
+                }
+                calls[i].heard.push_bytes(part.view_of())
+                if calls[i].heard.len() > MOST_HEARD { gone = true; oversized = true; break }
             }
-            calls[i].heard.push_bytes(part.view_of())
-            if calls[i].heard.len() > MOST_HEARD { gone = true; break }
         }
-        // What was said before going still counts.
-        let text = std.text.from_utf8_lossy(calls[i].heard.view_of())
-        let from: u64 = 0
-        while (try text.find_from("\n", from)).ok() is .Some(at) {
-            let line = text[from..at].trim().clone()
-            from = at + 1
-            if line.is_empty() { continue }
-            if d.greeted(line) is .Some(root) && root != calls[i].root {
-                // It takes leave of the project it spoke of before.
-                match d.other_at(calls[i].root) { .Some(k) => see_out(mut d.others[k].store, calls[i].who), .None => if d.store.state.root == calls[i].root { see_out(mut d.store, calls[i].who) } }
-                calls[i].root = root
+        // What was said before going still counts, unless the buffer exceeded MOST_HEARD.
+        if !oversized {
+            let raw = calls[i].heard.view_of()
+            let from: u64 = 0
+            let pos: u64 = 0
+            while pos < raw.len() {
+                if raw[pos] == 10u8 {
+                    let line = std.text.from_utf8_lossy(raw[from..pos]).trim().clone()
+                    from = pos + 1
+                    if !line.is_empty() {
+                        if d.greeted(line) is .Some(root) && root != calls[i].root {
+                            // It takes leave of the project it spoke of before.
+                            match d.other_at(calls[i].root) { .Some(k) => see_out(mut d.others[k].store, calls[i].who), .None => if d.store.state.root == calls[i].root { see_out(mut d.store, calls[i].who) } }
+                            calls[i].root = root
+                            calls[i].rev = 0
+                            calls[i].who.told = ""
+                            calls[i].who.synced = false
+                        }
+                        let answer = match d.other_at(calls[i].root) { .Some(k) => answer_call(mut d.others[k].store, mut calls[i].who, line), .None => answer_call(mut d.store, mut calls[i].who, line) }
+                        if !gone && !queue_send(mut calls[i], answer) { gone = true }
+                    }
+                }
+                pos += 1
             }
-            let answer = match d.other_at(calls[i].root) { .Some(k) => answer_call(mut d.others[k].store, mut calls[i].who, line), .None => answer_call(mut d.store, mut calls[i].who, line) }
-            if !gone && (try std.sys.Net.send(calls[i].fd, std.bytes.of_str(answer))) is .Err(_) { gone = true }
-        }
-        if from > 0 {
-            let rest = std.bytes.Bytes.new()
-            rest.push_str(text[from..])
-            calls[i].heard = move rest
+            if from > 0 {
+                let rest = std.bytes.Bytes.new()
+                rest.push_bytes(raw[from..])
+                calls[i].heard = move rest
+            }
         }
         // Its project was taken out of the window.
         if !d.holds(calls[i].root) { gone = true }
@@ -308,7 +358,7 @@ pub fn Driver.hear_calls(mut d: Driver, mut calls: Vec<Call>) needs { std.sys.Ne
         if !gone && calls[i].rev != rev {
             calls[i].rev = rev
             let heard = match at { .Some(k) => news_for(d.others[k].store.state, mut calls[i].who), .None => news_for(d.store.state, mut calls[i].who) }
-            if heard is .Some(news) { if (try std.sys.Net.send(calls[i].fd, std.bytes.of_str(news))) is .Err(_) { gone = true } }
+            if heard is .Some(news) { if !queue_send(mut calls[i], news) { gone = true } }
         }
         if !gone { i += 1; continue }
         match d.other_at(calls[i].root) { .Some(k) => see_out(mut d.others[k].store, calls[i].who), .None => if d.store.state.root == calls[i].root { see_out(mut d.store, calls[i].who) } }
@@ -337,9 +387,30 @@ priv fn ask(fd: std.os.Fd, line: str) -> Option<str> needs { std.sys.Net, std.sy
     while std.sys.Clock.now() < until {
         if ((try std.sys.Net.readable(fd)).ok() ?? 0) == 0 { std.sys.Clock.sleep(std.time.millis(1)); continue }
         if ((try std.sys.Net.recv(fd, mut heard)).ok() ?? 0) == 0 { return .None }
-        if heard.view_of()[heard.len() - 1] == '\n' { return .Some(std.text.from_utf8_lossy(heard.view_of()).trim().clone()) }
+        let raw = heard.view_of()
+        let pos: u64 = 0
+        while pos < raw.len() {
+            if raw[pos] == 10u8 { return .Some(std.text.from_utf8_lossy(raw[0..pos]).trim().clone()) }
+            pos += 1
+        }
     }
     .None
+}
+
+priv fn rewrite_json_file(v: std.json.Value, path: str) -> str {
+    if v is .Object { keys, values } {
+        let parts: Vec<str> = []
+        for i in 0..keys.len() {
+            let k = keys.get(i).clone()
+            if k == "file" {
+                parts.push("\"file\":${quote(path)}")
+            } else {
+                parts.push("${quote(k)}:${std.json.encode(values.get(i))}")
+            }
+        }
+        return "{${std.text.join(parts, ",")}}"
+    }
+    std.json.encode(v)
 }
 
 pub const BREAK_HELP: str = "ycode break                        list the breakpoints of the project's window, as JSON
@@ -356,7 +427,11 @@ pub fn break_command(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.
     let name = "agent"
     let i: u64 = 0
     while i < args.len() {
-        if args[i] == "--by" && i + 1 < args.len() { name = args[i + 1].clone(); i += 1 } else { bare.push(args[i].clone()) }
+        if args[i] == "--by" {
+            if i + 1 >= args.len() { std.sys.Stdio.eprintln("ycode: --by needs a name"); return 2 }
+            name = args[i + 1].clone()
+            i += 1
+        } else { bare.push(args[i].clone()) }
         i += 1
     }
     let verb = if bare.is_empty() { "list" } else { bare[0].clone() }
@@ -369,19 +444,33 @@ pub fn break_command(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.
         if !v.is_object() { std.sys.Stdio.eprintln("ycode: sync expects a JSON object"); return 2 }
         let file = field_str(v, "file")
         if !file.is_empty() {
-            if (try std.sys.Fs.resolve(file)).ok() is .Some(path) { folder = folder_of(path) }
+            if (try std.sys.Fs.resolve(file)).ok() is .Some(path) {
+                folder = folder_of(path)
+                params = rewrite_json_file(v, path)
+            }
         }
     } else if verb is "add" | "remove" {
-        let list: Vec<str> = []
+        let folders: Vec<str> = []
+        let groups: Vec<Vec<str>> = []
         for text in bare.slice(1, bare.len()) {
             let spot = spot_of(text)
             let .Some(path) = (try std.sys.Fs.resolve(spot.path)).ok() else { std.sys.Stdio.eprintln("ycode: no file at ${spot.path}"); return 1 }
             if !here(path) { std.sys.Stdio.eprintln("ycode: no file at ${spot.path}"); return 1 }
             if spot.line == 0 { std.sys.Stdio.eprintln("ycode: $text has no line; write FILE:LINE"); return 1 }
-            folder = folder_of(path)
-            list.push("{\"file\":${quote(path)},\"line\":${spot.line}}")
+            let f = folder_of(path)
+            let entry = "{\"file\":${quote(path)},\"line\":${spot.line}}"
+            match folders.find_index({ x => x == f }) {
+                .Some(idx) => groups[idx].push(entry)
+                .None => { folders.push(f); groups.push([entry]) }
+            }
         }
-        params = "{\"breakpoints\":[${std.text.join(list, ",")}]}"
+        let code: u8 = 0
+        for g in 0..folders.len() {
+            let p = "{\"breakpoints\":[${std.text.join(groups[g], ",")}]}"
+            let r = call_window(folders[g], name, verb, p)
+            if r != 0 { code = r }
+        }
+        return code
     }
     call_window(folder, name, if verb == "list" { "breakpoints" } else { verb }, params)
 }
@@ -415,14 +504,23 @@ pub fn comments_command(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, s
     let name = "agent"
     let i: u64 = 0
     while i < args.len() {
-        if args[i] == "--by" && i + 1 < args.len() { name = args[i + 1].clone(); i += 1 } else { bare.push(args[i].clone()) }
+        if args[i] == "--by" {
+            if i + 1 >= args.len() { std.sys.Stdio.eprintln("ycode: --by needs a name"); return 2 }
+            name = args[i + 1].clone()
+            i += 1
+        } else { bare.push(args[i].clone()) }
         i += 1
+    }
+    if !bare.is_empty() && (bare[0] == "help" || bare[0] == "-h" || bare[0] == "--help") {
+        let _ = try std.sys.Stdio.write_out(COMMENTS_HELP)
+        return 0
     }
     let folder = (try std.sys.Fs.resolve(".")).ok() ?? "."
     if bare.is_empty() || bare[0] == "list" { return call_window(folder, name, "comments", "{}") }
     if !(bare[0] == "add" && bare.len() > 2) && !(bare[0] == "resolve" && bare.len() == 2) { let _ = try std.sys.Stdio.write_out(COMMENTS_HELP); return 2 }
     let spot = spot_of(bare[1])
     let .Some(path) = (try std.sys.Fs.resolve(spot.path)).ok() else { std.sys.Stdio.eprintln("ycode: no file at ${spot.path}"); return 1 }
+    if !here(path) { std.sys.Stdio.eprintln("ycode: no file at ${spot.path}"); return 1 }
     if spot.line == 0 { std.sys.Stdio.eprintln("ycode: ${bare[1]} has no line; write FILE:LINE"); return 1 }
     let text = std.text.join(bare.slice(2, bare.len()), " ")
     call_window(folder_of(path), name, if bare[0] == "add" { "comment" } else { "resolve" }, "{\"file\":${quote(path)},\"line\":${spot.line},\"text\":${quote(text)}}")

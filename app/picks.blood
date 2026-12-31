@@ -4,17 +4,19 @@ namespace ycode
 /// The row, and the byte in it, at a point of a column. Between lines it is the end of the one above.
 pub fn State.pick_at(s: State, x: f32, y: f32, left: bool) -> Option<(u64, u64)> {
     let .Some(r) = s.review else { return .None }
-    if !(r.page is .Files) || r.placed.is_empty() { return .None }
+    if !(r.page is .Files) || r.placed.is_empty() || r.file >= r.files.len() { return .None }
+    let rows = r.rows(r.file)
     let k = r.band_at(if y + r.scroll < 0.0 { 0.0 } else { y + r.scroll })
     let start = k
     loop {
         if r.placed[k].what is .Line { left: a, right: b, .. } {
             let side: Option<u64> = if r.split { if left { a } else { b } } else if b is .Some(_) { b } else { a }
-            if side is .Some(i) {
-                let text = r.rows(r.file)[i].text
+            if side is .Some(i) && i < rows.len() {
+                let text = rows[i].text
                 if k != start { return .Some((i, text.len())) }
                 let from = (if r.split && !left { ((s.editor_width() - STRIP) * 0.5).round() } else { 0.0 }) + s.review_gutter()
-                let cell = ((if x > from { x - from } else { 0.0 }) / s.cell() + 0.5).to_u64() + r.across
+                let cw = s.cell()
+                let cell = (if cw > 0.0 && x > from { ((x - from) / cw + 0.5).to_u64() } else { 0 }) + r.across
                 return .Some((i, byte_col(text, cell)))
             }
         }
@@ -30,13 +32,22 @@ priv fn begin_pick(mut s: State, x: f32, y: f32, clicks: u32, extend: bool) {
     let left = match s.review { .Some(r) => r.split && x < half, .None => return }
     let margin = x - (if left || !s.review_split() { 0.0 } else { half }) < s.review_gutter() - 4.0
     let spot = s.pick_at(x, y, left)
-    let word: Option<(u64, u64)> = match s.about { .Some(w) if clicks == 2 => .Some((w.at.col, w.to)), _ => .None }
+    let about: Option<Seen> = if clicks == 2 { s.about.clone() } else { .None }
     s.dragging = spot is .Some(_)
     change(mut s.review) { mut r =>
         let .Some((i, col)) = spot else { r.pick = .None; return }
+        if r.file >= r.files.len() || i >= r.rows(r.file).len() { r.pick = .None; return }
         let row = r.rows(r.file)[i].clone()
         let here = pick_end(row, col)
         if extend && r.pick is .Some(p) && p.left == left { r.pick = .Some(Swept { b: here, ..p }); return }
+        let word: Option<(u64, u64)> = match about {
+            .Some(w) if w.left == left && w.text == row.text => {
+                let from = whole_at(row.text, w.at.col)
+                let to = whole_at(row.text, w.to)
+                if from <= to { .Some((from, to)) } else { .None }
+            }
+            _ => .None
+        }
         r.pick = .Some(match word {
             .Some((from, to)) => Swept { left, a: pick_end(row, from), b: pick_end(row, to) }
             .None => Swept { left, whole: margin || clicks > 2, a: here, b: here }
@@ -52,7 +63,7 @@ priv fn drag_pick(mut s: State, x: f32, y: f32) {
     let h = s.editor_height()
     let spot = s.pick_at(x, if y < 0.0 { 0.0 } else if y > h { h - 1.0 } else { y }, left)
     change(mut s.review) { mut r =>
-        if spot is .Some((i, col)) && r.pick is .Some(p) { r.pick = .Some(Swept { b: pick_end(r.rows(r.file)[i], col), ..p }) }
+        if spot is .Some((i, col)) && r.pick is .Some(p) && r.file < r.files.len() && i < r.rows(r.file).len() { r.pick = .Some(Swept { b: pick_end(r.rows(r.file)[i], col), ..p }) }
         let by = if y < 0.0 { y * 0.5 } else if y > h { (y - h) * 0.5 } else { 0.0 }
         if by != 0.0 { r.scroll = clamp_scroll(r.scroll + by, r.height() + END, h); r.eyed = true }
     }
@@ -93,9 +104,10 @@ pub fn State.on_pick(s: State, x: f32, y: f32) -> bool {
 /// Where the selection ends, in its place in the window: across, and the line's top and foot.
 pub fn State.pick_place(s: State) -> Option<(f32, f32, f32)> {
     let .Some(r) = s.review else { return .None }
-    if !(r.page is .Files) { return .None }
+    if !(r.page is .Files) || r.file >= r.files.len() { return .None }
     let .Some(p) = r.picked() else { return .None }
     let .Some(k) = r.band_of(p.to.0, p.left) else { return .None }
+    if k >= r.placed.len() || p.to.0 >= r.rows(r.file).len() { return .None }
     let col = display_col(r.rows(r.file)[p.to.0].text, p.to.1).saturating_sub(r.across).to_f32()
     let x = (if r.split && !p.left { ((s.editor_width() - STRIP) * 0.5).round() } else { 0.0 }) + s.review_gutter() + col * s.cell()
     let y = s.toolbar() + TABS + JUMP + r.placed[k].y - r.scroll

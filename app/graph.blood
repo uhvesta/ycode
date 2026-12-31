@@ -31,10 +31,24 @@ priv fn called_in(line: str, spans: Vec<Span>) -> Vec<str> {
         if !is_word(line.byte(i)) { i += 1; continue }
         let from = i
         while i < line.len() && is_word(line.byte(i)) { i += 1 }
-        if i >= line.len() || line.byte(i) != '(' { continue }
+        let end = i
+        let j = i
+        while j < line.len() && (line.byte(j) == ' ' || line.byte(j) == '\t') { j += 1 }
+        if j + 1 < line.len() && line.byte(j) == ':' && line.byte(j + 1) == ':' { j += 2 }
+        if j < line.len() && line.byte(j) == '<' {
+            let depth: u64 = 1
+            j += 1
+            while j < line.len() && depth > 0 {
+                let c = line.byte(j)
+                if c == '<' { depth += 1 } else if c == '>' { depth -= 1 }
+                j += 1
+            }
+            while j < line.len() && (line.byte(j) == ' ' || line.byte(j) == '\t') { j += 1 }
+        }
+        if j >= line.len() || line.byte(j) != '(' { continue }
         let quiet = false
         for sp in spans { if sp.start.to_u64() <= from && from < sp.end.to_u64() { quiet = sp.tok == T_COMMENT || sp.tok == T_DOC || sp.tok == T_STRING || sp.tok == T_CHARACTER } }
-        if !quiet { out.push(line[from..i].clone()) }
+        if !quiet { out.push(line[from..end].clone()) }
     }
     out
 }
@@ -62,8 +76,9 @@ pub fn graph_of(d: Doc) -> Graph {
             let own = line == g.nodes[i].at.line
             for name in called_in(text, if line < d.spans.len() { d.spans[line] } else { [] }) {
                 if own && name == names[i] { own = false; continue }
-                let to = names.find_index({ n => n == name })
-                if to is .Some(k) && !g.calls.contains((i, k)) { g.calls.push((i, k)) }
+                for k in 0..names.len() {
+                    if names[k] == name && !g.calls.contains((i, k)) { g.calls.push((i, k)) }
+                }
             }
         }
     }
@@ -77,9 +92,18 @@ pub fn graph_of(d: Doc) -> Graph {
 /// callees near them.
 priv fn Graph.arrange(mut g: Graph) {
     let n = g.nodes.len()
+    let m = g.calls.len()
+    let out_edges: Vec<Vec<u64>> = []
+    let in_edges: Vec<Vec<u64>> = []
+    for _ in 0..n { out_edges.push([]); in_edges.push([]) }
+    for e in 0..m {
+        let (a, b) = g.calls[e]
+        out_edges[a].push(e)
+        in_edges[b].push(e)
+    }
     // As many rounds as there are functions settle any graph without a loop; the calls that close
     // one are found by a walk and left out of the count.
-    let back: Vec<(u64, u64)> = []
+    let back: Vec<bool> = Vec.filled(m, false)
     let state: Vec<u8> = Vec.filled(n, 0)
     for root in 0..n {
         if state[root] != 0 { continue }
@@ -88,17 +112,19 @@ priv fn Graph.arrange(mut g: Graph) {
         while !stack.is_empty() {
             let top = stack.len() - 1
             let (at, next) = stack[top]
-            if next >= g.calls.len() { state[at] = 2; stack.truncate(top); continue }
+            if next >= out_edges[at].len() { state[at] = 2; stack.truncate(top); continue }
             stack[top] = (at, next + 1)
-            let (a, b) = g.calls[next]
-            if a != at { continue }
-            if state[b] == 1 { back.push((a, b)) } else if state[b] == 0 { state[b] = 1; stack.push((b, 0)) }
+            let ei = out_edges[at][next]
+            let b = g.calls[ei].1
+            if state[b] == 1 { back[ei] = true } else if state[b] == 0 { state[b] = 1; stack.push((b, 0)) }
         }
     }
     for _ in 0..n {
         let moved = false
-        for (a, b) in g.calls {
-            if back.contains((a, b)) || g.nodes[b].column > g.nodes[a].column { continue }
+        for ei in 0..m {
+            if back[ei] { continue }
+            let (a, b) = g.calls[ei]
+            if g.nodes[b].column > g.nodes[a].column { continue }
             g.nodes[b].column = g.nodes[a].column + 1
             moved = true
         }
@@ -113,9 +139,12 @@ priv fn Graph.arrange(mut g: Graph) {
             if g.nodes[i].column != column { continue }
             let sum: f32 = 0.0
             let count: f32 = 0.0
-            for (a, b) in g.calls { if b == i && g.nodes[a].column < column { sum += g.nodes[a].row.to_f32(); count += 1.0 } }
+            for ei in in_edges[i] {
+                let a = g.calls[ei].0
+                if g.nodes[a].column < column { sum += g.nodes[a].row.to_f32(); count += 1.0 }
+            }
             // Functions that neither call nor are called go last.
-            let alone = g.calls.find_index({ c => c.0 == i || c.1 == i }) is .None
+            let alone = out_edges[i].is_empty() && in_edges[i].is_empty()
             order.push((if count > 0.0 { sum / count } else if alone { 1.0e6 + i.to_f32() } else { i.to_f32() * 0.01 }, i))
         }
         order.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { a.1.cmp(b.1) } }
@@ -181,7 +210,7 @@ pub fn graph_view(s: State, c: Chrome, g: Graph, mut v: ui.View<Action>) {
             if x > w || y > h || x + NODE_W < 0.0 || y + NODE_H < 0.0 { continue }
             let on = i == g.selected
             let near = g.calls.find_index({ e => (e.0 == g.selected && e.1 == i) || (e.1 == g.selected && e.0 == i) }) is .Some(_)
-            v.col("at$i", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: if x > 0.0 { x } else { 0.0 }, top: if y > 0.0 { y } else { 0.0 } } }) { mut v =>
+            v.col("at$i", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y } }) { mut v =>
                 let style = v.style(ui.Style { bg: .Some(if on { c.accent } else { c.popup }), radius: 7.0, border_w: 1.0, border: .Some(if near { c.accent } else { c.popup_line }) })
                 v.row("node", ui.Box { w: fixed(NODE_W), h: fixed(NODE_H), style }) { mut v =>
                     badge(mut v, 9.0, 8.0, 14.0, g.nodes[i].kind)
@@ -210,8 +239,9 @@ pub fn graph_bar(s: State, c: Chrome, g: Graph, mut v: ui.View<Action>) {
         let out: u64 = 0
         let into: u64 = 0
         for e in g.calls { if e.0 == g.selected { out += 1 }; if e.1 == g.selected { into += 1 } }
-        let about = if g.nodes.is_empty() { "" } else { "${g.nodes.len()} functions, ${g.calls.len()} calls.  ${g.nodes[g.selected].name}: called by $into, calls $out" }
-        write(mut v, 26.0 + tw, 0.0, w - tw - 130.0, JUMP, about, c.dim, ink(11.5, 0))
+        let about = if g.selected < g.nodes.len() { "${g.nodes.len()} functions, ${g.calls.len()} calls.  ${g.nodes[g.selected].name}: called by $into, calls $out" } else { "" }
+        let about_w = greater_f(w - tw - 130.0, 0.0)
+        write(mut v, 26.0 + tw, 0.0, about_w, JUMP, fit(mut v, about, about_w, ink(11.5, 0)), c.dim, ink(11.5, 0))
         v.space()
         push_button(mut v, c, "done", "Done", 54.0, false, .Command(.CallGraph))
     }

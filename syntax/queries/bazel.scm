@@ -12,7 +12,7 @@
 (call function: (identifier) @func)
 (call function: (attribute attribute: (identifier) @func))
 ((call function: (identifier) @func.builtin) (#any-of? @func.builtin "load" "glob" "select" "package" "exports_files" "rule" "attr" "provider" "aspect" "depset" "struct" "module" "bazel_dep" "use_extension" "use_repo" "register_toolchains" "len" "range" "enumerate" "zip" "fail" "print" "dict" "list" "str" "sorted" "archive_override" "git_override" "workspace"))
-((identifier) @type.builtin (#any-of? @type.builtin "attr" "ctx" "native" "DefaultInfo" "OutputGroupInfo" "RunEnvironmentInfo" "PyInfo" "CcInfo" "JavaInfo"))
+((identifier) @type.builtin (#any-of? @type.builtin "attr" "ctx" "native"))
 ((identifier) @type (#match? @type "^[A-Z][A-Za-z0-9]*Info$"))
 ((identifier) @type.builtin (#any-of? @type.builtin "DefaultInfo" "OutputGroupInfo" "RunEnvironmentInfo" "PyInfo" "CcInfo" "JavaInfo"))
 (parameters (identifier) @prop)

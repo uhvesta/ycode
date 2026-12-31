@@ -95,7 +95,7 @@ pub fn badge(mut v: ui.View<Action>, x: f32, y: f32, size: f32, kind: Kind) {
 /// A page with the language's colour and initials, optionally faded.
 pub fn file_icon_alpha(mut v: ui.View<Action>, x: f32, y: f32, size: f32, langs: Vec<Lang>, lang: Option<u64>, alpha: f32) {
     match lang {
-        .Some(l) if langs[l].badge.len() > 0 => {
+        .Some(l) if l < langs.len() && langs[l].badge.len() > 0 => {
             fill(mut v, x, y, size, size, ui.Color.from_rgb(langs[l].tint, alpha), size * 0.22)
             write_center(mut v, x - 6.0, y, size + 12.0, size, langs[l].badge, WHITE.with_alpha(alpha), size * 0.58, 3)
         }

@@ -23,19 +23,39 @@ priv fn write_matched(mut v: ui.View<Action>, x: f32, y: f32, h: f32, text: str,
 }
 
 pub fn palette(s: State, c: Chrome, p: Palette, mut v: ui.View<Action>) {
-    let w: f32 = 640.0
+    let w: f32 = greater_f(lesser_f(640.0, s.width - 24.0), 200.0)
     let row = PALETTE_ROW
     let shown = lesser(p.picks.len(), PALETTE_ROWS)
     let list_h = shown.to_f32() * row
     let h = 56.0 + (if shown > 0 { list_h + 10.0 } else { 0.0 })
     let hint = match p.mode { .Files => if p.keep { "New Tab: Which File?" } else { "Open Quickly" }, .Symbols => "Jump to Symbol", .WorkspaceSymbols => "Workspace Symbols (#query)", .Actions => "Quick Actions", .Themes => "Change Theme", .Line => "Jump to Line", .Scheme => "Scheme", .Rename => "New name", .Terminals => "Host, user@host, or a terminal to resume", .TermName => "Name of the terminal", .Refs(head) => if head { "What to merge" } else { "Merge into" }, .DiffBase => "Diff Base Branch (e.g. main)", .Projects => "Go to Project", .Mount => "A folder to mount, such as ~/code/shop" }
-    v.col("palette", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: (s.width - w) * 0.5, top: s.height * 0.17 } }) { mut v =>
+    let left = greater_f((s.width - w) * 0.5, 12.0)
+    v.col("palette", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top: s.height * 0.17 } }) { mut v =>
         let style = v.style(popup_style(c, 14.0))
         v.col("card", ui.Box { w: fixed(w), h: fixed(h), style }) { mut v =>
             v.row("query", ui.Box { w: .Fill, h: fixed(56.0), align: .Center, pad: ui.Insets { left: 18.0 } }) { mut v =>
                 let font = ink(22.0, 0)
-                if p.query.is_empty() { write(mut v, 52.0, 0.0, w - 70.0, 56.0, hint, c.faint, font) } else { write(mut v, 52.0, 0.0, w - 70.0, 56.0, p.query, c.text, font) }
-                let tw = if p.query.is_empty() { 0.0 } else { v.measure_text(p.query, font) }
+                let max_q = greater_f(w - 72.0, 20.0)
+                let shown_q = p.query.clone()
+                if !shown_q.is_empty() && v.measure_text(shown_q, font) > max_q {
+                    let lo: u64 = 0
+                    let hi = shown_q.len()
+                    while lo < hi {
+                        let mid = lo + (hi - lo) / 2
+                        while mid < hi && !shown_q.is_char_boundary(mid) { mid += 1 }
+                        if mid >= hi { break }
+                        if v.measure_text(shown_q[mid..], font) > max_q {
+                            lo = shown_q.next_grapheme(mid)
+                        } else {
+                            hi = mid
+                        }
+                    }
+                    let off = lesser(lo, shown_q.len())
+                    while off < shown_q.len() && !shown_q.is_char_boundary(off) { off += 1 }
+                    shown_q = shown_q[off..].clone()
+                }
+                if p.query.is_empty() { write(mut v, 52.0, 0.0, w - 70.0, 56.0, hint, c.faint, font) } else { write(mut v, 52.0, 0.0, w - 70.0, 56.0, shown_q, c.text, font) }
+                let tw = if shown_q.is_empty() { 0.0 } else { lesser_f(v.measure_text(shown_q, font), max_q) }
                 fill(mut v, 53.0 + tw, 15.0, 1.5, 26.0, c.accent, 0.5)
                 if shown > 0 { rule(mut v, s, 0.0, 55.5, w, 0.5, c.popup_line) }
                 icon(mut v, "i", .Search, 22.0, c.dim)
@@ -111,12 +131,23 @@ pub fn completion_list(s: State, c: Chrome, done: Completion, mut v: ui.View<Act
     let w: f32 = 470.0
     let foot: f32 = 30.0
     let h = shown.to_f32() * row + 8.0 + foot
+    if done.from.line >= d.buffer.lines.len() { return }
+    let line_str = d.buffer.lines[done.from.line]
+    let from_col = lesser(done.from.col, line_str.len())
+    while from_col > 0 && !line_str.is_char_boundary(from_col) { from_col -= 1 }
     let top = s.toolbar() + TABS + JUMP + (if s.find is .Some(_) { FIND } else { 0.0 })
-    let at = d.spot(done.from.line, display_col(d.buffer.lines[done.from.line], done.from.col))
+    let at = d.spot(done.from.line, display_col(line_str, from_col))
     let x = s.editor_left() + s.gutter() + at.1.saturating_sub(d.across).to_f32() * s.cell() - 34.0
+    if x + w > s.width - 8.0 { x = s.width - 8.0 - w }
+    if x < 8.0 { x = 8.0 }
     let y = top + (at.0.to_f32() + 1.0) * lh - d.scroll + 3.0
     if y + h > s.height - STATUS { y = y - h - lh - 6.0 }
-    let word = if d.buffer.cursor.col >= done.from.col { d.buffer.lines[done.from.line][done.from.col..d.buffer.cursor.col].clone() } else { "" }
+    if y < 8.0 { y = 8.0 }
+    let word = if d.buffer.cursor.line == done.from.line && d.buffer.cursor.col >= from_col {
+        let to_col = lesser(d.buffer.cursor.col, line_str.len())
+        while to_col > from_col && !line_str.is_char_boundary(to_col) { to_col -= 1 }
+        line_str[from_col..to_col].clone()
+    } else { "" }
     v.col("completion", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y } }) { mut v =>
         let style = v.style(popup_style(c, 8.0))
         v.col("card", ui.Box { w: fixed(w), h: fixed(h), style, pad: ui.Insets { top: 4.0 } }) { mut v =>

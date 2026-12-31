@@ -48,11 +48,22 @@ pub fn folder() -> str needs { std.sys.Env } {
 
 pub fn make_folder() needs { std.sys.Env, std.sys.Fs } fails { Failed } {
     let at = folder()
-    if (try std.sys.Fs.stat(at)).ok() is .Some(_) { return }
+    while at.len() > 1 && at.ends_with("/") { at = at[0..at.len() - 1].clone() }
+    if (try std.sys.Fs.stat(at)).ok() is .Some(st) {
+        if !(st.kind is .Dir) { fail Failed.Because("$at is not a folder") }
+        if st.mode != 0 && (st.mode & 0o77) != 0 { fail Failed.Because("$at is accessible by others; chmod 700 $at") }
+        return
+    }
     let above = match (try at.rfind("/")).ok() { .Some(i) => at[0..i].clone(), .None => "." }
     if (try std.sys.Fs.make_dir_all(above)) is .Err(e) { fail Failed.Because("can't make $above: ${e.kind}") }
     if (try std.sys.Fs.create_dir_mode(at, 448)) is .Err(e) {
-        if (try std.sys.Fs.stat(at)).ok() is .None { fail Failed.Because("can't make $at: ${e.kind}") }
+        match (try std.sys.Fs.stat(at)).ok() {
+            .Some(st) => {
+                if !(st.kind is .Dir) { fail Failed.Because("$at is not a folder") }
+                if st.mode != 0 && (st.mode & 0o77) != 0 { fail Failed.Because("$at is accessible by others; chmod 700 $at") }
+            }
+            .None => fail Failed.Because("can't make $at: ${e.kind}")
+        }
     }
 }
 
@@ -67,11 +78,13 @@ pub fn is_name(name: str) -> bool {
 }
 
 pub fn read_about(name: str) -> Option<About> needs { std.sys.Env, std.sys.Fs } {
+    if !is_name(name) { return .None }
     let text = (try std.sys.Fs.read_text("${folder()}/$name.json")).ok()?
     (try std.json.decode<About>(text)).ok()
 }
 
 pub fn write_about(a: About) needs { std.sys.Env, std.sys.Fs } {
+    if !is_name(a.name) { return }
     let _ = try std.sys.Fs.write_atomic("${folder()}/${a.name}.json", std.bytes.of_str(std.json.encode(a)))
 }
 
@@ -126,9 +139,21 @@ pub const NOTE: u8 = 'n'
 pub const OVER: u8 = 'x'
 
 pub fn put(mut out: std.bytes.Bytes, kind: u8, body: [u8]) {
+    if kind == DATA && body.len() > 1_000_000 {
+        let at: u64 = 0
+        while at < body.len() {
+            let to = least(at + 1_000_000, body.len())
+            out.push_byte(kind)
+            out.push_u32_le((to - at).to_u32())
+            out.push_bytes(body[at..to])
+            at = to
+        }
+        return
+    }
+    let slice = if body.len() > MOST { body[0..MOST] } else { body }
     out.push_byte(kind)
-    out.push_u32_le(body.len().to_u32())
-    out.push_bytes(body)
+    out.push_u32_le(slice.len().to_u32())
+    out.push_bytes(slice)
 }
 
 pub fn put_size(mut out: std.bytes.Bytes, kind: u8, rows: u64, cols: u64) {

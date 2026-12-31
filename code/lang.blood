@@ -45,7 +45,7 @@ pub fn find_roots(mut langs: Vec<Lang>, files: Vec<str>) {
     for i in 0..langs.len() {
         change(mut langs[i].within) { mut w =>
             w.roots.clear()
-            for f in files { if f.ends_with("/${w.file}") { w.roots.push("${f[0..f.len() - w.file.len()]}${w.folder}/") } }
+            for f in files { if f == w.file || f.ends_with("/${w.file}") { w.roots.push("${f[0..f.len() - w.file.len()]}${w.folder}/") } }
         }
     }
 }
@@ -140,13 +140,26 @@ pub fn merge_languages(mut langs: Vec<Lang>, text: str) fails { std.json.Bad } {
         let .Some(v) = root.at_view(i) else { continue }
         let .Some(own) = lang_at(v) else { continue }
         let .Some(at) = langs.find_index({ l => l.id == own.id }) else { langs.push(move own); continue }
+        if v.get_view("name") is .Some(_) { langs[at].name = move own.name }
+        if v.get_view("badge") is .Some(_) { langs[at].badge = move own.badge }
+        if v.get_view("tint") is .Some(_) { langs[at].tint = own.tint }
+        if v.get_view("extensions") is .Some(_) { langs[at].extensions = move own.extensions }
+        if v.get_view("filenames") is .Some(_) { langs[at].filenames = move own.filenames }
+        if v.get_view("interpreters") is .Some(_) { langs[at].interpreters = move own.interpreters }
+        if v.get_view("grammar") is .Some(_) { langs[at].grammar = move own.grammar }
+        if v.get_view("query") is .Some(_) { langs[at].query = move own.query }
+        if v.get_view("comment") is .Some(_) { langs[at].comment = move own.comment }
         if v.get_view("lsp") is .Some(_) { langs[at].lsp = move own.lsp }
         langs[at].lsp_id = text_at(v, "lsp_id", langs[at].lsp_id)
         if v.get_view("build") is .Some(_) { langs[at].build = move own.build }
         if v.get_view("run") is .Some(_) { langs[at].run = move own.run }
         if v.get_view("test") is .Some(_) { langs[at].check = move own.check }
+        if v.get_view("debug") is .Some(_) { langs[at].debug = move own.debug }
+        if v.get_view("under") is .Some(_) { langs[at].under = move own.under }
+        if v.get_view("within") is .Some(_) { langs[at].within = move own.within }
         langs[at].indent = number_at(v, "indent", langs[at].indent)
         langs[at].tabs = flag_at(v, "tabs", langs[at].tabs)
+        langs[at].prose = flag_at(v, "prose", langs[at].prose)
     }
 }
 
@@ -159,7 +172,7 @@ pub fn lang_for(langs: Vec<Lang>, path: str) -> Option<u64> {
         if langs[i].filenames.contains(name) { return .Some(i) }
     }
     let .Some(dot) = (try name.rfind(".")).ok() else { return langs.find_index({ l => l.scripts.contains(path) }) }
-    let ext = name[dot + 1..]
+    let ext = std.text.ascii_lower_str(name[dot + 1..].clone())
     for i in 0..langs.len() {
         if langs[i].within is .Some(w) && w.extensions.contains(ext) && w.roots.find_index({ r => path.starts_with(r) }) is .Some(_) { return .Some(i) }
     }

@@ -73,8 +73,25 @@ pub fn test_lenses_from_raw(raw: Vec<RawCodeLens>, prev: Vec<TestLens>) -> Vec<T
     for lens in raw {
         if lens.command == "langserve.runTest" || lens.command == "langserve.runBench" {
             let state: TestRunState = .Idle
-            for p in prev {
-                if p.line == lens.line && p.command == lens.command { state = p.state; break }
+            let matched = false
+            if !lens.arguments_json.is_empty() {
+                for p in prev {
+                    if p.command == lens.command && p.arguments_json == lens.arguments_json { state = p.state; matched = true; break }
+                }
+            }
+            if !matched {
+                for p in prev {
+                    if p.line == lens.line && p.command == lens.command { state = p.state; matched = true; break }
+                }
+            }
+            if !matched {
+                let best_dist: u64 = 18_446_744_073_709_551_615
+                for p in prev {
+                    if p.command == lens.command && p.title == lens.title {
+                        let dist = if p.line > lens.line { p.line - lens.line } else { lens.line - p.line }
+                        if dist < best_dist { best_dist = dist; state = p.state }
+                    }
+                }
             }
             out.push(TestLens { line: lens.line, title: lens.title.clone(), command: lens.command.clone(), arguments_json: lens.arguments_json.clone(), state })
         }
@@ -427,6 +444,8 @@ pub struct State {
     pub unread: u64 = 0
     /// The review, kept while another tab shows, and whether it is on show.
     pub review: Option<Review> = .None
+    /// Shows the active source editor below the review diff without closing the review.
+    pub review_aside: bool = false
     /// The changed files as a tree, what of it was opened or closed by hand, and the file to show
     /// alone once the review has it.
     pub twigs: Vec<Twig> = []
@@ -508,6 +527,7 @@ pub struct State {
     /// Terminal awaiting close confirmation after `⌘W`.
     pub confirm_close_term: Option<str> = .None
     pub term_grip: Option<f32> = .None
+    pub term_grip_size: f32 = 0.0
     pub focus: Focus = .Editor
     pub width: f32 = 1440.0
     pub height: f32 = 900.0
@@ -670,6 +690,8 @@ pub enum Action {
     /// Ticks the file on show as read, or takes that back.
     Viewed
     ReviewSplit(bool)
+    /// Shows or hides the active source editor below the review diff.
+    ReviewAside(bool)
     /// Only the hunks of the file, or all its lines.
     ReviewHunks(bool)
     OpenPull(u64)
@@ -989,7 +1011,7 @@ pub fn State.enclosing(d: Doc) -> Vec<u64> {
         let line = d.symbols[i].at.line
         if line > d.buffer.cursor.line || line >= d.buffer.lines.len() { break }
         if d.symbols[i].kind is .Property | .Case && line != d.buffer.cursor.line { continue }
-        let depth = d.buffer.lines[line].skip_bytes(0, { b => b == ' ' || b == '\t' })
+        let depth = display_col(d.buffer.lines[line], d.buffer.lines[line].skip_bytes(0, { b => b == ' ' || b == '\t' }))
         while stack.len() > 0 && stack[stack.len() - 1].1 >= depth { stack.truncate(stack.len() - 1) }
         stack.push((i, depth))
     }
@@ -1043,19 +1065,25 @@ pub fn State.fit_rows(mut s: State) {
     let at = s.docs[s.active].scroll / lh
     let (line, part) = s.docs[s.active].seat(at.to_u64())
     s.docs[s.active].wrap_to(width, cards)
-    let part = lesser(part, s.docs[s.active].height_of(line) - 1)
+    let part = lesser(part, s.docs[s.active].height_of(line).saturating_sub(1))
     s.docs[s.active].scroll = ((s.docs[s.active].row_of(line) + part).to_f32() + at - at.trunc()) * lh
 }
 
 /// The gutter, which holds the line numbers.
 pub fn State.gutter(s: State) -> f32 {
     let lines: u64 = if s.active < s.docs.len() { s.docs[s.active].buffer.lines.len() } else { 0 }
-    let digits: f32 = if lines >= 10000 { 5.0 } else if lines >= 1000 { 4.0 } else { 3.0 }
+    let digits: f32 = 3.0
+    if lines >= 1000 {
+        let n = lines
+        digits = 0.0
+        while n > 0 { digits += 1.0; n /= 10 }
+    }
     24.0 + digits * s.font_size * 0.56 + 10.0
 }
 
 pub fn State.editor_width(s: State) -> f32 {
-    s.width - (if s.show_navigator { s.nav_width } else { 0.0 }) - (if s.show_inspector { s.inspector_width } else { 0.0 }) - s.side_room()
+    let w = s.width - (if s.show_navigator { s.nav_width } else { 0.0 }) - (if s.show_inspector { s.inspector_width } else { 0.0 }) - s.side_room()
+    if w > 120.0 { w } else { 120.0 }
 }
 
 /// Brings the console up, in the terminals' place if they are there.
@@ -1067,6 +1095,19 @@ pub fn State.show_console(mut s: State) {
 
 /// Whether the review has the editor's place.
 pub fn State.in_review(s: State) -> bool { s.reviewing && s.review is .Some(_) }
+
+/// Whether the active source editor is split below the review pane.
+pub fn State.has_review_aside(s: State) -> bool { s.in_review() && s.review_aside && s.leafed() is .Files && s.doc() is .Some(_) }
+
+/// Height of the review pane (halved when the source editor is split below it).
+pub fn State.review_height(s: State) -> f32 {
+    if s.has_review_aside() { greater_f(((s.editor_height() - JUMP) * 0.5).round(), 40.0) } else { s.editor_height() }
+}
+
+/// Height of the source editor pane (reduced when split below the review pane).
+pub fn State.aside_height(s: State) -> f32 {
+    if s.has_review_aside() { greater_f(s.editor_height() - JUMP - s.review_height(), 40.0) } else { s.editor_height() }
+}
 
 /// Takes in which folders of the project decide a file's language.
 pub fn State.find_languages(mut s: State) {
@@ -1253,7 +1294,7 @@ pub fn State.main_folder(s: State, lang: u64) -> str {
     if best.is_empty() { s.root.clone() } else { folder_of(best) }
 }
 
-pub fn folder_of(path: str) -> str { match (try path.rfind("/")).ok() { .Some(i) => path[0..i].clone(), .None => "." } }
+pub fn folder_of(path: str) -> str { match (try path.rfind("/")).ok() { .Some(i) => if i == 0 { "/" } else { path[0..i].clone() }, .None => "." } }
 
 /// The rows of the variables that show: those with every one above them open.
 pub fn Session.visible(k: Session) -> Vec<u64> {

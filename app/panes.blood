@@ -57,14 +57,14 @@ pub fn State.edge_pointer(s: State, x: f32, y: f32) -> Option<ui.PointerCursor> 
     .None
 }
 
-priv fn within(x: f32, least: f32, most: f32) -> f32 { if x > most && most > least { most } else if x < least { least } else { x } }
+priv fn within(x: f32, least: f32, most: f32) -> f32 { if most <= least { least } else if x > most { most } else if x < least { least } else { x } }
 
 /// Moves an edge to `x`, or `y` if it lies flat.
 pub fn move_edge(mut s: State, edge: Edge, x: f32, y: f32) {
     match edge {
         .Navigator => s.nav_width = within(x, 170.0, lesser_f(s.width * 0.5, s.width - s.side_room() - (if s.show_inspector { s.inspector_width } else { 0.0 }) - 320.0))
         .Inspector => s.inspector_width = within(s.width - x, 180.0, 480.0)
-        .Side => s.side_width = within(s.width - (if s.show_inspector { s.inspector_width } else { 0.0 }) - x, 200.0, s.width - (if s.show_navigator { s.nav_width } else { 0.0 }) - 320.0)
+        .Side => s.side_width = within(s.width - (if s.show_inspector { s.inspector_width } else { 0.0 }) - x, 200.0, s.width - (if s.show_navigator { s.nav_width } else { 0.0 }) - (if s.show_inspector { s.inspector_width } else { 0.0 }) - 320.0)
         .Low => { s.low_height = within(s.height - STATUS - y, 90.0, s.height - 190.0); s.low_full = false }
         .Column { a, b } | .Row { a, b } => {
             let flat = edge.is_flat()
@@ -210,7 +210,7 @@ pub fn State.tab_width(s: State) -> f32 {
     // The review has a tab of its own, after the files'.
     let n = (s.docs.len() + (if s.review is .Some(_) { 1 } else { 0 })).to_f32()
     let w = s.editor_width()
-    if n > 0.0 && w / n < 200.0 { w / n } else { 200.0 }
+    if n > 0.0 && w / n < 200.0 { if w / n > 1.0 { w / n } else { 1.0 } } else { 200.0 }
 }
 
 /// Moves terminal `name` to another place in the window.
@@ -247,10 +247,13 @@ pub fn put_term(mut s: State, name: str, spot: Landing, mut fx: tca.Effect<Actio
                 t.side = s.terms[k].side
                 t.group = s.terms[k].group.clone()
                 let mates = s.group_of(k)
-                let top = k
-                while s.terms[top].down && top > mates[0] { top -= 1 }
-                let end = k + 1
-                while mates.contains(end) && s.terms[end].down { end += 1 }
+                let pos = mates.find_index({ m => m == k }) ?? 0
+                let top_pos = pos
+                while top_pos > 0 && s.terms[mates[top_pos]].down { top_pos -= 1 }
+                let top = mates[top_pos]
+                let end_pos = pos + 1
+                while end_pos < mates.len() && s.terms[mates[end_pos]].down { end_pos += 1 }
+                let end = if end_pos < mates.len() { mates[end_pos] } else { mates[mates.len() - 1] + 1 }
                 match way {
                     .Left => at = top
                     .Right => at = end
@@ -296,7 +299,7 @@ pub fn seams_view(s: State, c: Chrome, mut v: ui.View<Action>) {
                 match e.kind {
                     .Down { clicks, button } => if button is .Left { .Send(.MoveEdge { edge: edge.clone(), press: .Down { clicks, how: .Plain }, x: x + e.x, y: y + e.y }) } else { .Pass }
                     .Move if held => .Send(.MoveEdge { edge: edge.clone(), press: .Drag, x: x + e.x, y: y + e.y })
-                    .Up { .. } => .Send(.MoveEdge { edge: edge.clone(), press: .Up, x: x + e.x, y: y + e.y })
+                    .Up { .. } if held => .Send(.MoveEdge { edge: edge.clone(), press: .Up, x: x + e.x, y: y + e.y })
                     _ => .Pass
                 }
             }
@@ -331,7 +334,7 @@ pub fn can_haul(mut v: ui.View<Action>, s: State, what: Hauled, x: f32, y: f32) 
         match e.kind {
             .Down { button, .. } => if button is .Left { .Send(.Haul { what: what.clone(), press: .Down { clicks: 1, how: .Plain }, x: x + e.x, y: y + e.y }) } else { .Pass }
             .Move if held => .Send(.Haul { what: what.clone(), press: .Drag, x: x + e.x, y: y + e.y })
-            .Up { .. } => .Send(.Haul { what: what.clone(), press: .Up, x: x + e.x, y: y + e.y })
+            .Up { .. } if held => .Send(.Haul { what: what.clone(), press: .Up, x: x + e.x, y: y + e.y })
             _ => .Pass
         }
     }

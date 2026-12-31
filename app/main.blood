@@ -25,6 +25,8 @@ pub struct Options {
     pub resources: str = ""
     pub width: f32 = 1440.0
     pub height: f32 = 900.0
+    /// Non-empty when an unknown flag or missing option value was passed on the command line.
+    pub bad_option: str = ""
 }
 
 /// Reads the command line, without the program's own name.
@@ -60,18 +62,26 @@ pub fn parse_options(args: Vec<str>) -> Options {
     let i: u64 = 0
     let bare: Vec<str> = []
     while i < args.len() {
-        let value = args.get_cloned(i + 1) ?? ""
         let a = args[i].clone()
-        if a == "--snapshot" { o.snapshot = value } else if a == "--theme" { o.theme = value } else if a == "--do" { o.steps = value } else if a == "--bench" { o.bench = value } else if a == "--open" { o.open = value } else if a == "--size" {
-            let at = (try value.find("x")).ok() ?? 0
-            o.width = (try std.num.parse_f32(value[0..at])).ok() ?? 1440.0
-            o.height = (try std.num.parse_f32(value[at + 1..])).ok() ?? 900.0
-        } else {
-            if a == "--wait" { o.wait = true } else if a == "--foreground" { o.foreground = true } else if !a.starts_with("--") { bare.push(move a) }
-            i += 1
+        if a is "--snapshot" | "--theme" | "--do" | "--bench" | "--open" | "--size" {
+            if i + 1 >= args.len() {
+                if o.bad_option.is_empty() { o.bad_option = "missing value for $a" }
+                break
+            }
+            let value = args[i + 1].clone()
+            if a == "--snapshot" { o.snapshot = value } else if a == "--theme" { o.theme = value } else if a == "--do" { o.steps = value } else if a == "--bench" { o.bench = value } else if a == "--open" { o.open = value } else if a == "--size" {
+                if (try value.find("x")).ok() is .Some(at) {
+                    o.width = (try std.num.parse_f32(value[0..at])).ok() ?? 1440.0
+                    o.height = (try std.num.parse_f32(value[at + 1..])).ok() ?? 900.0
+                }
+            }
+            i += 2
             continue
         }
-        i += 2
+        if a == "--wait" { o.wait = true } else if a == "--foreground" { o.foreground = true } else if a.starts_with("--") {
+            if o.bad_option.is_empty() { o.bad_option = "unknown option $a" }
+        } else { bare.push(move a) }
+        i += 1
     }
     if !bare.is_empty() && bare[0] == "review" {
         o.review = .Some(bare.get_cloned(1) ?? "")
@@ -89,7 +99,8 @@ pub fn main() -> u8 {
 pub fn ssh_hosts(config: str) -> Vec<str> {
     let out: Vec<str> = []
     for line in config.split("\n") {
-        let words = std.text.replace(line.trim(), "\t", " ").split(" ")
+        let clean = match (try line.find("#")).ok() { .Some(at) => line[0..at].trim(), .None => line.trim() }
+        let words = std.text.replace(clean, "\t", " ").split(" ")
         if std.text.lower(words[0]) != "host" { continue }
         for w in words.slice(1, words.len()) { if !w.is_empty() && !w.contains("*") && !w.contains("?") && !w.starts_with("!") && !w.starts_with("-") && !out.contains(w) { out.push(w.clone()) } }
     }
@@ -141,6 +152,7 @@ priv fn start_up() -> u8 needs { Host } {
     // An option that isn't one would otherwise be dropped, and a window opened.
     if unknown_option(args) is .Some(a) { say("there is no $a; see ycode --help"); return 2 }
     let o = parse_options(args)
+    if !o.bad_option.is_empty() { say(o.bad_option); return 2 }
     if agents { o.project = agents_home(); o.targets = [agents_home()] }
     if from_shell(o, launcher) is .Some(code) { return code }
     let d = match try prepare(o) {
@@ -260,6 +272,7 @@ pub struct Driver {
     priv stamps: Map<str, Stamp>
     /// All workspace files as they were on disk at the last scan, to detect external edits.
     priv file_stamps: Map<str, Stamp>
+    priv stamp_cursor: u64 = 0
     /// The file of the project's own commands, as it was when last read.
     priv owned: Option<Stamp> = .None
     /// The folder of the repository's pull requests, and its file as it was last read.
@@ -396,9 +409,14 @@ pub fn Driver.work(mut d: Driver, until: u64) needs { std.sys.Net, std.sys.Env, 
         if !d.syntax.has(d.store.state.langs[l]) { if first { early.push(move path) } else { later.push(move path) }; continue }
         let id = d.next_ask
         d.next_ask += 1
-        d.recall.note(path, first)
-        d.asked.insert(id, (path.clone(), first, l))
-        if !d.syntax.ask(d.crew, d.store.state.langs[l], id.to_u32(), path) { let _ = d.asked.remove(id) }
+        if d.syntax.ask(d.crew, d.store.state.langs[l], id.to_u32(), path) {
+            d.recall.note(path, first)
+            d.asked.insert(id, (path.clone(), first, l))
+        } else if first {
+            early.push(move path)
+        } else {
+            later.push(move path)
+        }
     }
     d.reread.append_move(move later)
     early.reverse()
@@ -636,14 +654,25 @@ pub fn Driver.follow_far(mut d: Driver) needs { std.sys.Process } {
     if move (try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true })).ok() is .Some(c) { d.helpers.push_linear(move c) }
 }
 
-priv fn Driver.hear_helper(mut d: Driver) -> bool {
+priv fn Driver.hear_helper(mut d: Driver) -> bool needs { std.sys.Process } {
     if d.helpers.is_empty_linear() { return false }
-    let _ = try d.helpers[0].read_stdout_within(mut d.helper_said, 0)
+    let ended = false
+    match try d.helpers[0].read_stdout_within(mut d.helper_said, 0) {
+        .Ok(n) => if n == 0 { ended = true }
+        .Err(e) => if !(e.kind is .TimedOut | .WouldBlock) { ended = true }
+    }
     let text = std.text.from_utf8_lossy(d.helper_said.view_of())
-    if !text.ends_with("\n") { return false }
-    d.helper_said.clear()
-    for line in text.trim().split("\n") { d.send(.Printed(line.clone())) }
-    true
+    let any = false
+    if text.ends_with("\n") || (ended && !text.is_empty()) {
+        d.helper_said.clear()
+        for line in text.trim().split("\n") { if !line.is_empty() { d.send(.Printed(line.clone())) } }
+        any = true
+    }
+    if ended {
+        if move (try d.helpers.pop_linear()).ok() is .Some(c) { let _ = try std.sys.IoChild.wait(move c) }
+        any = true
+    }
+    any
 }
 
 /// Reads what the jobs have said, and finishes those that ended.
@@ -718,6 +747,7 @@ priv fn Driver.hear_jobs(mut d: Driver) -> bool needs { ts.Sys, std.sys.Clock, s
                 let on_disk = match source { .Pull(n) => match find_pull(d.store.state.pulls, n) { .Some(i) => d.store.state.pulls[i].commits().is_empty() && d.store.state.pull_folder() is .None, .None => false }, _ => true }
                 for c in d.store.state.changes {
                     if c.status != "?" || !on_disk { continue }
+                    if d.top.is_empty() || !c.path.starts_with("${d.top}/") { continue }
                     let name = c.path[d.top.len() + 1..].clone()
                     match (try std.sys.Fs.read_text(c.path)).ok() {
                         .Some(t) => files.push(if t.len() < 2_000_000 { added_file(name, t) } else { FileDiff { path: name, status: "A", binary: true } })
@@ -824,12 +854,14 @@ pub fn Driver.settle(mut d: Driver, now: u64) needs { ts.Sys, std.sys.Fs, std.sy
 
 /// Performs every request without waiting for debounces, as snapshots do.
 priv fn Driver.settle_all(mut d: Driver) needs { ts.Sys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Unix, std.sys.Net } {
+    let limit = std.sys.Clock.now() + 30_000_000_000
     loop {
         while d.store.next_deadline() is .Some(due) { d.settle(due) }
         d.work(std.sys.Clock.now() + 1_000_000_000)
         let _ = d.hear_git()
         let _ = d.hear_jobs()
         if !d.has_work() && d.git.is_empty_linear() && d.jobs.is_empty_linear() && d.store.next_deadline() is .None { return }
+        if std.sys.Clock.now() >= limit { return }
         std.sys.Clock.sleep(std.time.millis(1))
     }
 }
@@ -844,8 +876,8 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
         .TermEnd(name) => d.end_term(name)
         .TermPlace { name, place } => d.place_term(name, place)
         .TermFile { host, path, at } => {
+            if !path.starts_with("/") || (!is_host(host) && !host.is_empty()) || "/$path/".contains("/../") { return }
             let whole = if host.is_empty() { path.clone() } else { "${d.far}/$host$path" }
-            if !is_host(host) && !host.is_empty() || "$path/".contains("/../") { return }
             d.send(.Keep(whole.clone())); d.send(.OpenAt { path: whole, at })
         }
         .OtherWindow(on) => d.other_window(on)
@@ -856,6 +888,7 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
             d.begin_job(.Window, cmd)
         }
         .Browse(url) => {
+            if !(url.starts_with("http://") || url.starts_with("https://")) { return }
             let cmd = std.sys.Command { args: [url.clone()], ..std.sys.command(if std.os.macos() { "/usr/bin/open" } else { "xdg-open" }) }
             if move (try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true })).ok() is .Some(child) { match move child.detach() { .Ok(_) => (), .Err(e) => { let std.sys.IoDetachError { child, .. } = move e; std.sys.IoChild.abort(move child) } } }
         }
@@ -866,8 +899,8 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
                 d.begin_job(.Fetch { path: path.clone(), at: .None }, std.sys.Command { args: ["far", "fetch", host, there], ..std.sys.command(d.launcher[0]) })
                 return
             }
-            let stamp = stamp_of(path)
             let text: Option<str> = try std.sys.Fs.read_text(path)
+            let stamp = stamp_of(path)
             let _ = d.synced.remove(path)
             if stamp is .Some(s) && text is .Some(_) { d.stamps.insert(path.clone(), s) }
             match text {
@@ -937,8 +970,11 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
         }
         .LspClose(path) => {
             let _ = d.synced.remove(path)
+            let l_opt = lang_for(d.store.state.langs, path)
             for i in 0..d.servers.len_linear() {
-                if d.servers[i].alive { d.servers[i].did_close(path) }
+                if !d.servers[i].alive { continue }
+                if l_opt is .Some(l) && !lang_uses_key(d.store.state.langs[l], d.servers[i].key) { continue }
+                d.servers[i].did_close(path)
             }
         }
         .InlayHints { path, start_line, end_line } => {
@@ -976,8 +1012,12 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
             d.servers[i].code_lenses(path)
         }
         .ExecuteCommand { command, arguments_json } => {
-            for i in 0..d.servers.len_linear() {
-                if d.servers[i].alive { d.servers[i].execute_command(command, arguments_json) }
+            if d.store.state.doc() is .Some(doc) {
+                if d.server_of(doc.path) is .Some(i) { d.servers[i].execute_command(command, arguments_json) }
+            } else {
+                for i in 0..d.servers.len_linear() {
+                    if d.servers[i].alive { d.servers[i].execute_command(command, arguments_json) }
+                }
             }
         }
         .Complete { path, at } => {
@@ -1209,19 +1249,31 @@ pub fn Driver.watch(mut d: Driver, now: u64) needs { std.sys.Env, std.sys.Fs, st
             find_scripts(mut d.store.state.langs, d.reread)
         }
     }
-    // Scan workspace file stamps so closed files modified on disk (e.g. git checkout or an agent)
-    // trigger workspace/didChangeWatchedFiles and symbol re-indexing.
-    if d.file_stamps.is_empty() {
-        for e in d.store.state.entries {
-            if !e.is_dir { if stamp_of(e.path) is .Some(s) { d.file_stamps.insert(e.path.clone(), s) } }
+    // Incrementally scan workspace file stamps in bounded batches so large repos never stall the UI thread.
+    let total_entries = d.store.state.entries.len()
+    if total_entries > 0 {
+        if d.stamp_cursor >= total_entries { d.stamp_cursor = 0 }
+        let batch_limit = lesser(total_entries, 256)
+        let changes: Vec<WatchedFile> = []
+        for _ in 0..batch_limit {
+            let e = d.store.state.entries[d.stamp_cursor].clone()
+            d.stamp_cursor = (d.stamp_cursor + 1) % total_entries
+            if e.is_dir { continue }
+            match stamp_of(e.path) {
+                .Some(s) => match d.file_stamps.get_view(e.path) {
+                    .None => d.file_stamps.insert(e.path.clone(), s)
+                    .Some(old) => if old.to_owned() != s {
+                        d.file_stamps.insert(e.path.clone(), s)
+                        changes.push(WatchedFile { path: e.path.clone(), kind: .Changed })
+                    }
+                }
+                .None => {
+                    if !(d.file_stamps.remove(e.path) is .None) {
+                        changes.push(WatchedFile { path: e.path.clone(), kind: .Deleted })
+                    }
+                }
+            }
         }
-    } else {
-        let current: Map<str, Stamp> = Map.new()
-        for e in d.store.state.entries {
-            if !e.is_dir { if stamp_of(e.path) is .Some(s) { current.insert(e.path.clone(), s) } }
-        }
-        let changes = diff_file_stamps(d.file_stamps, current)
-        d.file_stamps = move current
         if !changes.is_empty() {
             for c in changes { if !d.reread.contains(c.path) { d.reread.push(c.path.clone()) } }
             d.send(.WatchedFiles(move changes))
@@ -1312,7 +1364,7 @@ priv fn Driver.server_of(mut d: Driver, path: str) -> Option<u64> needs { std.sy
         let key = d.store.state.langs[l].lsp_keys[c]
         if d.absent.contains(key) { continue }
         let crash: Option<ServerCrash> = match d.crashes.get_view(key) { .Some(info) => .Some(info.to_owned()), .None => .None }
-        if !can_start_server(false, crash, now_ns) { return .None }
+        if !can_start_server(false, crash, now_ns) { continue }
         for i in 0..d.servers.len_linear() {
             if d.servers[i].alive && d.servers[i].key == key { return .Some(i) }
         }
@@ -1369,11 +1421,26 @@ priv fn Driver.end_debugger(mut d: Driver) needs { std.sys.Process, std.sys.Env,
     }
 }
 
-/// Fills in a language's placeholders. `dress` quotes what goes in.
+/// Fills in a language's placeholders in a single pass so substituted values are never re-expanded. `dress` quotes what goes in.
 priv fn filled(text: str, names: Vec<(str, str)>, dress: (str) -> str) -> str {
-    let out = text.clone()
-    for (name, value) in names { out = std.text.replace(out, name, dress(value)) }
-    out
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let i: u64 = 0
+    while i < text.len() {
+        let matched = false
+        for (name, value) in names {
+            if !name.is_empty() && text[i..].starts_with(name) {
+                out.push_str(dress(value))
+                i += name.len()
+                matched = true
+                break
+            }
+        }
+        if !matched {
+            out.push_byte(text.byte(i))
+            i += 1
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
 }
 
 priv fn Driver.debug(mut d: Driver, l: u64) needs { std.sys.Env, std.sys.Unix, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net } {
@@ -1482,7 +1549,21 @@ pub fn Driver.shut_down(move d: Driver) needs { ts.Sys, std.sys.Process, std.sys
     // The sessions go on without us.
     for w in move wires { let Wire { client, .. } = move w; client.close() }
     for x in move debuggers { x.end() }
-    for j in move jobs { let Job { child, .. } = move j; std.sys.IoChild.abort(move child) }
+    for j in move jobs {
+        let Job { child, out, what } = move j
+        if what is .Send(_) {
+            let drained = false
+            for _ in 0..30 {
+                match try child.read_stdout_within(mut out, 100) {
+                    .Ok(n) => if n == 0 { drained = true; break }
+                    .Err(e) => if !(e.kind is .TimedOut | .WouldBlock) { drained = true; break }
+                }
+            }
+            if drained { let _ = try std.sys.IoChild.wait(move child) } else { std.sys.IoChild.abort(move child) }
+        } else {
+            std.sys.IoChild.abort(move child)
+        }
+    }
     for c in move git { std.sys.IoChild.abort(move c) }
     for s in move servers { s.stop() }
     for c in move running { std.sys.IoChild.abort(move c) }
@@ -1653,6 +1734,14 @@ pub fn Driver.listen(mut d: Driver) -> bool needs { ts.Sys, std.sys.Fs, std.sys.
             }
         }
     }
+    let k: u64 = 0
+    while k < d.servers.len_linear() {
+        if !d.servers[k].alive {
+            if move (try d.servers.remove(k)).ok() is .Some(s) { s.stop() }
+        } else {
+            k += 1
+        }
+    }
     let now_ns = now()
     let due: Vec<str> = []
     for key in d.crashes.keys_view() {
@@ -1734,9 +1823,11 @@ priv fn Driver.all_by_name(d: Driver, path: str, at: Pos) -> Vec<(str, Pos)> {
 /// The same for any text of a file.
 priv fn Driver.all_named(d: Driver, path: str, lines: Vec<str>, at: Pos) -> Vec<(str, Pos)> {
     let out: Vec<(str, Pos)> = []
+    if at.line >= lines.len() { return out }
     let line = lines[at.line].clone()
-    let from = at
-    let to = at
+    let col = lesser(at.col, line.len())
+    let from = Pos { line: at.line, col }
+    let to = Pos { line: at.line, col }
     while from.col > 0 && is_word(line.byte(from.col - 1)) { from.col -= 1 }
     while to.col < line.len() && is_word(line.byte(to.col)) { to.col += 1 }
     let word = line[from.col..to.col].clone()
@@ -1997,7 +2088,8 @@ priv fn Driver.apply(mut d: Driver, server_idx: u64, all: Vec<FileEdit>) needs {
         for e in all { if e.at.path == path { edits.push(Edit { from: place(lines, e.at.from), to: place(lines, e.at.to), text: e.text.clone() }) } }
         if d.store.state.find_doc(path) is .Some(_) { d.send(.Edited { path: path.clone(), edits }); continue }
         // Only files of this project: a server may name one in a library.
-        if !path.starts_with("${d.store.state.root}/") { d.send(.Printed("$path is outside the project, so it wasn't changed")); continue }
+        let resolved = (try std.sys.Fs.resolve(path)).ok() ?? ""
+        if resolved.is_empty() || !resolved.starts_with("${d.store.state.root}/") || "/$path/".contains("/../") { d.send(.Printed("$path is outside the project, so it wasn't changed")); continue }
         let .Some(text) = (try std.sys.Fs.read_text(path)).ok() else { continue }
         let b = Buffer.from_text(text)
         b.replace_all(edits)
@@ -2166,6 +2258,7 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { std.sys.Stdio, ui.WindowHo
                 for k in 0..d.others.len_linear() { for fd in d.others[k].term_fds() { r.sh.fd(fd, .Tick) } }
                 if moved { r.sh.at("focus", 0, .Tick) }
                 for i in 0..door.len_linear() { r.sh.fd(door[i].raw_fd(), .Tick) }
+                for i in 0..guests.len_linear() { if guests[i].pending { r.sh.fd(guests[i].fd.borrow().raw_fd(), .Tick) } }
                 for i in 0..calls.len_linear() { r.sh.fd(calls[i].raw_fd(), .Tick) }
                 if probe is .Some((slot, info)) { pump = r.finish_shell_change(slot, info) } else {
                     r.reconcile_windows()
@@ -2270,8 +2363,8 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { std.sys.Stdio, ui.WindowHo
         let _ = r.with_window(.Main) { mut w => d.load_pictures(mut w) }
         d.tick_terms(now())
         d.settle(now())
-        // A key's echo is mostly here within a millisecond, and then makes this very frame.
-        if typed { for _ in 0..2 { if d.hear_terms() { break }; std.sys.Clock.sleep(std.time.millis(1)) } }
+        // Pick up any immediate terminal echo non-blockingly; further output wakes via term_fds.
+        if typed { let _ = d.hear_terms() }
         // While someone types, their next frame comes first.
         d.work(now() + (if now() - active < 400_000_000 { 3_000_000 } else { 12_000_000 }))
         if d.listen() { active = now() }

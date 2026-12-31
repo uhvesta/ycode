@@ -13,6 +13,8 @@ pub struct Recall {
     priv at: u64 = 0
     /// The files whose symbols are in the index, as they were when those were read.
     priv noted: Map<str, Stamp>
+    /// Unread paths cached across `remind` ticks so we don't rebuild the map every tick.
+    priv unread_map: Option<Map<str, u8>> = .None
     /// Whether that differs from what is kept.
     priv stale: bool = false
 }
@@ -35,11 +37,15 @@ pub fn put_scan(mut out: std.bytes.Bytes, path: str, stamp: Stamp, index: Index,
     }
 }
 
-/// The number at `at`, which moves past the space or line break after it.
+/// The number at `at`, which moves past the space after it.
 priv fn number(text: [u8], mut at: u64) -> u64 {
     let n: u64 = 0
-    while at < text.len() && text[at] >= '0' && text[at] <= '9' { n = n * 10 + (text[at] - '0').to_u64(); at += 1 }
-    at = lesser(at + 1, text.len())
+    while at < text.len() && text[at] >= '0' && text[at] <= '9' {
+        let d = (text[at] - '0').to_u64()
+        n = if n > 1_844_674_407_370_955_161 || (n == 1_844_674_407_370_955_161 && d > 5) { 18_446_744_073_709_551_615 } else { n * 10 + d }
+        at += 1
+    }
+    if at < text.len() && text[at] == ' ' { at += 1 }
     n
 }
 
@@ -52,7 +58,7 @@ priv fn line_end(text: [u8], at: u64) -> u64 {
 
 /// Reads which file comes at `at`, how it was, and how many symbols follow for [[take_rows]].
 pub fn take_file(text: [u8], mut at: u64) -> Option<(str, Stamp, u64)> {
-    if at + 2 > text.len() || text[at] != 'F' { return .None }
+    if at + 2 > text.len() || text[at] != 'F' || text[at + 1] != ' ' { return .None }
     at += 2
     let mtime = number(text, mut at)
     let size = number(text, mut at)
@@ -109,8 +115,15 @@ pub fn Recall.has_left(r: Recall) -> bool { r.at < r.left.len() }
 pub fn Driver.remind(mut d: Driver, until: u64) needs { std.sys.Fs, std.sys.Clock } {
     if !d.recall.has_left() { return }
     let files = Batch.new()
-    let left: Map<str, u8> = Map.new()
-    for p in d.unread { left.insert(p.clone(), 1) }
+    let left: Map<str, u8> = match std.mem.replace(mut d.recall.unread_map, .None) {
+        .Some(m) => move m
+        .None => {
+            let m: Map<str, u8> = Map.new()
+            for p in d.unread { m.insert(p.clone(), 1) }
+            move m
+        }
+    }
+    let removed = false
     while std.sys.Clock.now() < until {
         let .Some((path, stamp, count)) = take_file(d.recall.left.view_of(), mut d.recall.at) else { d.recall.at = d.recall.left.len(); break }
         let same = left.contains(path) && stamp_of(path) == .Some(stamp)
@@ -118,10 +131,17 @@ pub fn Driver.remind(mut d: Driver, until: u64) needs { std.sys.Fs, std.sys.Cloc
         take_rows(d.recall.left.view_of(), mut d.recall.at, count, same, mut files)
         if !same { d.recall.stale = true; continue }
         let _ = left.remove(path)
+        removed = true
         d.recall.noted.insert(move path, stamp)
     }
-    if !d.recall.has_left() { d.recall.left = []; d.recall.at = 0 }
-    d.unread.retain { p => left.contains(p) }
+    if removed { d.unread.retain { p => left.contains(p) } }
+    if !d.recall.has_left() {
+        d.recall.left = []
+        d.recall.at = 0
+        d.recall.unread_map = .None
+    } else {
+        d.recall.unread_map = .Some(move left)
+    }
     if !files.is_empty() { d.send(.Scanned { files: move files, fresh: true }) }
 }
 
@@ -138,13 +158,42 @@ pub fn Driver.remember_symbols(mut d: Driver) needs { std.sys.Fs, std.sys.Env } 
     if d.recall.stale {
         let out = std.bytes.Bytes.new()
         let index = d.store.state.index
+        let runs: Map<str, Vec<(u64, u64)>> = Map.new()
         let i: u64 = 0
         while i < index.rows.len() {
             let from = i
             while i < index.rows.len() && index.rows[i].file == index.rows[from].file { i += 1 }
             let path = index.path(index.rows[from])
-            let stamp: Option<Stamp> = d.recall.noted.remove(path)
-            if stamp is .Some(s) { put_scan(mut out, path, s, index, from, i) }
+            if d.recall.noted.contains(path) {
+                if (try runs.get(path)).ok() is .Some(list) {
+                    let next = list.clone()
+                    next.push((from, i))
+                    runs.insert(move path, move next)
+                } else {
+                    runs.insert(move path, [(from, i)])
+                }
+            }
+        }
+        for path in runs.keys_view() {
+            if d.recall.noted.remove(path) is .Some(s) {
+                let list = (try runs.get(path)).ok() ?? []
+                let total: u64 = 0
+                for r in list { total += r.1 - r.0 }
+                out.push_str("F ${if s.mtime < 0 { 0 } else { s.mtime }} ${s.size} $total $path\n")
+                for r in list {
+                    for k in r.0..r.1 {
+                        let sym = index.rows[k]
+                        out.push_u64(KINDS.find_index({ x => x == sym.kind }) ?? 0)
+                        out.push_byte(' ')
+                        out.push_u64(sym.line.to_u64())
+                        out.push_byte(' ')
+                        out.push_u64(sym.col.to_u64())
+                        out.push_byte(' ')
+                        out.push_bytes(index.names.at(sym.name))
+                        out.push_byte('\n')
+                    }
+                }
+            }
         }
         // The rest have none.
         for path in d.recall.noted.keys_view() { put_scan(mut out, path, d.recall.noted.get(path) ?? Stamp { mtime: 0, size: 0 }, index, 0, 0) }
