@@ -354,7 +354,7 @@ pub fn Mirror.sync(mut m: Mirror) -> u64 needs { std.sys.Env, std.sys.Clock, std
         m.pace.took(packs, size, carried, std.sys.Clock.now() - began)
         for f in files {
             let path = if f.name.starts_with("./") { f.name[2..].clone() } else { f.name.clone() }
-            let was: Option<i64> = match wanted.get_view(path) { .Some(t) => .Some(t.to_owned()), .None => .None }
+            let was: Option<i64> = wanted.get(path)
             let .Some(time) = was else { continue }
             let to = "${m.here()}/$path"
             // Saved here in the meantime: that is on its way there, and newer.

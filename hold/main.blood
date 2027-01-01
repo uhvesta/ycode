@@ -99,7 +99,7 @@ pub fn command(args: Vec<str>, launcher: Vec<str>) -> u8 needs { Host } {
     say("no command named $what")
 }
 
-priv fn window_size() -> (u64, u64) needs { std.sys.Tty } {
+priv fn window_size() -> (u64, u64) needs { std.sys.Tty, std.os.Libc } {
     let fd = std.os.from_raw(1)
     let got = (try std.sys.Tty.winsize(fd)).ok()
     let _ = std.os.into_raw(move fd)

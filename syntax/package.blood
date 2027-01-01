@@ -6,7 +6,7 @@ Package {
     caps: [.Fs]
     test_caps: [.Clock, .Env, .Fs]
     deps: [
-        Dep { name: "ycode", source: .Workspace }
+        Dep { name: "ycode", source: .Workspace, allow_ffi: true }
         Dep { name: "ts", source: .Git { url: "https://github.com/uhvesta/ts-blood.git", rev: "e688e04d44e9d5aaf478402b2e8b5df3b5d29b75" }, allow_ffi: true }
     ]
 }

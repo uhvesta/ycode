@@ -335,7 +335,7 @@ priv fn cell_of(s: State) -> ui.terminal.CellMetrics {
     ui.terminal.CellMetrics { cell_w: s.font_size * s.advance, cell_h: h, ascent: s.font_size * 0.95, descent: s.font_size * 0.25, pad_x: PAD, pad_y: 4.0, scale_factor: scale }
 }
 
-priv fn rgb(c: ui.Color) -> ui.terminal.Srgb { ui.terminal.Srgb { r: ui.linear_to_srgb_u8(c.r), g: ui.linear_to_srgb_u8(c.g), b: ui.linear_to_srgb_u8(c.b) } }
+priv fn rgb(c: ui.Color) -> vt.Rgb { vt.Rgb { r: ui.linear_to_srgb_u8(c.r), g: ui.linear_to_srgb_u8(c.g), b: ui.linear_to_srgb_u8(c.b) } }
 
 /// The editor's theme as a terminal's: its own ground, text and selection, and sixteen colours that
 /// go with a dark or a light one.

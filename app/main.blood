@@ -813,7 +813,7 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
             }
             let .Some(l) = d.store.state.docs[k].lang else { return }
             let rev = d.store.state.docs[k].buffer.rev
-            let prev: u64 = match d.synced.get_view(path) { .Some(r) => r.to_owned(), .None => 0 }
+            let prev: u64 = match d.synced.get_view(path) { .Some(r) => r, .None => 0 }
             if prev == rev { return }
             d.synced.insert(path.clone(), rev)
             d.servers[i].sync_buffer(d.store.state.langs[l].lsp_id, path, mut d.store.state.docs[k].buffer, prev)
@@ -822,7 +822,7 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
             let .Some(i) = d.server_of(path) else { return }
             let .Some(k) = d.store.state.find_doc(path) else { return }
             let rev = d.store.state.docs[k].buffer.rev
-            let prev: u64 = match d.synced.get_view(path) { .Some(r) => r.to_owned(), .None => 0 }
+            let prev: u64 = match d.synced.get_view(path) { .Some(r) => r, .None => 0 }
             if prev != rev {
                 if d.store.state.docs[k].lang is .Some(l) {
                     d.synced.insert(path.clone(), rev)
@@ -842,7 +842,7 @@ pub fn Driver.perform(mut d: Driver, r: Request) needs { ts.Sys, std.sys.Fs, std
             if at.line >= d.store.state.docs[k].buffer.lines.len() { return }
             // The server must know the text the question is about.
             let rev = d.store.state.docs[k].buffer.rev
-            let prev: u64 = match d.synced.get_view(path) { .Some(r) => r.to_owned(), .None => 0 }
+            let prev: u64 = match d.synced.get_view(path) { .Some(r) => r, .None => 0 }
             if prev != rev {
                 if d.store.state.docs[k].lang is .Some(l) {
                     d.synced.insert(path.clone(), rev)
@@ -1670,7 +1670,7 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { std.sys.Stdio, ui.WindowHo
         for x in move calls { x.close() }
         for x in move door { x.close() }
     }
-    let size = ui.app.Size { w: o.width, h: o.height }
+    let size = ui.Size { w: o.width, h: o.height }
     let typed = false
     // Which code font there is, only an open window can tell, so the first turn draws nothing.
     let measured = false
@@ -1718,7 +1718,7 @@ priv fn live(mut d: Driver, o: Options) -> u8 needs { std.sys.Stdio, ui.WindowHo
                 if probe is .Some((slot, info)) { r.sh.begin_change_probe(r.slot_id(slot), info) } else { r.sh.clear() }
                 let theme: ui.tokens.Theme = if d.store.state.colors().dark { .Dark } else { .Light }
                 r.sh.window_with(.Main, d.store.state.project, ui.app.WindowSpec {
-                    kind: .Standard { initial_size: size, min: .Some(ui.app.Size { w: 760.0, h: 420.0 }), toolbar: .Unified {}, tabbed: true }, theme, capacity: NODES,
+                    kind: .Standard { initial_size: size, min: .Some(ui.Size { w: 760.0, h: 420.0 }), toolbar: .Unified {}, tabbed: true }, theme, capacity: NODES,
                 })
                 r.sh.on_change { info => .Resize { w: info.w, h: info.h, scale: info.scale } }
                 for fd in d.term_fds() { r.sh.fd(fd, .Tick) }
