@@ -1,0 +1,7 @@
+namespace holder
+
+pub fn main() -> u8 {
+    provide { pty.PtySys, std.os.Libc, std.sys.Host } {
+        hold.command(std.os.args(), [(try std.sys.Process.self_path()).ok() ?? "hold"])
+    }
+}

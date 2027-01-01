@@ -187,7 +187,7 @@ priv fn Serving.wrote(mut s: Serving, got: std.bytes.Bytes) {
 }
 
 /// Reads once from the socket `raw`, which something else owns.
-pub fn receive(raw: i32, mut into: std.bytes.Bytes, most: u64) -> u64 needs { std.sys.Net } fails { std.sys.IoError } {
+pub fn receive(raw: i32, mut into: std.bytes.Bytes, most: u64) -> u64 needs { std.os.Libc, std.sys.Net } fails { std.sys.IoError } {
     let fd = std.os.from_raw(raw)
     let got = try std.sys.Net.recv_upto(fd, mut into, most)
     let _ = std.os.into_raw(move fd)

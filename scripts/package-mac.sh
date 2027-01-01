@@ -34,7 +34,7 @@ export MACOSX_DEPLOYMENT_TARGET=26.0
 app=$PWD/dist/ycode.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-(cd app && blood build --release --target macos-arm64 -o "$app/Contents/MacOS/ycode-bin")
+(cd program && blood build --release --target macos-arm64 -o "$app/Contents/MacOS/ycode-bin")
 compile --target=arm64-apple-macosx26.0 -O1 -Wall -Werror -o "$app/Contents/MacOS/ycode" packaging/mac/start.c
 cp -R resources/. packaging/mac/icon.icns "$app/Contents/Resources/"
 rm -f "$app"/Contents/Resources/grammars/*.so

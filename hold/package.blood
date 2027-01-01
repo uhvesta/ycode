@@ -2,7 +2,6 @@
 Package {
     name: "hold"
     version: "0.1.0"
-    entry: "hold.main"
     // Declared for `std.os.Libc`, which reading a terminal needs: there is no C here.
     ffi: Ffi { symbols: [] }
     deps: [

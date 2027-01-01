@@ -46,8 +46,8 @@ jobs:
           echo "dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002  $RUNNER_TEMP/$file.tar.gz" | sha256sum -c
           tar -xzf "$RUNNER_TEMP/$file.tar.gz" -C "$HOME/.local/bin" --strip-components=1 "$file/rcodesign"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      # v0.0.25, the version that workspace.blood names.
-      - uses: anomalyco/blood/.github/actions/setup-blood@427981f4d5a53da52eaa1f70b75170bd23c2de46
+      # v0.0.30, the version that workspace.blood names.
+      - uses: anomalyco/blood/.github/actions/setup-blood@c28f09053cb2fdabfd3bd6ee6aa8222ad3614309
       - uses: actions/cache@v5
         id: sdk
         with:

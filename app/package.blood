@@ -2,13 +2,12 @@
 Package {
     name: "ycode.app"
     version: "0.1.0"
-    entry: "ycode.main"
     // For `std.os.Libc`, which `ycode hold` reads terminals with: there is no C here.
     ffi: Ffi { symbols: [] }
     deps: [
         Dep { name: "ycode", source: .Workspace }
         Dep { name: "ycode.syntax", source: .Workspace, allow_ffi: true, caps: [.Fs] }
-        Dep { name: "tca", source: .Git { url: "https://github.com/uhvesta/tca-blood-v2.git", rev: "51cdb8a9e6ff871ea735c1467b365cdfc920fbc5" } }
+        Dep { name: "tca", source: .Git { url: "https://github.com/uhvesta/tca-blood-v2.git", rev: "2036f7e6813419833865f79d9ecae36fca43221e" } }
         Dep { name: "ts", source: .Git { url: "https://github.com/uhvesta/ts-blood.git", rev: "e688e04d44e9d5aaf478402b2e8b5df3b5d29b75" }, allow_ffi: true }
         Dep { name: "lsp", source: .Git { url: "https://github.com/uhvesta/lsp-client-blood.git", rev: "085e3c5e50d36ab2ce54dbb19fe1ff4f95af8a8e" }, caps: [.Process] }
         Dep { name: "hold", source: .Workspace, allow_ffi: true }

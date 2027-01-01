@@ -1,0 +1,12 @@
+/// The `hold` command as a program of its own, without the editor. See `hold/README.md`.
+Package {
+    name: "holder"
+    version: "0.1.0"
+    entry: "holder.main"
+    // For `std.os.Libc`, which reading a terminal needs: there is no C here.
+    ffi: Ffi { symbols: [] }
+    deps: [
+        Dep { name: "hold", source: .Workspace, allow_ffi: true }
+        Dep { name: "pty", source: .Blood, allow_ffi: true }
+    ]
+}

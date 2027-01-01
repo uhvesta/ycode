@@ -289,7 +289,7 @@ pub fn Driver.read_facts(mut d: Driver, now: u64) needs { std.sys.Env, std.sys.F
     for t in d.store.state.terms {
         let .Some(a) = hold.read_about(t.name) else { continue }
         if a.pid > 0 { owners.push((a.pid, t.space.clone())) }
-        let first = match opened.get_view(t.space) { .Some(x) => x.to_owned(), .None => 0 }
+        let first = match opened.get_view(t.space) { .Some(x) => x, .None => 0 }
         if first == 0 || a.made < first { opened.insert(t.space.clone(), a.made) }
     }
     let listening = listening_ports(owners)
@@ -297,7 +297,7 @@ pub fn Driver.read_facts(mut d: Driver, now: u64) needs { std.sys.Env, std.sys.F
     for folder in folders {
         let ports: Vec<str> = []
         for p in listening { if p.0 == folder && !ports.contains(p.1) { ports.push(p.1.clone()) } }
-        let since = match opened.get_view(folder) { .Some(x) => x.to_owned(), .None => 0 }
+        let since = match opened.get_view(folder) { .Some(x) => x, .None => 0 }
         all.push(Fact { folder: folder.clone(), branch: read_branch(folder), ports: std.text.join(ports, " "), opened: since })
     }
     if all != d.store.state.facts { d.send(.Facts(all)) }
@@ -331,7 +331,7 @@ priv fn listening_ports(owners: Vec<(u64, str)>) -> Vec<(str, str)> needs { std.
             let at = pid
             for _ in 0..24 {
                 if owners.find_index({ o => o.0 == at }) is .Some(k) { out.push((owners[k].1.clone(), ":$port")); break }
-                match parents.get_view(at) { .Some(x) => at = x.to_owned(), .None => break }
+                match parents.get_view(at) { .Some(x) => at = x, .None => break }
                 if at <= 1 { break }
             }
         }

@@ -21,12 +21,6 @@ While a session shows, Ctrl-\\ leaves it running and goes back to your shell.
 
 pub bundle Host = { Sys, std.sys.Stdio, std.sys.Tty }
 
-pub fn main() -> u8 {
-    provide { pty.PtySys, std.os.Libc, std.sys.Host } {
-        command(std.os.args(), [(try std.sys.Process.self_path()).ok() ?? "hold"])
-    }
-}
-
 priv fn say(text: str) -> u8 needs { std.sys.Stdio } { std.sys.Stdio.eprintln("hold: $text"); 1 }
 priv fn print(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(std.bytes.of_str("$text\n")) }
 
@@ -109,7 +103,7 @@ pub fn command(args: Vec<str>, launcher: Vec<str>) -> u8 needs { Host } {
     say("no command named $what")
 }
 
-priv fn window_size() -> (u64, u64) needs { std.sys.Tty } {
+priv fn window_size() -> (u64, u64) needs { std.sys.Tty, std.os.Libc } {
     let fd = std.os.from_raw(1)
     let got = (try std.sys.Tty.winsize(fd)).ok()
     let _ = std.os.into_raw(move fd)

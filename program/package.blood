@@ -1,0 +1,14 @@
+/// The program `ycode`: the editor of `app`, with a machine to run on.
+Package {
+    name: "program"
+    version: "0.1.0"
+    entry: "program.main"
+    // For `std.os.Libc`, which `ycode hold` reads terminals with: there is no C here.
+    ffi: Ffi { symbols: [] }
+    deps: [
+        Dep { name: "ycode.app", source: .Workspace, allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "ts", source: .Git { url: "https://github.com/uhvesta/ts-blood.git", rev: "e688e04d44e9d5aaf478402b2e8b5df3b5d29b75" }, allow_ffi: true }
+        Dep { name: "pty", source: .Blood, allow_ffi: true }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+    ]
+}

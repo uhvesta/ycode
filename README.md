@@ -33,7 +33,7 @@ that version instead. The tap takes the change from a deploy key in the secret `
 
 ## Build and run
 
-You need Blood 0.0.25, a C compiler, `curl` and, for Blood's own grammar, `npx`.
+You need Blood 0.0.30, a C compiler, `curl` and, for Blood's own grammar, `npx`.
 
 ```bash
 scripts/grammars.sh
@@ -42,7 +42,7 @@ scripts/there.sh   # only for projects on other machines
 ```
 
 ```bash
-cd app && blood build -o ../build/ycode && cd ..
+cd program && blood build -o ../build/ycode && cd ..
 ```
 
 ```bash

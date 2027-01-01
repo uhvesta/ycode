@@ -1,0 +1,7 @@
+/// The program `ycode`. It is apart from the editor, which the C library has too: Blood gives the
+/// whole machine only to a package that no other one has among its `deps`.
+namespace program
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, ts.Sys, pty.PtySys, std.os.Libc, std.sys.Host } { ycode.start_up() }
+}
